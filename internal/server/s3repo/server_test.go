@@ -159,6 +159,55 @@ func TestS3OutpostPersistence(t *testing.T) {
 	}
 }
 
+func TestApplyReloadsCredentialsInPlace(t *testing.T) {
+	oldPrefix := conf.StatePrefix
+	conf.StatePrefix = t.TempDir()
+	t.Cleanup(func() { conf.StatePrefix = oldPrefix; StopAll() })
+
+	configured := testRepository()
+	if err := Apply(t.Context(), configured); err != nil {
+		t.Fatal(err)
+	}
+	before := Handler(configured.Name)
+	if before == nil {
+		t.Fatal("repository is not running after Apply")
+	}
+	if len(before.Config().PresignSecret) < 32 {
+		t.Fatal("Apply did not generate a presign secret")
+	}
+
+	updated, ok, err := Load(configured.Name)
+	if !ok || err != nil {
+		t.Fatalf("Load() ok = %v, err = %v", ok, err)
+	}
+	updated.Config.Credentials = append(updated.Config.Credentials, objectstore.Credential{
+		AccessKey: "extra", SecretKey: "extra-secret-key", AuthID: "backup@pbs!s3",
+		Grants: []objectstore.Grant{{Bucket: "backups", Read: true}},
+	})
+	if err := Apply(t.Context(), updated); err != nil {
+		t.Fatal(err)
+	}
+	if Handler(configured.Name) != before {
+		t.Fatal("Apply restarted the instance for a credential-only change")
+	}
+	if got := len(before.Config().Credentials); got != 2 {
+		t.Fatalf("running handler serves %d credentials, want 2", got)
+	}
+
+	stored, _, _ := Load(configured.Name)
+	if stored.Config.PresignSecret != before.Config().PresignSecret {
+		t.Fatal("presign secret changed across Apply")
+	}
+
+	updated.ListenAddr = "localhost:0"
+	if err := Apply(t.Context(), updated); err != nil {
+		t.Fatal(err)
+	}
+	if Handler(configured.Name) == before {
+		t.Fatal("Apply kept the instance across a listener change")
+	}
+}
+
 func TestS3DriverRoundTrip(t *testing.T) {
 	configured := testRepository()
 	instance, err := start(t.Context(), configured)

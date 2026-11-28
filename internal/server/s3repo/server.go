@@ -164,11 +164,46 @@ func startOne(ctx context.Context, r Repository) error {
 }
 
 func Apply(ctx context.Context, r Repository) error {
+	previous, existed, err := Load(r.Name)
+	if err != nil {
+		return err
+	}
+	if r.Config.PresignSecret == "" {
+		if r.Config.PresignSecret, err = objectstore.GeneratePresignSecret(); err != nil {
+			return err
+		}
+	}
 	if err := Save(r); err != nil {
 		return err
 	}
+	mgr.mu.RLock()
+	inst := mgr.instances[r.Name]
+	mgr.mu.RUnlock()
+	if inst != nil && existed && sameListener(previous, r) {
+		if err := inst.handler.Reload(r.Config); err == nil {
+			return nil
+		}
+		log.Error(err, "s3 repository "+r.Name+" hot reload; restarting")
+	}
 	Stop(r.Name)
 	return startOne(ctx, r)
+}
+
+// sameListener reports whether listener and spool settings are unchanged, so a config edit can reload in place.
+func sameListener(a, b Repository) bool {
+	return a.ListenAddr == b.ListenAddr && a.Config.TLSEnabled() == b.Config.TLSEnabled() &&
+		a.Config.TLSCertFile == b.Config.TLSCertFile && a.Config.TLSKeyFile == b.Config.TLSKeyFile &&
+		a.Config.SpoolDir == b.Config.SpoolDir
+}
+
+// Handler returns the running instance's handler, or nil when name is not running.
+func Handler(name string) *objectstore.Handler {
+	mgr.mu.RLock()
+	defer mgr.mu.RUnlock()
+	if inst := mgr.instances[name]; inst != nil {
+		return inst.handler
+	}
+	return nil
 }
 
 // Stop stops the running instance of name, if any, and clears its error.
