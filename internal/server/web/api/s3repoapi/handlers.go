@@ -30,6 +30,7 @@ func toView(s s3repo.Status) repositoryView {
 	for i := range config.Credentials {
 		config.Credentials[i].SecretKey = ""
 	}
+	config.PresignSecret = ""
 	return repositoryView{
 		Name:       s.Name,
 		ListenAddr: s.ListenAddr,
@@ -76,6 +77,9 @@ func preserveSecrets(next *objectstore.Config, current objectstore.Config) {
 		if next.Credentials[i].SecretKey == "" {
 			next.Credentials[i].SecretKey = secrets[next.Credentials[i].AccessKey]
 		}
+	}
+	if next.PresignSecret == "" {
+		next.PresignSecret = current.PresignSecret
 	}
 }
 

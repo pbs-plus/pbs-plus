@@ -203,7 +203,7 @@ func TestReconcileIndex(t *testing.T) {
 	mustPutKey(t, handler, "kept.sql.gz", []byte("kept"))
 	mustPutKey(t, handler, "gone.sql.gz", []byte("gone"))
 
-	bucket := handler.config.Buckets[0]
+	bucket := handler.Config().Buckets[0]
 	_, snapshotDir, err := handler.locateObject(context.Background(), bucket, "gone.sql.gz")
 	if err != nil {
 		t.Fatal(err)

@@ -621,9 +621,10 @@ func (h *Handler) multipartSpoolRoots() []string {
 	if h.multipartDir != "" {
 		return []string{h.multipartDir}
 	}
-	roots := make([]string, 0, len(h.config.Buckets))
-	seen := make(map[string]struct{}, len(h.config.Buckets))
-	for _, bucket := range h.config.Buckets {
+	buckets := h.config.Load().Buckets
+	roots := make([]string, 0, len(buckets))
+	seen := make(map[string]struct{}, len(buckets))
+	for _, bucket := range buckets {
 		datastoreRoot, err := h.datastoreRoot(bucket.Datastore)
 		if err != nil {
 			continue

@@ -324,7 +324,7 @@ func (h *Handler) ReconcileIndex(ctx context.Context) error {
 	if h.index == nil {
 		return nil
 	}
-	for _, bucket := range h.config.Buckets {
+	for _, bucket := range h.config.Load().Buckets {
 		storeRoot, err := h.datastoreRoot(bucket.Datastore)
 		if err != nil {
 			return err
