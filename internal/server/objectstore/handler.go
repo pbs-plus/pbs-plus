@@ -10,13 +10,14 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
 const s3XMLNamespace = "http://s3.amazonaws.com/doc/2006-03-01/"
 
 type Handler struct {
-	config           Config
+	config           atomic.Pointer[Config]
 	createdAt        time.Time
 	now              func() time.Time
 	index            *keyIndex
@@ -28,7 +29,28 @@ func NewHandler(config Config, createdAt time.Time) (*Handler, error) {
 	if err := config.Validate(); err != nil {
 		return nil, err
 	}
-	return &Handler{config: config, createdAt: createdAt.UTC(), now: time.Now}, nil
+	h := &Handler{createdAt: createdAt.UTC(), now: time.Now}
+	h.config.Store(&config)
+	return h, nil
+}
+
+// Reload swaps the served buckets and credentials in place; already-authenticated requests keep their grant.
+func (h *Handler) Reload(config Config) error {
+	if err := config.Validate(); err != nil {
+		return err
+	}
+	h.config.Store(&config)
+	return nil
+}
+
+// Config returns a copy of the configuration h currently serves.
+func (h *Handler) Config() Config {
+	return *h.config.Load()
+}
+
+// SetDatastoreResolver replaces the PBS datastore lookup; it exists for hosts without a PBS CLI such as tests.
+func (h *Handler) SetDatastoreResolver(resolve func(string) (string, error)) {
+	h.resolveDatastore = resolve
 }
 
 func (h *Handler) datastoreRoot(name string) (string, error) {
@@ -58,7 +80,12 @@ func (h *Handler) Close() error {
 }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	credential, err := h.config.authenticate(r, h.now().UTC())
+	config := h.config.Load()
+	if r.Header.Get("Authorization") == "" && r.URL.Query().Has("X-Amz-Algorithm") {
+		h.servePresigned(w, r, *config)
+		return
+	}
+	credential, err := config.authenticate(r, h.now().UTC())
 	if err != nil {
 		writeError(w, r, http.StatusForbidden, "AccessDenied", "Access Denied.")
 		return
@@ -73,7 +100,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	bucketName, objectKey, _ := strings.Cut(path, "/")
-	bucket, ok := h.config.bucket(bucketName)
+	bucket, ok := config.bucket(bucketName)
 	if !ok {
 		writeError(w, r, http.StatusNotFound, "NoSuchBucket", "The specified bucket does not exist.")
 		return
@@ -199,7 +226,7 @@ type bucketEntry struct {
 }
 
 func (h *Handler) listBuckets(w http.ResponseWriter, credential Credential) {
-	names := h.config.bucketNames(credential)
+	names := h.config.Load().bucketNames(credential)
 	result := listAllMyBucketsResult{
 		XMLNS:   s3XMLNamespace,
 		Owner:   bucketOwner{ID: credential.AccessKey, DisplayName: credential.AuthID},
@@ -220,7 +247,7 @@ type locationConstraint struct {
 }
 
 func (h *Handler) getBucketLocation(w http.ResponseWriter) {
-	writeXML(w, http.StatusOK, locationConstraint{XMLNS: s3XMLNamespace, Region: h.config.RegionName()})
+	writeXML(w, http.StatusOK, locationConstraint{XMLNS: s3XMLNamespace, Region: h.config.Load().RegionName()})
 }
 
 type errorResponse struct {

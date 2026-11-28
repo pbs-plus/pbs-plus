@@ -16,12 +16,14 @@ import (
 )
 
 type repositoryView struct {
-	Name       string             `json:"name"`
-	ListenAddr string             `json:"listen-addr"`
-	Config     objectstore.Config `json:"config"`
-	Running    bool               `json:"running"`
-	Error      string             `json:"error,omitempty"`
-	Endpoints  []string           `json:"endpoints"`
+	Name         string               `json:"name"`
+	ListenAddr   string               `json:"listen-addr"`
+	PublicURL    string               `json:"public-url"`
+	Config       objectstore.Config   `json:"config"`
+	Environments []s3repo.Environment `json:"environments"`
+	Running      bool                 `json:"running"`
+	Error        string               `json:"error,omitempty"`
+	Endpoints    []string             `json:"endpoints"`
 }
 
 func toView(s s3repo.Status) repositoryView {
@@ -30,13 +32,16 @@ func toView(s s3repo.Status) repositoryView {
 	for i := range config.Credentials {
 		config.Credentials[i].SecretKey = ""
 	}
+	config.PresignSecret = ""
 	return repositoryView{
-		Name:       s.Name,
-		ListenAddr: s.ListenAddr,
-		Config:     config,
-		Running:    s.Running,
-		Error:      s.Error,
-		Endpoints:  s.Endpoints,
+		Name:         s.Name,
+		ListenAddr:   s.ListenAddr,
+		PublicURL:    s.PublicURL,
+		Config:       config,
+		Environments: s.Environments,
+		Running:      s.Running,
+		Error:        s.Error,
+		Endpoints:    s.Endpoints,
 	}
 }
 
@@ -55,6 +60,10 @@ func formValues(r *http.Request) (s3repo.Repository, error) {
 	repo := s3repo.Repository{
 		Name:       strings.TrimSpace(r.FormValue("name")),
 		ListenAddr: strings.TrimSpace(r.FormValue("listen-addr")),
+	}
+	var err error
+	if repo.PublicURL, err = s3repo.NormalizePublicURL(strings.TrimSpace(r.FormValue("public-url"))); err != nil {
+		return s3repo.Repository{}, err
 	}
 	raw := strings.TrimSpace(r.FormValue("config"))
 	if raw == "" {
@@ -76,6 +85,9 @@ func preserveSecrets(next *objectstore.Config, current objectstore.Config) {
 		if next.Credentials[i].SecretKey == "" {
 			next.Credentials[i].SecretKey = secrets[next.Credentials[i].AccessKey]
 		}
+	}
+	if next.PresignSecret == "" {
+		next.PresignSecret = current.PresignSecret
 	}
 }
 
@@ -162,6 +174,9 @@ func SingleHandler() http.HandlerFunc {
 			}
 			repo.Name = existing.Name
 			repo.CreatedAt = existing.CreatedAt
+			repo.Scopes = existing.Scopes
+			repo.Environments = existing.Environments
+			repo.Provisioners = existing.Provisioners
 			preserveSecrets(&repo.Config, existing.Config)
 			if err := s3repo.Validate(repo); err != nil {
 				respond.Error(w, http.StatusBadRequest, err)

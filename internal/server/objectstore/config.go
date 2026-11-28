@@ -4,6 +4,8 @@
 package objectstore
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"path/filepath"
 	"regexp"
@@ -16,16 +18,22 @@ import (
 
 const DefaultRegion = "us-east-1"
 
+// PresignAccessKey is the virtual access key every presigned URL carries; PresignSecret is its signing key.
+const PresignAccessKey = "pbs-plus-presign"
+
+const minimumPresignSecretLength = 32
+
 var authIDPattern = regexp.MustCompile(`^[A-Za-z0-9._-]+@[A-Za-z0-9._-]+(?:![A-Za-z0-9._-]+)?$`)
 
 type Config struct {
-	Region      string       `json:"region,omitempty"`
-	Buckets     []Bucket     `json:"buckets"`
-	Credentials []Credential `json:"credentials"`
-	TLS         *bool        `json:"tls,omitempty"`
-	TLSCertFile string       `json:"tls-cert,omitempty"`
-	TLSKeyFile  string       `json:"tls-key,omitempty"`
-	SpoolDir    string       `json:"spool-dir,omitempty"`
+	Region        string       `json:"region,omitempty"`
+	Buckets       []Bucket     `json:"buckets"`
+	Credentials   []Credential `json:"credentials"`
+	TLS           *bool        `json:"tls,omitempty"`
+	TLSCertFile   string       `json:"tls-cert,omitempty"`
+	TLSKeyFile    string       `json:"tls-key,omitempty"`
+	SpoolDir      string       `json:"spool-dir,omitempty"`
+	PresignSecret string       `json:"presign-secret,omitempty"`
 }
 
 type Bucket struct {
@@ -59,6 +67,9 @@ func (c Config) Validate() error {
 	}
 	if c.SpoolDir != "" && !filepath.IsAbs(c.SpoolDir) {
 		return fmt.Errorf("s3 spool-dir %q must be an absolute path", c.SpoolDir)
+	}
+	if c.PresignSecret != "" && (len(c.PresignSecret) < minimumPresignSecretLength || strings.ContainsAny(c.PresignSecret, " /\\\t\r\n")) {
+		return fmt.Errorf("s3 presign-secret needs at least %d characters without whitespace", minimumPresignSecretLength)
 	}
 	region := c.RegionName()
 	if strings.ContainsAny(region, " /\\\t\r\n") {
@@ -194,4 +205,13 @@ func (c Credential) canWrite(bucket string) bool {
 func (c Credential) canDelete(bucket string) bool {
 	grant, _ := c.grant(bucket)
 	return grant.Delete
+}
+
+// GeneratePresignSecret returns a fresh 256-bit hex key suitable for Config.PresignSecret.
+func GeneratePresignSecret() (string, error) {
+	buf := make([]byte, 32)
+	if _, err := rand.Read(buf); err != nil {
+		return "", fmt.Errorf("generate presign secret: %w", err)
+	}
+	return hex.EncodeToString(buf), nil
 }

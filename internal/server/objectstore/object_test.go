@@ -220,7 +220,7 @@ func TestObjectStreamingPutWithCrc32cTrailer(t *testing.T) {
 func TestObjectOverwriteAndDelete(t *testing.T) {
 	handler, _, _ := newRoundTripHandler(t)
 	base := "http://s3.test/mariadb/" + roundTripKey
-	bucket := handler.config.Buckets[0]
+	bucket := handler.Config().Buckets[0]
 
 	mustStatus(t, serve(t, handler, signedPut(t, base, []byte("first version"), nil)), http.StatusOK)
 	mustStatus(t, serve(t, handler, signedPut(t, base, []byte("second version"), nil)), http.StatusOK)
@@ -271,7 +271,7 @@ func TestObjectGrants(t *testing.T) {
 
 	mustStatus(t, serve(t, handler, signedPut(t, base, []byte("granted write"), nil)), http.StatusOK)
 
-	config := handler.config
+	config := handler.Config()
 	config.Credentials[0].Grants[0] = Grant{Bucket: "mariadb", Read: true, Delete: true}
 	readOnly, err := NewHandler(config, time.Now())
 	if err != nil {
@@ -312,7 +312,7 @@ func TestObjectIndexSurvivesRestart(t *testing.T) {
 	body := []byte("indexed object survives a handler restart")
 	mustStatus(t, serve(t, handler, signedPut(t, base, body, nil)), http.StatusOK)
 
-	restarted, err := NewHandler(handler.config, time.Now())
+	restarted, err := NewHandler(handler.Config(), time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -30,6 +30,8 @@ type instance struct {
 // stateDir keeps the pre-split objectstore paths so migrated repositories retain their key index and uploads.
 func stateDir() string { return filepath.Join(conf.StatePrefix, "objectstore") }
 
+var datastoreResolver func(string) (string, error)
+
 func start(ctx context.Context, r Repository) (*instance, error) {
 	var tlsConfig *tls.Config
 	if r.Config.TLSEnabled() {
@@ -46,6 +48,9 @@ func start(ctx context.Context, r Repository) (*instance, error) {
 	handler, err := objectstore.NewHandler(r.Config, time.Unix(r.CreatedAt, 0))
 	if err != nil {
 		return nil, fmt.Errorf("s3 repository config: %w", err)
+	}
+	if datastoreResolver != nil {
+		handler.SetDatastoreResolver(datastoreResolver)
 	}
 	if err := handler.OpenMultipartSpool(filepath.Join(stateDir(), r.Name+"-uploads")); err != nil {
 		log.Error(err, "s3 repository "+r.Name+" multipart spool")
@@ -144,10 +149,20 @@ func StartAll(ctx context.Context) {
 		return
 	}
 	for _, r := range repos {
+		repoMu.Lock()
+		if retired := pruneRetireable(&r, time.Now()); len(retired) > 0 {
+			if err := applyLocked(ctx, r); err != nil {
+				log.Error(err, "starting s3 repository "+r.Name)
+			}
+			repoMu.Unlock()
+			continue
+		}
+		repoMu.Unlock()
 		if err := startOne(ctx, r); err != nil {
 			log.Error(err, "starting s3 repository "+r.Name)
 		}
 	}
+	startRetireSweeper(ctx)
 }
 
 func startOne(ctx context.Context, r Repository) error {
@@ -164,11 +179,54 @@ func startOne(ctx context.Context, r Repository) error {
 }
 
 func Apply(ctx context.Context, r Repository) error {
+	repoMu.Lock()
+	defer repoMu.Unlock()
+	return applyLocked(ctx, r)
+}
+
+var repoMu sync.Mutex
+
+func applyLocked(ctx context.Context, r Repository) error {
+	previous, existed, err := Load(r.Name)
+	if err != nil {
+		return err
+	}
+	if r.Config.PresignSecret == "" {
+		if r.Config.PresignSecret, err = objectstore.GeneratePresignSecret(); err != nil {
+			return err
+		}
+	}
 	if err := Save(r); err != nil {
 		return err
 	}
+	mgr.mu.RLock()
+	inst := mgr.instances[r.Name]
+	mgr.mu.RUnlock()
+	if inst != nil && existed && sameListener(previous, r) {
+		if err := inst.handler.Reload(r.Config); err == nil {
+			return nil
+		}
+		log.Error(err, "s3 repository "+r.Name+" hot reload; restarting")
+	}
 	Stop(r.Name)
-	return startOne(ctx, r)
+	return startOne(context.WithoutCancel(ctx), r)
+}
+
+// sameListener reports whether listener and spool settings are unchanged, so a config edit can reload in place.
+func sameListener(a, b Repository) bool {
+	return a.ListenAddr == b.ListenAddr && a.Config.TLSEnabled() == b.Config.TLSEnabled() &&
+		a.Config.TLSCertFile == b.Config.TLSCertFile && a.Config.TLSKeyFile == b.Config.TLSKeyFile &&
+		a.Config.SpoolDir == b.Config.SpoolDir
+}
+
+// Handler returns the running instance's handler, or nil when name is not running.
+func Handler(name string) *objectstore.Handler {
+	mgr.mu.RLock()
+	defer mgr.mu.RUnlock()
+	if inst := mgr.instances[name]; inst != nil {
+		return inst.handler
+	}
+	return nil
 }
 
 // Stop stops the running instance of name, if any, and clears its error.

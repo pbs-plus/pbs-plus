@@ -125,7 +125,7 @@ func TestMultipartManualCompleteAcrossRestart(t *testing.T) {
 	uploadID := startMultipartUpload(t, handler, key)
 	etagOne := uploadMultipartPart(t, handler, key, uploadID, 1, []byte("part-one "))
 
-	restarted, err := NewHandler(handler.config, time.Now())
+	restarted, err := NewHandler(handler.Config(), time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}

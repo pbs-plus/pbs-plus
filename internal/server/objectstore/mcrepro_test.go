@@ -17,7 +17,11 @@ func TestMCRepro(t *testing.T) {
 		t.Skip("/tmp/mc not available")
 	}
 	handler, _, _ := newRoundTripHandler(t)
-	handler.config.Region = "us-east-1"
+	config := handler.Config()
+	config.Region = "us-east-1"
+	if err := handler.Reload(config); err != nil {
+		t.Fatal(err)
+	}
 	capture := &captureMiddleware{next: handler}
 	server := httptest.NewServer(capture)
 	t.Cleanup(server.Close)

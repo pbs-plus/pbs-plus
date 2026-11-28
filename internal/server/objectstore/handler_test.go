@@ -104,3 +104,51 @@ func signedRequest(t *testing.T, method, target, accessKey, secretKey, region st
 	request := httptest.NewRequest(method, target, nil)
 	return signer.SignV4(*request, accessKey, secretKey, "", region)
 }
+
+func TestHandlerReloadSwapsCredentialsWithoutRestart(t *testing.T) {
+	handler, err := NewHandler(testConfig(), time.Date(2026, time.January, 2, 3, 4, 5, 0, time.UTC))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustStatus(t, serve(t, handler, signedRequest(t, http.MethodHead, "http://s3.test/mariadb", "rotated", "rotated-secret-key", "us-west-2")), http.StatusForbidden)
+
+	next := handler.Config()
+	next.Credentials = append(next.Credentials, Credential{
+		AccessKey: "rotated", SecretKey: "rotated-secret-key", AuthID: "backup@pbs!s3",
+		Grants: []Grant{{Bucket: "mariadb", Read: true}},
+	})
+	if err := handler.Reload(next); err != nil {
+		t.Fatal(err)
+	}
+	mustStatus(t, serve(t, handler, signedRequest(t, http.MethodHead, "http://s3.test/mariadb", "rotated", "rotated-secret-key", "us-west-2")), http.StatusOK)
+	mustStatus(t, serve(t, handler, signedRequest(t, http.MethodHead, "http://s3.test/mariadb", testAccessKey, testSecretKey, "us-west-2")), http.StatusOK)
+
+	next.Credentials = next.Credentials[:1]
+	if err := handler.Reload(next); err != nil {
+		t.Fatal(err)
+	}
+	mustStatus(t, serve(t, handler, signedRequest(t, http.MethodHead, "http://s3.test/mariadb", "rotated", "rotated-secret-key", "us-west-2")), http.StatusForbidden)
+
+	invalid := handler.Config()
+	invalid.Buckets = nil
+	if err := handler.Reload(invalid); err == nil {
+		t.Fatal("Reload() with no buckets succeeded")
+	}
+	mustStatus(t, serve(t, handler, signedRequest(t, http.MethodHead, "http://s3.test/mariadb", testAccessKey, testSecretKey, "us-west-2")), http.StatusOK)
+}
+
+func TestConfigPresignSecret(t *testing.T) {
+	secret, err := GeneratePresignSecret()
+	if err != nil || len(secret) != 2*minimumPresignSecretLength {
+		t.Fatalf("GeneratePresignSecret() = %q, %v", secret, err)
+	}
+	config := testConfig()
+	config.PresignSecret = secret
+	if err := config.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	config.PresignSecret = "short"
+	if err := config.Validate(); err == nil || !strings.Contains(err.Error(), "presign-secret") {
+		t.Fatalf("Validate() = %v, want presign-secret error", err)
+	}
+}

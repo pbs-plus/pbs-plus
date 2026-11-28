@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -21,10 +22,14 @@ import (
 
 // Repository is the persisted configuration of one S3 backup repository.
 type Repository struct {
-	Name       string             `json:"name"`
-	ListenAddr string             `json:"listen_addr"`
-	Config     objectstore.Config `json:"config"`
-	CreatedAt  int64              `json:"created_at"`
+	Name         string             `json:"name"`
+	ListenAddr   string             `json:"listen_addr"`
+	PublicURL    string             `json:"public_url,omitempty"`
+	Config       objectstore.Config `json:"config"`
+	Scopes       []Scope            `json:"scopes,omitempty"`
+	Environments []Environment      `json:"environments,omitempty"`
+	Provisioners []Provisioner      `json:"provisioners,omitempty"`
+	CreatedAt    int64              `json:"created_at"`
 }
 
 var nameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
@@ -41,7 +46,31 @@ func Validate(r Repository) error {
 	} else if _, err := strconv.Atoi(port); err != nil {
 		return fmt.Errorf("invalid listen_addr port %q", port)
 	}
-	return r.Config.Validate()
+	if _, err := NormalizePublicURL(r.PublicURL); err != nil {
+		return err
+	}
+	if err := r.Config.Validate(); err != nil {
+		return err
+	}
+	return validateScopes(r)
+}
+
+// NormalizePublicURL validates a public_url and returns it without a trailing slash; empty passes as empty.
+func NormalizePublicURL(raw string) (string, error) {
+	if raw == "" {
+		return "", nil
+	}
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
+		return "", fmt.Errorf("public_url %q must be an absolute http(s) origin without a path", raw)
+	}
+	return strings.TrimSuffix(u.String(), "/"), nil
+}
+
+func normalize(r *Repository) {
+	if origin, err := NormalizePublicURL(r.PublicURL); err == nil {
+		r.PublicURL = origin
+	}
 }
 
 func dir() string { return filepath.Join(conf.StatePrefix, "s3-repositories") }
@@ -55,6 +84,7 @@ func path(name string) (string, error) {
 
 // Save validates and persists r, stamping CreatedAt on first save.
 func Save(r Repository) error {
+	normalize(&r)
 	if r.CreatedAt == 0 {
 		r.CreatedAt = time.Now().Unix()
 	}

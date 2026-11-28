@@ -70,7 +70,7 @@ func VerifySigV4(r *http.Request, now time.Time, region string, lookup func(acce
 	if payloadHash == "" {
 		payloadHash = "UNSIGNED-PAYLOAD"
 	}
-	query := strings.ReplaceAll(r.URL.Query().Encode(), "+", "%20")
+	query := canonicalQuery(r.URL.Query())
 	canonicalRequest := strings.Join([]string{
 		r.Method,
 		s3utils.EncodePath(r.URL.Path),
