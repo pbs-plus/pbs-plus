@@ -48,6 +48,11 @@ func (h *Handler) Config() Config {
 	return *h.config.Load()
 }
 
+// SetDatastoreResolver replaces the PBS datastore lookup; it exists for hosts without a PBS CLI such as tests.
+func (h *Handler) SetDatastoreResolver(resolve func(string) (string, error)) {
+	h.resolveDatastore = resolve
+}
+
 func (h *Handler) datastoreRoot(name string) (string, error) {
 	if h.resolveDatastore != nil {
 		return h.resolveDatastore(name)

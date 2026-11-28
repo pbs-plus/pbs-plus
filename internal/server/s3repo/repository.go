@@ -21,10 +21,12 @@ import (
 
 // Repository is the persisted configuration of one S3 backup repository.
 type Repository struct {
-	Name       string             `json:"name"`
-	ListenAddr string             `json:"listen_addr"`
-	Config     objectstore.Config `json:"config"`
-	CreatedAt  int64              `json:"created_at"`
+	Name         string             `json:"name"`
+	ListenAddr   string             `json:"listen_addr"`
+	Config       objectstore.Config `json:"config"`
+	Scopes       []Scope            `json:"scopes,omitempty"`
+	Provisioners []Provisioner      `json:"provisioners,omitempty"`
+	CreatedAt    int64              `json:"created_at"`
 }
 
 var nameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
@@ -41,7 +43,10 @@ func Validate(r Repository) error {
 	} else if _, err := strconv.Atoi(port); err != nil {
 		return fmt.Errorf("invalid listen_addr port %q", port)
 	}
-	return r.Config.Validate()
+	if err := r.Config.Validate(); err != nil {
+		return err
+	}
+	return validateScopes(r)
 }
 
 func dir() string { return filepath.Join(conf.StatePrefix, "s3-repositories") }

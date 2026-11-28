@@ -30,6 +30,8 @@ type instance struct {
 // stateDir keeps the pre-split objectstore paths so migrated repositories retain their key index and uploads.
 func stateDir() string { return filepath.Join(conf.StatePrefix, "objectstore") }
 
+var datastoreResolver func(string) (string, error)
+
 func start(ctx context.Context, r Repository) (*instance, error) {
 	var tlsConfig *tls.Config
 	if r.Config.TLSEnabled() {
@@ -46,6 +48,9 @@ func start(ctx context.Context, r Repository) (*instance, error) {
 	handler, err := objectstore.NewHandler(r.Config, time.Unix(r.CreatedAt, 0))
 	if err != nil {
 		return nil, fmt.Errorf("s3 repository config: %w", err)
+	}
+	if datastoreResolver != nil {
+		handler.SetDatastoreResolver(datastoreResolver)
 	}
 	if err := handler.OpenMultipartSpool(filepath.Join(stateDir(), r.Name+"-uploads")); err != nil {
 		log.Error(err, "s3 repository "+r.Name+" multipart spool")
@@ -144,10 +149,20 @@ func StartAll(ctx context.Context) {
 		return
 	}
 	for _, r := range repos {
+		repoMu.Lock()
+		if retired := pruneRetireable(&r, time.Now()); len(retired) > 0 {
+			if err := applyLocked(ctx, r); err != nil {
+				log.Error(err, "starting s3 repository "+r.Name)
+			}
+			repoMu.Unlock()
+			continue
+		}
+		repoMu.Unlock()
 		if err := startOne(ctx, r); err != nil {
 			log.Error(err, "starting s3 repository "+r.Name)
 		}
 	}
+	startRetireSweeper(ctx)
 }
 
 func startOne(ctx context.Context, r Repository) error {
@@ -164,6 +179,14 @@ func startOne(ctx context.Context, r Repository) error {
 }
 
 func Apply(ctx context.Context, r Repository) error {
+	repoMu.Lock()
+	defer repoMu.Unlock()
+	return applyLocked(ctx, r)
+}
+
+var repoMu sync.Mutex
+
+func applyLocked(ctx context.Context, r Repository) error {
 	previous, existed, err := Load(r.Name)
 	if err != nil {
 		return err

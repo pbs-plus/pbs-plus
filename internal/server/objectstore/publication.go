@@ -25,6 +25,13 @@ import (
 var objectstoreLocksDir = "/run/proxmox-backup/locks"
 var objectstoreActiveOperationsDir = "/run/proxmox-backup/active-operations"
 
+// SetRuntimeDirs redirects PBS lock and active-operation bookkeeping and returns a function restoring the defaults.
+func SetRuntimeDirs(locksDir, activeOperationsDir string) func() {
+	previousLocks, previousActive := objectstoreLocksDir, objectstoreActiveOperationsDir
+	objectstoreLocksDir, objectstoreActiveOperationsDir = locksDir, activeOperationsDir
+	return func() { objectstoreLocksDir, objectstoreActiveOperationsDir = previousLocks, previousActive }
+}
+
 type publication struct {
 	snapshotDir   string
 	groupDir      string
