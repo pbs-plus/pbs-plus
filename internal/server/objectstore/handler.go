@@ -76,6 +76,10 @@ func (h *Handler) Close() error {
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	config := h.config.Load()
+	if r.Header.Get("Authorization") == "" && r.URL.Query().Has("X-Amz-Algorithm") {
+		h.servePresigned(w, r, *config)
+		return
+	}
 	credential, err := config.authenticate(r, h.now().UTC())
 	if err != nil {
 		writeError(w, r, http.StatusForbidden, "AccessDenied", "Access Denied.")
