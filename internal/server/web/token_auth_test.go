@@ -198,6 +198,49 @@ func signTicket(t *testing.T) (sign func(user string) string, tampered string) {
 	return sign, tampered
 }
 
+func TestVerifyTicketAdminWith(t *testing.T) {
+	tests := []struct {
+		name        string
+		status      int
+		body        string
+		wantOK      bool
+		unavailable bool
+	}{
+		{name: "holds Permissions.Modify on /access", status: http.StatusOK, body: `{"data":{"/":{"Permissions.Modify":true},"/access":{"Permissions.Modify":false,"Sys.Audit":true}}}`, wantOK: true},
+		{name: "ordinary user sees only own audit", status: http.StatusOK, body: `{"data":{"/access":{"Sys.Audit":false}}}`},
+		{name: "no privileges at all", status: http.StatusOK, body: `{"data":{}}`},
+		{name: "privilege only at root without propagation", status: http.StatusOK, body: `{"data":{"/":{"Permissions.Modify":false}}}`},
+		{name: "rejected ticket", status: http.StatusUnauthorized},
+		{name: "server error", status: http.StatusInternalServerError, unavailable: true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			var forwarded, query string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				forwarded, query = r.Header.Get("Cookie"), r.URL.RawQuery
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(test.status)
+				_, _ = w.Write([]byte(test.body))
+			}))
+			defer server.Close()
+			err := verifyTicketAdminWith(t.Context(), pbsapi.New(server.URL, nil), "PBSAuthCookie=abc")
+			if forwarded != "PBSAuthCookie=abc" || query != "path=%2Faccess" {
+				t.Errorf("forwarded cookie %q query %q", forwarded, query)
+			}
+			if test.wantOK && err != nil {
+				t.Fatalf("err = %v, want nil", err)
+			}
+			var unavailable *PBSUnavailable
+			if errors.As(err, &unavailable) != test.unavailable {
+				t.Fatalf("err = %v, unavailable = %v", err, !test.unavailable)
+			}
+			if !test.wantOK && !test.unavailable && (err == nil || strings.Contains(err.Error(), "unavailable")) {
+				t.Fatalf("err = %v, want a plain rejection", err)
+			}
+		})
+	}
+}
+
 func TestAdminGate(t *testing.T) {
 	sign, tampered := signTicket(t)
 	valid, auditor, down := sign("root@pam"), sign("auditor@pam"), sign("down@pam")

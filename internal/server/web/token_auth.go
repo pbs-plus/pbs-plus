@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -40,20 +41,32 @@ func (e *PBSUnavailable) Error() string {
 	return "pbs verification unavailable: " + e.Err.Error()
 }
 
+// requiredPrivilege is what managing pbs-plus storage needs: the privilege PBS itself requires to change ACLs.
+const requiredPrivilege = "Permissions.Modify"
+
 var ticketAdminCache = map[string]time.Time{}
 
-// verifyTicketAdmin asks PBS whether a ticket may manage storage (GET /access/users needs Sys.Audit); tests replace it.
+// verifyTicketAdmin checks the ticket's own /access privileges for requiredPrivilege; tests replace it.
 var verifyTicketAdmin = verifyTicketAdminViaPBS
 
 func verifyTicketAdminViaPBS(ctx context.Context, cookie string) error {
+	return verifyTicketAdminWith(ctx, pbsapi.NewLocal(), cookie)
+}
+
+func verifyTicketAdminWith(ctx context.Context, client *pbsapi.Client, cookie string) error {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "/", nil)
 	if err != nil {
 		return err
 	}
 	request.Header.Set("Cookie", cookie)
-	var users any
-	err = pbsapi.NewLocal().Get(ctx, request, "/access/users", nil, &users)
-	return classifyPBSError(err)
+	var permissions map[string]map[string]bool
+	if err := client.Get(ctx, request, "/access/permissions", url.Values{"path": {"/access"}}, &permissions); err != nil {
+		return classifyPBSError(err)
+	}
+	if _, held := permissions["/access"][requiredPrivilege]; !held {
+		return fmt.Errorf("ticket lacks %s on /access", requiredPrivilege)
+	}
+	return nil
 }
 
 // verifyPBSAPIToken authenticates a token against PBS; tests replace it.
