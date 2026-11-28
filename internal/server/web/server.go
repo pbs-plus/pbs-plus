@@ -97,6 +97,7 @@ func NewServer(app *application.Runtime, version string) (*Server, error) {
 	apiMux.HandleFunc("/api2/json/d2d-s3-repositories/{name}/scopes", ProvisionerOnly(app, s3repoapi.ScopeCollectionHandler()))
 	apiMux.HandleFunc("/api2/json/d2d-s3-repositories/{name}/scopes/{database}", ProvisionerOnly(app, s3repoapi.ScopeHandler()))
 	apiMux.HandleFunc("/api2/json/d2d-s3-repositories/{name}/scopes/{database}/rotate", ProvisionerOnly(app, s3repoapi.ScopeRotateHandler()))
+	apiMux.HandleFunc("/api2/json/d2d-s3-repositories/{name}/scopes/{database}/archive", ProvisionerOnly(app, s3repoapi.ScopeArchiveHandler()))
 	apiMux.HandleFunc("/api2/json/d2d-s3-repositories/{name}/scopes/{database}/restore-url", ProvisionerOnly(app, s3repoapi.ScopeRestoreURLHandler()))
 	apiMux.HandleFunc("/api2/extjs/config/d2d-mount-profiles", ServerOnly(app, mountapi.ExtJsMountProfilesHandler(app)))
 	apiMux.HandleFunc("/api2/extjs/config/d2d-mount-profiles/preview", ServerOnly(app, mountapi.ExtJsMountProfilePreviewHandler(app)))

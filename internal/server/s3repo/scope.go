@@ -43,6 +43,7 @@ var (
 	ErrObjectNotFound           = errors.New("no such object")
 	ErrEnvironmentNotConfigured = errors.New("environment is not configured on this repository")
 	ErrPublicURLRequired        = errors.New("repository needs public-url to issue reachable restore urls")
+	ErrScopeArchived            = errors.New("backup scope is archived")
 )
 
 // Scope is one database's backup scope: a dedicated bucket backed by one PBS group, and the workload keys for it.
@@ -55,6 +56,7 @@ type Scope struct {
 	Permissions Permissions `json:"permissions"`
 	CreatedAt   int64       `json:"created_at"`
 	RotatedAt   int64       `json:"rotated_at,omitempty"`
+	ArchivedAt  int64       `json:"archived_at,omitempty"`
 }
 
 // RotatedKey is a superseded workload key that stays valid until RetireAt so the workload can pick up its replacement.
@@ -162,6 +164,12 @@ func validateScopes(r Repository) error {
 		}
 		if !slices.ContainsFunc(r.Config.Buckets, func(b objectstore.Bucket) bool { return b.Name == s.Bucket }) {
 			return fmt.Errorf("scope %s: bucket %q is not configured", s.Database, s.Bucket)
+		}
+		if s.ArchivedAt != 0 {
+			if s.AccessKey != "" || s.Previous != nil {
+				return fmt.Errorf("archived scope %s cannot have workload keys", s.Database)
+			}
+			continue
 		}
 		keys := []string{s.AccessKey}
 		if s.Previous != nil {
@@ -302,6 +310,9 @@ func CreateScope(ctx context.Context, repo string, req ScopeRequest, actor strin
 		if existing.Environment != req.Environment {
 			return Scope{}, "", false, ErrScopeConflict
 		}
+		if existing.ArchivedAt != 0 {
+			return Scope{}, "", false, ErrScopeArchived
+		}
 		audit(r.Name, actor, "scope.create.existing", existing, "")
 		return existing, "", false, nil
 	}
@@ -393,6 +404,9 @@ func RotateScope(ctx context.Context, repo, database string, grace time.Duration
 	if !ok {
 		return Scope{}, "", ErrScopeNotFound
 	}
+	if scope.ArchivedAt != 0 {
+		return Scope{}, "", ErrScopeArchived
+	}
 	accessKey, err := newAccessKey(database)
 	if err != nil {
 		return Scope{}, "", err
@@ -420,6 +434,40 @@ func RotateScope(ctx context.Context, repo, database string, grace time.Duration
 	return scope, secret, nil
 }
 
+// ArchiveScope removes workload credentials without removing the scope or its recovery bucket.
+func ArchiveScope(ctx context.Context, repo, database, actor string) error {
+	repoMu.Lock()
+	defer repoMu.Unlock()
+	r, ok, err := Load(repo)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return ErrRepositoryNotFound
+	}
+	i, scope, ok := r.scope(database)
+	if !ok {
+		return ErrScopeNotFound
+	}
+	if scope.ArchivedAt != 0 {
+		if Handler(repo) == nil {
+			return applyLocked(ctx, r)
+		}
+		return nil
+	}
+	r.Config.Credentials = removeCredential(r.Config.Credentials, scope.AccessKey)
+	if scope.Previous != nil {
+		r.Config.Credentials = removeCredential(r.Config.Credentials, scope.Previous.AccessKey)
+	}
+	scope.AccessKey, scope.Previous, scope.ArchivedAt = "", nil, time.Now().Unix()
+	r.Scopes[i] = scope
+	if err := applyLocked(ctx, r); err != nil {
+		return fmt.Errorf("archive scope: %w", err)
+	}
+	audit(r.Name, actor, "scope.archive", scope, "")
+	return nil
+}
+
 // RevokeScope removes the scope's keys and bucket from the served config; stored snapshots are left in place.
 func RevokeScope(ctx context.Context, repo, database, actor string) error {
 	repoMu.Lock()
@@ -434,6 +482,9 @@ func RevokeScope(ctx context.Context, repo, database, actor string) error {
 	i, scope, ok := r.scope(database)
 	if !ok {
 		return ErrScopeNotFound
+	}
+	if scope.ArchivedAt != 0 {
+		return ErrScopeArchived
 	}
 	r.Config.Credentials = removeCredential(r.Config.Credentials, scope.AccessKey)
 	if scope.Previous != nil {

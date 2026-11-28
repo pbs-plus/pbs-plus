@@ -497,6 +497,34 @@ func TestScopeIsolationAcceptance(t *testing.T) {
 		t.Fatalf("new key lists %v, %v after retirement", keys, err)
 	}
 
+	current, currentSecret, err := RotateScope(t.Context(), "s3-test", "orders", time.Hour, "console")
+	if err != nil {
+		t.Fatal(err)
+	}
+	currentClient := s3Client(t, inst, current.AccessKey, currentSecret)
+	for range 2 {
+		if err := ArchiveScope(t.Context(), "s3-test", "orders", "console"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	archived, err := GetScope("s3-test", "orders")
+	if err != nil || archived.ArchivedAt == 0 || archived.AccessKey != "" || archived.Previous != nil || archived.Bucket != orders.Bucket {
+		t.Fatalf("archive lost the recovery bucket or kept a key: %+v, %v", archived, err)
+	}
+	for name, client := range map[string]*minio.Client{"previous": clientNew, "current": currentClient, "other-database": clientB} {
+		if _, err := getObject(t, client, orders.Bucket, "dumps/orders-1.sql.gz"); err == nil {
+			t.Fatalf("%s key can read an archived dump", name)
+		} else {
+			accessDenied(t, err)
+		}
+	}
+	if _, _, err := RotateScope(t.Context(), "s3-test", "orders", time.Hour, "console"); !errors.Is(err, ErrScopeArchived) {
+		t.Fatalf("rotating an archived scope returned %v", err)
+	}
+	if _, _, _, err := CreateScope(t.Context(), "s3-test", ScopeRequest{Database: orders.Database, Environment: orders.Environment, Permissions: orders.Permissions}, "console"); !errors.Is(err, ErrScopeArchived) {
+		t.Fatalf("recreating an archived scope returned %v", err)
+	}
+
 	signed, expires, err := RestoreURL(t.Context(), "s3-test", "orders", "dumps/orders-1.sql.gz", 5*time.Minute, "console")
 	if err != nil {
 		t.Fatal(err)
