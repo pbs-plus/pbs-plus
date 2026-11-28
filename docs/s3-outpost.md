@@ -96,8 +96,11 @@ disturbed.
 
 The caller is a PBS API token (`Authorization: PBSAPIToken=<id>:<secret>`)
 that pbs-plus verifies against the local PBS daemon, or a ticket whose user
-passes an administrator probe (`GET /access/users`, needs `Sys.Audit`), or a
-localhost request. Tokens are bound to environments through
+holds `Permissions.Modify` on `/access` (the privilege PBS itself requires to
+change ACLs, read from `GET /access/permissions?path=/access`), or a
+localhost request. The legacy repository configuration routes
+(`/api2/extjs/config/d2d-s3-repositories` and `/{name}`) sit behind the same
+`AdminOnly` gate. Tokens are bound to environments through
 `/api2/extjs/config/d2d-s3-repositories/{name}/provisioners` and storage is
 pinned through `.../{name}/environments`; both accept administrator tickets or
 localhost only, never API tokens. A bound token sees and touches only its
