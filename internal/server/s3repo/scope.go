@@ -103,6 +103,11 @@ func (r Repository) ScopeAllowed(authID, environment string) bool {
 	return false
 }
 
+// ProvisionerBound reports whether the token identity authID has any binding in r.
+func (r Repository) ProvisionerBound(authID string) bool {
+	return slices.ContainsFunc(r.Provisioners, func(p Provisioner) bool { return p.AuthID == authID })
+}
+
 func (r Repository) scope(database string) (int, Scope, bool) {
 	for i, s := range r.Scopes {
 		if s.Database == database {
@@ -194,7 +199,8 @@ func validateScopeCredential(scope Scope, credential objectstore.Credential) err
 	return nil
 }
 
-func (req *ScopeRequest) normalize() error {
+// Normalize trims and validates req, filling in defaults; its errors are client errors.
+func (req *ScopeRequest) Normalize() error {
 	req.Database = strings.TrimSpace(req.Database)
 	req.Environment = strings.TrimSpace(req.Environment)
 	if !databaseRe.MatchString(req.Database) {
@@ -243,7 +249,7 @@ func removeCredential(credentials []objectstore.Credential, accessKey string) []
 
 // CreateScope provisions database idempotently; the secret key is returned only when the scope is newly created.
 func CreateScope(ctx context.Context, repo string, req ScopeRequest, actor string) (Scope, string, bool, error) {
-	if err := req.normalize(); err != nil {
+	if err := req.Normalize(); err != nil {
 		return Scope{}, "", false, err
 	}
 	repoMu.Lock()
@@ -504,7 +510,7 @@ func DeleteProvisioner(ctx context.Context, repo, authID, actor string) error {
 
 // RestoreURL presigns a read-only GET for one stored object of a scope; the URL is returned once and never persisted.
 func RestoreURL(ctx context.Context, repo, database, key string, expires time.Duration, actor string) (string, time.Time, error) {
-	if err := validateObjectKey(key); err != nil {
+	if err := ValidateObjectKey(key); err != nil {
 		return "", time.Time{}, err
 	}
 	repoMu.Lock()
@@ -555,12 +561,15 @@ func escapeKey(key string) string {
 	return strings.Join(segments, "/")
 }
 
-func validateObjectKey(key string) error {
-	if key == "" || len(key) > 1024 || strings.HasPrefix(key, "/") || strings.ContainsAny(key, "?#") {
+// ValidateObjectKey rejects keys that cannot name exactly one object.
+func ValidateObjectKey(key string) error {
+	if key == "" || len(key) > 1024 || strings.HasPrefix(key, "/") || strings.ContainsAny(key, "?#\\") || strings.ContainsFunc(key, unicode.IsControl) {
 		return fmt.Errorf("invalid object key %q", key)
 	}
-	if strings.ContainsFunc(key, unicode.IsControl) {
-		return fmt.Errorf("invalid object key %q", key)
+	for segment := range strings.SplitSeq(key, "/") {
+		if segment == "" || segment == "." || segment == ".." {
+			return fmt.Errorf("invalid object key %q", key)
+		}
 	}
 	return nil
 }
