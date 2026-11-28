@@ -4,6 +4,9 @@ package web
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/base64"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -48,7 +51,7 @@ func TestProvisionerOnly(t *testing.T) {
 		case "good":
 			return nil
 		case "down":
-			return &TokenVerifierUnavailable{Err: errors.New("connection refused")}
+			return &PBSUnavailable{Err: errors.New("connection refused")}
 		default:
 			return errors.New("pbs rejected the token")
 		}
@@ -155,7 +158,7 @@ func TestVerifyPBSAPITokenWith(t *testing.T) {
 			if test.wantOK && err != nil {
 				t.Fatalf("err = %v, want nil", err)
 			}
-			var unavailable *TokenVerifierUnavailable
+			var unavailable *PBSUnavailable
 			if errors.As(err, &unavailable) != test.unavailable {
 				t.Fatalf("err = %v, unavailable = %v", err, !test.unavailable)
 			}
@@ -166,8 +169,108 @@ func TestVerifyPBSAPITokenWith(t *testing.T) {
 	}
 	closed := httptest.NewServer(http.NotFoundHandler())
 	closed.Close()
-	var unavailable *TokenVerifierUnavailable
+	var unavailable *PBSUnavailable
 	if err := verifyPBSAPITokenWith(t.Context(), pbsapi.New(closed.URL, nil), PBSAPIToken{AuthID: "a", Secret: "b"}); !errors.As(err, &unavailable) {
-		t.Fatalf("err with PBS unreachable = %v, want TokenVerifierUnavailable", err)
+		t.Fatalf("err with PBS unreachable = %v, want PBSUnavailable", err)
+	}
+}
+
+// signTicket installs an ed25519 PBS auth key and returns a ticket signer for any user plus a cookie signed by a foreign key.
+func signTicket(t *testing.T) (sign func(user string) string, tampered string) {
+	t.Helper()
+	_, private, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, other, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pbsAuthOnce.Do(func() {})
+	previousAuth, previousErr := cachedPBSAuth, pbsAuthErr
+	cachedPBSAuth, pbsAuthErr = &PBSAuth{privateKey: private, keyType: "ed25519"}, nil
+	t.Cleanup(func() { cachedPBSAuth, pbsAuthErr = previousAuth, previousErr })
+	left := func(user string) string { return user + ":Root:User:4102444800" }
+	sign = func(user string) string {
+		return "PBSAuthCookie=" + left(user) + "::" + base64.RawURLEncoding.EncodeToString(ed25519.Sign(private, []byte(left(user))))
+	}
+	tampered = "PBSAuthCookie=" + left("root@pam") + "::" + base64.RawURLEncoding.EncodeToString(ed25519.Sign(other, []byte(left("root@pam"))))
+	return sign, tampered
+}
+
+func TestAdminGate(t *testing.T) {
+	sign, tampered := signTicket(t)
+	valid, auditor, down := sign("root@pam"), sign("auditor@pam"), sign("down@pam")
+	var probes atomic.Int32
+	restoreProbe := SetTicketAdminProbe(func(_ context.Context, cookie string) error {
+		probes.Add(1)
+		switch {
+		case strings.HasPrefix(cookie, "PBSAuthCookie=auditor@pam"):
+			return errors.New("pbs rejected the credential")
+		case strings.HasPrefix(cookie, "PBSAuthCookie=down@pam"):
+			return &PBSUnavailable{Err: errors.New("connection refused")}
+		}
+		return nil
+	})
+	defer restoreProbe()
+	restoreToken := SetPBSAPITokenVerifier(func(context.Context, PBSAPIToken) error { return nil })
+	defer restoreToken()
+
+	var seen http.Header
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen = r.Header.Clone()
+		w.WriteHeader(http.StatusNoContent)
+	})
+
+	tests := []struct {
+		name       string
+		handler    http.HandlerFunc
+		remoteAddr string
+		cookie     string
+		token      bool
+		want       int
+		wantUser   string
+	}{
+		{name: "admin ticket", handler: ProvisionerOnly(nil, next), remoteAddr: "192.0.2.1:1", cookie: valid, want: http.StatusNoContent, wantUser: "root@pam"},
+		{name: "admin ticket on AdminOnly", handler: AdminOnly(nil, next), remoteAddr: "192.0.2.1:1", cookie: valid, want: http.StatusNoContent, wantUser: "root@pam"},
+		{name: "non-admin ticket", handler: ProvisionerOnly(nil, next), remoteAddr: "192.0.2.1:1", cookie: auditor, want: http.StatusForbidden},
+		{name: "non-admin ticket on AdminOnly", handler: AdminOnly(nil, next), remoteAddr: "192.0.2.1:1", cookie: auditor, want: http.StatusForbidden},
+		{name: "tampered ticket", handler: ProvisionerOnly(nil, next), remoteAddr: "192.0.2.1:1", cookie: tampered, want: http.StatusUnauthorized},
+		{name: "pbs down", handler: ProvisionerOnly(nil, next), remoteAddr: "192.0.2.1:1", cookie: down, want: http.StatusServiceUnavailable},
+		{name: "no credentials", handler: ProvisionerOnly(nil, next), remoteAddr: "192.0.2.1:1", want: http.StatusUnauthorized},
+		{name: "localhost", handler: AdminOnly(nil, next), remoteAddr: "127.0.0.1:1", want: http.StatusNoContent},
+		{name: "api token on AdminOnly", handler: AdminOnly(nil, next), remoteAddr: "192.0.2.1:1", token: true, want: http.StatusForbidden},
+		{name: "api token on ProvisionerOnly", handler: ProvisionerOnly(nil, next), remoteAddr: "192.0.2.1:1", token: true, want: http.StatusNoContent},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodGet, "/", nil)
+			request.RemoteAddr = test.remoteAddr
+			if test.cookie != "" {
+				request.Header.Set("Cookie", test.cookie)
+			}
+			if test.token {
+				request.Header.Set("Authorization", "PBSAPIToken=console@pam!t:good")
+			}
+			recorder := httptest.NewRecorder()
+			seen = nil
+			test.handler(recorder, request)
+			if recorder.Code != test.want {
+				t.Fatalf("status = %d, want %d", recorder.Code, test.want)
+			}
+			if seen.Get(TokenUserHeader) != test.wantUser {
+				t.Fatalf("user header = %q, want %q", seen.Get(TokenUserHeader), test.wantUser)
+			}
+		})
+	}
+	before := probes.Load()
+	for _, handler := range []http.HandlerFunc{ProvisionerOnly(nil, next), AdminOnly(nil, next)} {
+		request := httptest.NewRequest(http.MethodGet, "/", nil)
+		request.RemoteAddr = "192.0.2.1:1"
+		request.Header.Set("Cookie", valid)
+		handler(httptest.NewRecorder(), request)
+	}
+	if got := probes.Load() - before; got != 0 {
+		t.Fatalf("admin probe ran %d times for a cached ticket, want 0", got)
 	}
 }

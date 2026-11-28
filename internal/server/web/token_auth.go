@@ -33,11 +33,27 @@ type PBSAPIToken struct {
 	Secret string
 }
 
-// TokenVerifierUnavailable reports that PBS could not be reached to verify a token; callers fail closed with 503.
-type TokenVerifierUnavailable struct{ Err error }
+// PBSUnavailable reports that PBS could not be reached to verify a credential; callers fail closed with 503.
+type PBSUnavailable struct{ Err error }
 
-func (e *TokenVerifierUnavailable) Error() string {
-	return "pbs token verification unavailable: " + e.Err.Error()
+func (e *PBSUnavailable) Error() string {
+	return "pbs verification unavailable: " + e.Err.Error()
+}
+
+var ticketAdminCache = map[string]time.Time{}
+
+// verifyTicketAdmin asks PBS whether a ticket may manage storage (GET /access/users needs Sys.Audit); tests replace it.
+var verifyTicketAdmin = verifyTicketAdminViaPBS
+
+func verifyTicketAdminViaPBS(ctx context.Context, cookie string) error {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "/", nil)
+	if err != nil {
+		return err
+	}
+	request.Header.Set("Cookie", cookie)
+	var users any
+	err = pbsapi.NewLocal().Get(ctx, request, "/access/users", nil, &users)
+	return classifyPBSError(err)
 }
 
 // verifyPBSAPIToken authenticates a token against PBS; tests replace it.
@@ -55,12 +71,17 @@ func verifyPBSAPITokenWith(ctx context.Context, client *pbsapi.Client, token PBS
 	request.Header.Set("Authorization", pbsAPITokenHeader(token))
 	var permissions any
 	err = client.Get(ctx, request, "/access/permissions", nil, &permissions)
+	return classifyPBSError(err)
+}
+
+// classifyPBSError turns a PBS answer into a rejection (401/403) or an outage; nil stays nil.
+func classifyPBSError(err error) error {
 	var apiErr *pbsapi.Error
 	if errors.As(err, &apiErr) && (apiErr.Status == http.StatusUnauthorized || apiErr.Status == http.StatusForbidden) {
-		return fmt.Errorf("pbs rejected the token: %w", err)
+		return fmt.Errorf("pbs rejected the credential: %w", err)
 	}
 	if err != nil {
-		return &TokenVerifierUnavailable{Err: err}
+		return &PBSUnavailable{Err: err}
 	}
 	return nil
 }
@@ -117,16 +138,23 @@ func checkPBSAPIToken(ctx context.Context, r *http.Request) (PBSAPIToken, error)
 	return token, nil
 }
 
-// ticketUser returns the userid embedded in a valid PBS ticket cookie, or "".
-func ticketUser(r *http.Request) string {
-	cookie, err := r.Cookie("__Host-PBSAuthCookie")
-	if err != nil {
-		cookie, err = r.Cookie("PBSAuthCookie")
-		if err != nil {
-			return ""
+// ticketCookie returns the PBS ticket cookie name and value, if presented.
+func ticketCookie(r *http.Request) (string, string, bool) {
+	for _, name := range []string{"__Host-PBSAuthCookie", "PBSAuthCookie"} {
+		if cookie, err := r.Cookie(name); err == nil && cookie.Value != "" {
+			return name, cookie.Value, true
 		}
 	}
-	left, _, _, err := splitPBS(cookie.Value)
+	return "", "", false
+}
+
+// ticketUser returns the userid embedded in a valid PBS ticket cookie, or "".
+func ticketUser(r *http.Request) string {
+	_, value, ok := ticketCookie(r)
+	if !ok {
+		return ""
+	}
+	left, _, _, err := splitPBS(value)
 	if err != nil {
 		return ""
 	}
@@ -134,7 +162,60 @@ func ticketUser(r *http.Request) string {
 	return user
 }
 
-// ProvisionerOnly admits a verified PBS API token (TokenAuthIDHeader) or any ServerOnly caller (TokenUserHeader).
+// checkTicketAdmin verifies the ticket's user may manage storage, caching acceptance for a minute.
+func checkTicketAdmin(ctx context.Context, r *http.Request) error {
+	name, value, ok := ticketCookie(r)
+	if !ok {
+		return errors.New("no PBS ticket presented")
+	}
+	sum := sha256.Sum256([]byte(name + "=" + value))
+	key := hex.EncodeToString(sum[:])
+	now := time.Now()
+	tokenCacheMu.Lock()
+	if expiry, cached := ticketAdminCache[key]; cached && now.Before(expiry) {
+		tokenCacheMu.Unlock()
+		return nil
+	}
+	for k, expiry := range ticketAdminCache {
+		if !now.Before(expiry) {
+			delete(ticketAdminCache, k)
+		}
+	}
+	tokenCacheMu.Unlock()
+	if err := verifyTicketAdmin(ctx, name+"="+value); err != nil {
+		return err
+	}
+	tokenCacheMu.Lock()
+	ticketAdminCache[key] = now.Add(tokenVerifyTTL)
+	tokenCacheMu.Unlock()
+	return nil
+}
+
+func admitTicketAdmin(w http.ResponseWriter, r *http.Request) bool {
+	if IsLocalhost(r) {
+		return true
+	}
+	if err := checkProxyAuth(r); err != nil {
+		log.Error(err, "", "hostname", getClientInfo(r), "mode", "ticket_admin")
+		respond.Error(w, http.StatusUnauthorized, errors.New("authentication failed - no authentication credentials provided"))
+		return false
+	}
+	if err := checkTicketAdmin(r.Context(), r); err != nil {
+		log.Error(err, "", "hostname", getClientInfo(r), "mode", "ticket_admin")
+		if _, ok := errors.AsType[*PBSUnavailable](err); ok {
+			respond.Error(w, http.StatusServiceUnavailable, errors.New("privilege verification is unavailable"))
+			return false
+		}
+		respond.Error(w, http.StatusForbidden, errors.New("administrator privileges are required"))
+		return false
+	}
+	if user := ticketUser(r); user != "" {
+		r.Header.Set(TokenUserHeader, user)
+	}
+	return true
+}
+
+// ProvisionerOnly admits a verified PBS API token (TokenAuthIDHeader) or an administrator ticket or localhost (TokenUserHeader).
 func ProvisionerOnly(app *application.Runtime, next http.Handler) http.HandlerFunc {
 	return CORS(app, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r.Header.Del(TokenAuthIDHeader)
@@ -142,7 +223,7 @@ func ProvisionerOnly(app *application.Runtime, next http.Handler) http.HandlerFu
 		if _, presented := parsePBSAPIToken(r); presented {
 			token, err := checkPBSAPIToken(r.Context(), r)
 			if err != nil {
-				if _, ok := errors.AsType[*TokenVerifierUnavailable](err); ok {
+				if _, ok := errors.AsType[*PBSUnavailable](err); ok {
 					log.Error(err, "", "hostname", getClientInfo(r), "mode", "provisioner_only")
 					respond.Error(w, http.StatusServiceUnavailable, errors.New("token verification is unavailable"))
 					return
@@ -155,13 +236,24 @@ func ProvisionerOnly(app *application.Runtime, next http.Handler) http.HandlerFu
 			next.ServeHTTP(w, r)
 			return
 		}
-		if err := checkProxyAuth(r); err != nil && !IsLocalhost(r) {
-			log.Error(err, "", "hostname", getClientInfo(r), "mode", "provisioner_only")
-			respond.Error(w, http.StatusUnauthorized, errors.New("authentication failed - no authentication credentials provided"))
+		if !admitTicketAdmin(w, r) {
 			return
 		}
-		if user := ticketUser(r); user != "" {
-			r.Header.Set(TokenUserHeader, user)
+		next.ServeHTTP(w, r)
+	}))
+}
+
+// AdminOnly admits an administrator ticket or localhost; API tokens never manage bindings or environments.
+func AdminOnly(app *application.Runtime, next http.Handler) http.HandlerFunc {
+	return CORS(app, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Header.Del(TokenAuthIDHeader)
+		r.Header.Del(TokenUserHeader)
+		if _, presented := parsePBSAPIToken(r); presented {
+			respond.Error(w, http.StatusForbidden, errors.New("API tokens cannot manage provisioner bindings"))
+			return
+		}
+		if !admitTicketAdmin(w, r) {
+			return
 		}
 		next.ServeHTTP(w, r)
 	}))
@@ -178,6 +270,21 @@ func SetPBSAPITokenVerifier(verify func(ctx context.Context, token PBSAPIToken) 
 		verifyPBSAPIToken = previous
 		tokenCacheMu.Lock()
 		tokenCache = map[string]time.Time{}
+		tokenCacheMu.Unlock()
+	}
+}
+
+// SetTicketAdminProbe replaces the ticket privilege probe and returns a function restoring the PBS-backed default.
+func SetTicketAdminProbe(verify func(ctx context.Context, cookie string) error) func() {
+	previous := verifyTicketAdmin
+	verifyTicketAdmin = verify
+	tokenCacheMu.Lock()
+	ticketAdminCache = map[string]time.Time{}
+	tokenCacheMu.Unlock()
+	return func() {
+		verifyTicketAdmin = previous
+		tokenCacheMu.Lock()
+		ticketAdminCache = map[string]time.Time{}
 		tokenCacheMu.Unlock()
 	}
 }
