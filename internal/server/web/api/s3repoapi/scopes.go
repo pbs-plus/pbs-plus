@@ -42,9 +42,6 @@ func toScopeView(scope s3repo.Scope) scopeView {
 type scopeCreateRequest struct {
 	Database    string              `json:"database"`
 	Environment string              `json:"environment"`
-	Datastore   string              `json:"datastore"`
-	Namespace   string              `json:"namespace,omitempty"`
-	BackupType  string              `json:"backup_type,omitempty"`
 	Permissions *s3repo.Permissions `json:"permissions,omitempty"`
 }
 
@@ -108,10 +105,12 @@ func writeScopeError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, s3repo.ErrRepositoryNotFound), errors.Is(err, s3repo.ErrScopeNotFound), errors.Is(err, s3repo.ErrObjectNotFound):
 		respond.NotFound(w, "%v", err)
-	case errors.Is(err, s3repo.ErrScopeConflict):
+	case errors.Is(err, s3repo.ErrScopeConflict), errors.Is(err, s3repo.ErrPublicURLRequired):
 		respond.Error(w, http.StatusConflict, err)
 	case errors.Is(err, s3repo.ErrEnvironmentDenied):
 		respond.Error(w, http.StatusForbidden, err)
+	case errors.Is(err, s3repo.ErrEnvironmentNotConfigured):
+		respond.BadRequest(w, "%v", err)
 	default:
 		respond.WriteErrorResponse(w, err)
 	}
@@ -154,10 +153,7 @@ func ScopeCollectionHandler() http.HandlerFunc {
 			if !decodeJSON(w, r, &request) {
 				return
 			}
-			req := s3repo.ScopeRequest{
-				Database: request.Database, Environment: request.Environment, Datastore: request.Datastore,
-				Namespace: request.Namespace, BackupType: request.BackupType,
-			}
+			req := s3repo.ScopeRequest{Database: request.Database, Environment: request.Environment}
 			if request.Permissions != nil {
 				req.Permissions = *request.Permissions
 			}
@@ -363,7 +359,52 @@ func ProvisionerCollectionHandler() http.HandlerFunc {
 	}
 }
 
-// ProvisionerHandler serves DELETE on one provisioner binding.
+// EnvironmentCollectionHandler serves GET (list) and PUT (replace) on the storage pinned to each environment.
+func EnvironmentCollectionHandler() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodPut {
+			respond.MethodNotAllowed(w, r)
+			return
+		}
+		name := r.PathValue("name")
+		if _, ok, err := s3repo.Load(name); err != nil {
+			respond.WriteErrorResponse(w, err)
+			return
+		} else if !ok {
+			respond.NotFound(w, "no such repository: %s", name)
+			return
+		}
+		switch r.Method {
+		case http.MethodGet:
+			scopes, err := s3repo.ListEnvironments(name)
+			if err != nil {
+				respond.WriteErrorResponse(w, err)
+				return
+			}
+			writeStatus(w, http.StatusOK, scopes)
+		case http.MethodPut:
+			var environments []s3repo.Environment
+			if !decodeJSON(w, r, &environments) {
+				return
+			}
+			repo, err := s3repo.SetEnvironments(r.Context(), name, environments, actor(r))
+			if err != nil {
+				if errors.Is(err, s3repo.ErrRepositoryNotFound) {
+					respond.NotFound(w, "no such repository: %s", name)
+					return
+				}
+				if strings.Contains(err.Error(), "environment") {
+					respond.BadRequest(w, "%v", err)
+					return
+				}
+				respond.WriteErrorResponse(w, err)
+				return
+			}
+			writeStatus(w, http.StatusOK, repo.Environments)
+		}
+	}
+}
+
 func ProvisionerHandler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodDelete {

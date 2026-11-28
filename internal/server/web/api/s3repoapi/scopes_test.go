@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -66,11 +67,14 @@ func createRepository(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("create repository status = %d body=%s", w.Code, w.Body.String())
 	}
+	if _, err := s3repo.SetEnvironments(t.Context(), "edge-s3", []s3repo.Environment{{Name: "prod", Datastore: "backup"}, {Name: "staging", Datastore: "backup"}}, "test"); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestScopeHandlersEnforceProvisionerBinding(t *testing.T) {
 	createRepository(t)
-	create := `{"database":"orders","environment":"prod","datastore":"backup"}`
+	create := `{"database":"orders","environment":"prod"}`
 
 	r, w := jsonRequest(t, http.MethodPost, "/api2/json/d2d-s3-repositories/edge-s3/scopes", testToken, create)
 	r.SetPathValue("name", "edge-s3")
@@ -115,7 +119,7 @@ func TestScopeHandlersEnforceProvisionerBinding(t *testing.T) {
 	ScopeCollectionHandler()(w, r)
 	decode(t, w, http.StatusForbidden)
 
-	for _, bad := range []string{`{"database":"Bad","environment":"prod","datastore":"backup"}`, `{"database":"orders","environment":"prod","datastore":"backup","extra":1}`, `{"database":"orders","environment":"prod","datastore":"backup","backup_type":"db"}`} {
+	for _, bad := range []string{`{"database":"Bad","environment":"prod"}`, `{"database":"orders","environment":"prod","datastore":"backup"}`, `{"database":"orders","environment":"prod","extra":1}`, `{"database":"newdb","environment":"dev"}`} {
 		r, w = jsonRequest(t, http.MethodPost, "/api2/json/d2d-s3-repositories/edge-s3/scopes", "", bad)
 		r.SetPathValue("name", "edge-s3")
 		ScopeCollectionHandler()(w, r)
@@ -126,7 +130,7 @@ func TestScopeHandlersEnforceProvisionerBinding(t *testing.T) {
 	ScopeCollectionHandler()(w, r)
 	decode(t, w, http.StatusNotFound)
 
-	if _, _, _, err := s3repo.CreateScope(t.Context(), "edge-s3", s3repo.ScopeRequest{Database: "billing", Environment: "staging", Datastore: "backup"}, "localhost"); err != nil {
+	if _, _, _, err := s3repo.CreateScope(t.Context(), "edge-s3", s3repo.ScopeRequest{Database: "billing", Environment: "staging"}, "localhost"); err != nil {
 		t.Fatal(err)
 	}
 	r, w = jsonRequest(t, http.MethodGet, "/api2/json/d2d-s3-repositories/edge-s3/scopes", testToken, "")
@@ -256,6 +260,97 @@ func TestProvisionerHandlersRejectBadInput(t *testing.T) {
 	r.SetPathValue("name", "missing")
 	ProvisionerCollectionHandler()(w, r)
 	decode(t, w, http.StatusNotFound)
+}
+
+func TestEnvironmentHandlers(t *testing.T) {
+	createRepository(t)
+	r, w := jsonRequest(t, http.MethodGet, "/api2/extjs/config/d2d-s3-repositories/edge-s3/environments", "user", "")
+	r.SetPathValue("name", "edge-s3")
+	EnvironmentCollectionHandler()(w, r)
+	env := decode(t, w, http.StatusOK)
+	var environments []s3repo.Environment
+	if err := json.Unmarshal(env.Data, &environments); err != nil || len(environments) != 2 {
+		t.Fatalf("environments = %s (%v)", env.Data, err)
+	}
+	r, w = jsonRequest(t, http.MethodPut, "/api2/extjs/config/d2d-s3-repositories/edge-s3/environments", "user", `[{"name":"prod","datastore":"phoenix","namespace":"dbs"},{"name":"prod"}]`)
+	r.SetPathValue("name", "edge-s3")
+	EnvironmentCollectionHandler()(w, r)
+	decode(t, w, http.StatusBadRequest)
+	r, w = jsonRequest(t, http.MethodPut, "/api2/extjs/config/d2d-s3-repositories/edge-s3/environments", "user", `[{"name":"prod","datastore":"phoenix","namespace":"dbs","backup_type":"ct"}]`)
+	r.SetPathValue("name", "edge-s3")
+	EnvironmentCollectionHandler()(w, r)
+	env = decode(t, w, http.StatusOK)
+	if err := json.Unmarshal(env.Data, &environments); err != nil || len(environments) != 1 || environments[0].Namespace != "dbs" {
+		t.Fatalf("put environments = %s (%v)", env.Data, err)
+	}
+	if _, _, _, err := s3repo.CreateScope(t.Context(), "edge-s3", s3repo.ScopeRequest{Database: "orders", Environment: "prod"}, "localhost"); err != nil {
+		t.Fatal(err)
+	}
+	stored, _, _ := s3repo.Load("edge-s3")
+	for _, b := range stored.Config.Buckets {
+		if b.Name == "db-orders" && (b.Datastore != "phoenix" || b.Namespace != "dbs" || b.BackupType != "ct") {
+			t.Fatalf("scope bucket = %+v, want the environment's storage", b)
+		}
+	}
+	r, w = jsonRequest(t, http.MethodGet, "/api2/extjs/config/d2d-s3-repositories/missing/environments", "user", "")
+	r.SetPathValue("name", "missing")
+	EnvironmentCollectionHandler()(w, r)
+	decode(t, w, http.StatusNotFound)
+}
+
+func TestRepositoryPutPreservesProvisioningState(t *testing.T) {
+	createRepository(t)
+	if _, _, _, err := s3repo.CreateScope(t.Context(), "edge-s3", s3repo.ScopeRequest{Database: "orders", Environment: "prod"}, "localhost"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s3repo.UpsertProvisioner(t.Context(), "edge-s3", s3repo.Provisioner{AuthID: "console@pam!t"}, "test"); err != nil {
+		t.Fatal(err)
+	}
+	r, w := singleRequest(http.MethodGet, "edge-s3", nil)
+	SingleHandler()(w, r)
+	var current struct {
+		Data repositoryView `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &current); err != nil {
+		t.Fatal(err)
+	}
+	if len(current.Data.Config.Buckets) != 2 {
+		t.Fatalf("view buckets = %+v", current.Data.Config.Buckets)
+	}
+	redacted, _ := json.Marshal(current.Data.Config)
+	r, w = singleRequest(http.MethodPut, "edge-s3", url.Values{"listen-addr": {"127.0.0.1:0"}, "public-url": {"https://phoenix-pbs.sgl.com:6443/"}, "config": {string(redacted)}})
+	SingleHandler()(w, r)
+	if w.Code != http.StatusOK {
+		t.Fatalf("put status = %d body=%s", w.Code, w.Body.String())
+	}
+	stored, _, _ := s3repo.Load("edge-s3")
+	if len(stored.Scopes) != 1 || len(stored.Environments) != 2 || len(stored.Provisioners) != 1 {
+		t.Fatalf("put dropped provisioning state: %+v", stored)
+	}
+	if stored.PublicURL != "https://phoenix-pbs.sgl.com:6443" || len(stored.Config.Credentials) != 2 {
+		t.Fatalf("put public_url = %q or credentials changed: %+v", stored.PublicURL, stored.Config.Credentials)
+	}
+	for _, credential := range stored.Config.Credentials {
+		if credential.SecretKey == "" {
+			t.Fatalf("put lost the secret of %s", credential.AccessKey)
+		}
+	}
+	var view struct {
+		Data repositoryView `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &view); err != nil || view.Data.PublicURL != "https://phoenix-pbs.sgl.com:6443" || len(view.Data.Environments) != 2 {
+		t.Fatalf("view = %+v (%v)", view.Data, err)
+	}
+	broken := strings.ReplaceAll(string(redacted), `"name":"ops"`, `"name":"other"`)
+	r, w = singleRequest(http.MethodPut, "edge-s3", url.Values{"listen-addr": {"127.0.0.1:0"}, "config": {broken}})
+	SingleHandler()(w, r)
+	if w.Code != http.StatusBadRequest && w.Code != http.StatusInternalServerError {
+		t.Fatalf("put that orphans a scope status = %d body=%s", w.Code, w.Body.String())
+	}
+	stored, _, _ = s3repo.Load("edge-s3")
+	if len(stored.Scopes) != 1 {
+		t.Fatal("rejected put changed persisted state")
+	}
 }
 
 func TestScopeHandlerHeadersMatchWebPackage(t *testing.T) {

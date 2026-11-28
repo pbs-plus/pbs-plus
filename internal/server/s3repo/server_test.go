@@ -46,6 +46,7 @@ func testRepository() Repository {
 				Grants:    []objectstore.Grant{{Bucket: "backups", Read: true}},
 			}},
 		},
+		Environments: []Environment{{Name: "prod", Datastore: "store"}, {Name: "staging", Datastore: "store"}},
 	}
 }
 

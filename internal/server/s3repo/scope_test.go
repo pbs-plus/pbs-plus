@@ -171,7 +171,7 @@ func TestScopeMutations(t *testing.T) {
 	}
 	ctx := t.Context()
 	actor := "console@pam!provision=abc"
-	req := ScopeRequest{Database: "orders", Environment: "prod", Datastore: "store"}
+	req := ScopeRequest{Database: "orders", Environment: "prod"}
 	scope, secret, created, err := CreateScope(ctx, configured.Name, req, actor)
 	if err != nil || !created || secret == "" {
 		t.Fatalf("CreateScope() = %+v, %q, %v, %v", scope, secret, created, err)
@@ -204,17 +204,25 @@ func TestScopeMutations(t *testing.T) {
 	if err != nil || createdAgain || againSecret != "" || again.AccessKey != scope.AccessKey {
 		t.Fatalf("idempotent CreateScope() = %+v, %q, %v, %v", again, againSecret, createdAgain, err)
 	}
-	if _, _, _, err := CreateScope(ctx, configured.Name, ScopeRequest{Database: "orders", Environment: "staging", Datastore: "store"}, actor); !errors.Is(err, ErrScopeConflict) {
+	if _, _, _, err := CreateScope(ctx, configured.Name, ScopeRequest{Database: "orders", Environment: "staging"}, actor); !errors.Is(err, ErrScopeConflict) {
 		t.Fatalf("conflicting CreateScope() err = %v, want ErrScopeConflict", err)
 	}
 	for _, bad := range []ScopeRequest{
-		{Database: "Bad_Name", Environment: "prod", Datastore: "store"},
-		{Database: "orders", Environment: "Prod", Datastore: "store"},
-		{Database: "orders", Environment: "prod", Datastore: "../etc"},
-		{Database: "orders", Environment: "prod", Datastore: "store", BackupType: "db"},
+		{Database: "Bad_Name", Environment: "prod"},
+		{Database: "orders", Environment: "Prod"},
+		{Database: "billing", Environment: "dev"},
 	} {
 		if _, _, _, err := CreateScope(ctx, configured.Name, bad, actor); err == nil {
 			t.Fatalf("CreateScope(%+v) succeeded", bad)
+		}
+	}
+	if _, _, _, err := CreateScope(ctx, configured.Name, ScopeRequest{Database: "billing", Environment: "dev"}, actor); !errors.Is(err, ErrEnvironmentNotConfigured) {
+		t.Fatalf("CreateScope() in an unconfigured environment err = %v", err)
+	}
+	stored, _, _ = Load(configured.Name)
+	for _, b := range stored.Config.Buckets {
+		if b.Name == "db-orders" && (b.Datastore != "store" || b.BackupType != "host" || b.BackupID != "orders") {
+			t.Fatalf("scope bucket = %+v, want storage pinned to the prod environment", b)
 		}
 	}
 	if _, _, _, err := CreateScope(ctx, "missing", req, actor); !errors.Is(err, ErrRepositoryNotFound) {
@@ -295,7 +303,7 @@ func TestValidateScopesRejectsBrokenState(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := t.Context()
-	if _, _, _, err := CreateScope(ctx, configured.Name, ScopeRequest{Database: "orders", Environment: "prod", Datastore: "store"}, "actor"); err != nil {
+	if _, _, _, err := CreateScope(ctx, configured.Name, ScopeRequest{Database: "orders", Environment: "prod"}, "actor"); err != nil {
 		t.Fatal(err)
 	}
 	base, _, _ := Load(configured.Name)
@@ -376,11 +384,11 @@ func TestProvisioners(t *testing.T) {
 func TestScopeIsolationAcceptance(t *testing.T) {
 	inst := startTestRepository(t, testRepository())
 	ctx := context.Background()
-	orders, ordersSecret, _, err := CreateScope(t.Context(), "s3-test", ScopeRequest{Database: "orders", Environment: "prod", Datastore: "store"}, "console")
+	orders, ordersSecret, _, err := CreateScope(t.Context(), "s3-test", ScopeRequest{Database: "orders", Environment: "prod"}, "console")
 	if err != nil {
 		t.Fatal(err)
 	}
-	billing, billingSecret, _, err := CreateScope(t.Context(), "s3-test", ScopeRequest{Database: "billing", Environment: "prod", Datastore: "store"}, "console")
+	billing, billingSecret, _, err := CreateScope(t.Context(), "s3-test", ScopeRequest{Database: "billing", Environment: "prod"}, "console")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -531,6 +539,80 @@ func TestScopeIsolationAcceptance(t *testing.T) {
 	}
 	if !strings.Contains(auditLog, `"action":"restore-url.issue"`) {
 		t.Fatal("audit log lacks restore-url.issue")
+	}
+}
+
+func TestEnvironmentsAndPublicURL(t *testing.T) {
+	useTempState(t)
+	configured := testRepository()
+	if err := Save(configured); err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	if _, err := SetEnvironments(ctx, configured.Name, []Environment{{Name: "prod", Datastore: "phoenix"}, {Name: "prod", Datastore: "other"}}, "admin"); err == nil || !strings.Contains(err.Error(), "more than once") {
+		t.Fatalf("duplicate environment err = %v", err)
+	}
+	if _, err := SetEnvironments(ctx, configured.Name, []Environment{{Name: "prod", Datastore: "../etc"}}, "admin"); err == nil {
+		t.Fatal("environment with an invalid datastore accepted")
+	}
+	r, err := SetEnvironments(ctx, configured.Name, []Environment{{Name: "prod", Datastore: "phoenix", Namespace: "dbs", BackupType: "ct"}}, "admin")
+	if err != nil || len(r.Environments) != 1 {
+		t.Fatalf("SetEnvironments() = %+v, %v", r.Environments, err)
+	}
+	for _, bad := range []string{"phoenix-pbs.sgl.com:6443", "ftp://x", "https://x/bucket", "https://u:p@x", "https://x?y=1", "https://x#f"} {
+		broken := r
+		broken.PublicURL = bad
+		if Validate(broken) == nil {
+			t.Errorf("Validate accepted public_url %q", bad)
+		}
+	}
+	normalized := r
+	normalized.PublicURL = "https://phoenix-pbs.sgl.com:6443/"
+	if err := Save(normalized); err != nil {
+		t.Fatal(err)
+	}
+	if stored, _, _ := Load(configured.Name); stored.PublicURL != "https://phoenix-pbs.sgl.com:6443" {
+		t.Fatalf("stored public_url = %q", stored.PublicURL)
+	}
+	if _, _, _, err := CreateScope(ctx, configured.Name, ScopeRequest{Database: "orders", Environment: "prod"}, "console"); err != nil {
+		t.Fatal(err)
+	}
+	stored, _, _ := Load(configured.Name)
+	for _, b := range stored.Config.Buckets {
+		if b.Name == "db-orders" && (b.Datastore != "phoenix" || b.Namespace != "dbs" || b.BackupType != "ct") {
+			t.Fatalf("scope bucket = %+v, want the environment's storage", b)
+		}
+	}
+}
+
+func TestRestoreURLUsesPublicURLForWildcardListener(t *testing.T) {
+	configured := testRepository()
+	configured.ListenAddr = "0.0.0.0:0"
+	inst := startTestRepository(t, configured)
+	scope, secret, _, err := CreateScope(t.Context(), configured.Name, ScopeRequest{Database: "orders", Environment: "prod"}, "console")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := putObject(t, s3Client(t, inst, scope.AccessKey, secret), scope.Bucket, "dumps/orders-1.sql.gz", "orders dump one"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := RestoreURL(t.Context(), configured.Name, "orders", "dumps/orders-1.sql.gz", time.Minute, "console"); !errors.Is(err, ErrPublicURLRequired) {
+		t.Fatalf("RestoreURL() behind a wildcard listener err = %v, want ErrPublicURLRequired", err)
+	}
+	r, _, _ := Load(configured.Name)
+	r.PublicURL = "https://phoenix-pbs.sgl.com:6443"
+	if err := Apply(t.Context(), r); err != nil {
+		t.Fatal(err)
+	}
+	if instanceFor(configured.Name) != inst {
+		t.Fatal("setting public_url restarted the listener")
+	}
+	signed, _, err := RestoreURL(t.Context(), configured.Name, "orders", "dumps/orders-1.sql.gz", time.Minute, "console")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(signed, "https://phoenix-pbs.sgl.com:6443/db-orders/dumps/orders-1.sql.gz?") {
+		t.Fatalf("restore url = %s", signed)
 	}
 }
 

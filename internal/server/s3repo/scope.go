@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -35,11 +36,13 @@ var (
 	environmentRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
 	authIDRe      = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._@!=-]{0,199}$`)
 
-	ErrRepositoryNotFound = errors.New("no such repository")
-	ErrScopeNotFound      = errors.New("no such scope")
-	ErrScopeConflict      = errors.New("scope already exists in another environment")
-	ErrEnvironmentDenied  = errors.New("provisioner is not bound to this environment")
-	ErrObjectNotFound     = errors.New("no such object")
+	ErrRepositoryNotFound       = errors.New("no such repository")
+	ErrScopeNotFound            = errors.New("no such scope")
+	ErrScopeConflict            = errors.New("scope already exists in another environment")
+	ErrEnvironmentDenied        = errors.New("provisioner is not bound to this environment")
+	ErrObjectNotFound           = errors.New("no such object")
+	ErrEnvironmentNotConfigured = errors.New("environment is not configured on this repository")
+	ErrPublicURLRequired        = errors.New("repository needs public-url to issue reachable restore urls")
 )
 
 // Scope is one database's backup scope: a dedicated bucket backed by one PBS group, and the workload keys for it.
@@ -76,13 +79,25 @@ type Provisioner struct {
 	CreatedAt    int64    `json:"created_at"`
 }
 
-// ScopeRequest is what the console submits to provision a database.
+// Environment pins the storage every scope in that environment lands in; the console never chooses a datastore.
+type Environment struct {
+	Name       string `json:"name"`
+	Datastore  string `json:"datastore"`
+	Namespace  string `json:"namespace,omitempty"`
+	BackupType string `json:"backup_type,omitempty"`
+}
+
+func (e Environment) backupType() string {
+	if e.BackupType == "" {
+		return "host"
+	}
+	return e.BackupType
+}
+
+// ScopeRequest is what the console submits to provision a database: storage comes from the environment.
 type ScopeRequest struct {
 	Database    string
 	Environment string
-	Datastore   string
-	Namespace   string
-	BackupType  string
 	Permissions Permissions
 }
 
@@ -115,6 +130,15 @@ func (r Repository) scope(database string) (int, Scope, bool) {
 		}
 	}
 	return 0, Scope{}, false
+}
+
+func (r Repository) environment(name string) (Environment, bool) {
+	for _, e := range r.Environments {
+		if e.Name == name {
+			return e, true
+		}
+	}
+	return Environment{}, false
 }
 
 func ScopeKeyGrants(scope Scope) []objectstore.Grant {
@@ -185,6 +209,31 @@ func validateScopes(r Repository) error {
 			}
 		}
 	}
+	return validateEnvironments(r.Environments)
+}
+
+func validateEnvironments(environments []Environment) error {
+	seen := make(map[string]struct{}, len(environments))
+	for _, e := range environments {
+		if !environmentRe.MatchString(e.Name) {
+			return fmt.Errorf("environment %q: lowercase alphanumerics and dashes, max 32 chars", e.Name)
+		}
+		if _, dup := seen[e.Name]; dup {
+			return fmt.Errorf("environment %q is configured more than once", e.Name)
+		}
+		seen[e.Name] = struct{}{}
+		if err := validate.ValidateDatastore(e.Datastore); err != nil {
+			return fmt.Errorf("environment %q datastore: %w", e.Name, err)
+		}
+		if err := validate.ValidateNamespace(e.Namespace); err != nil {
+			return fmt.Errorf("environment %q namespace: %w", e.Name, err)
+		}
+		if e.BackupType != "" {
+			if err := validate.ValidateBackupType(e.BackupType); err != nil {
+				return fmt.Errorf("environment %q backup-type: %w", e.Name, err)
+			}
+		}
+	}
 	return nil
 }
 
@@ -208,18 +257,6 @@ func (req *ScopeRequest) Normalize() error {
 	}
 	if !environmentRe.MatchString(req.Environment) {
 		return fmt.Errorf("environment %q: lowercase alphanumerics and dashes, max 32 chars", req.Environment)
-	}
-	if req.BackupType == "" {
-		req.BackupType = "host"
-	}
-	if err := validate.ValidateDatastore(req.Datastore); err != nil {
-		return fmt.Errorf("datastore: %w", err)
-	}
-	if err := validate.ValidateNamespace(req.Namespace); err != nil {
-		return fmt.Errorf("namespace: %w", err)
-	}
-	if err := validate.ValidateBackupType(req.BackupType); err != nil {
-		return fmt.Errorf("backup-type: %w", err)
 	}
 	if !req.Permissions.any() {
 		req.Permissions = Permissions{Read: true, Write: true}
@@ -268,6 +305,10 @@ func CreateScope(ctx context.Context, repo string, req ScopeRequest, actor strin
 		audit(r.Name, actor, "scope.create.existing", existing, "")
 		return existing, "", false, nil
 	}
+	environment, ok := r.environment(req.Environment)
+	if !ok {
+		return Scope{}, "", false, ErrEnvironmentNotConfigured
+	}
 	accessKey, err := newAccessKey(req.Database)
 	if err != nil {
 		return Scope{}, "", false, err
@@ -281,7 +322,7 @@ func CreateScope(ctx context.Context, repo string, req ScopeRequest, actor strin
 		AccessKey: accessKey, Permissions: req.Permissions, CreatedAt: time.Now().Unix(),
 	}
 	r.Config.Buckets = append(r.Config.Buckets, objectstore.Bucket{
-		Name: scope.Bucket, Datastore: req.Datastore, Namespace: req.Namespace, BackupType: req.BackupType, BackupID: req.Database,
+		Name: scope.Bucket, Datastore: environment.Datastore, Namespace: environment.Namespace, BackupType: environment.backupType(), BackupID: req.Database,
 	})
 	r.Config.Credentials = append(r.Config.Credentials, objectstore.Credential{
 		AccessKey: accessKey, SecretKey: secret, AuthID: ScopeOwner(req.Database), Grants: ScopeKeyGrants(scope),
@@ -303,6 +344,17 @@ func ListScopes(repo string) ([]Scope, error) {
 		return nil, ErrRepositoryNotFound
 	}
 	return r.Scopes, nil
+}
+
+func ListEnvironments(repo string) ([]Environment, error) {
+	r, ok, err := Load(repo)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, ErrRepositoryNotFound
+	}
+	return r.Environments, nil
 }
 
 func GetScope(repo, database string) (Scope, error) {
@@ -508,6 +560,49 @@ func DeleteProvisioner(ctx context.Context, repo, authID, actor string) error {
 	return nil
 }
 
+// SetEnvironments replaces the storage pinned to each environment; scopes already provisioned keep their buckets.
+func SetEnvironments(ctx context.Context, repo string, environments []Environment, actor string) (Repository, error) {
+	environments = slices.Clone(environments)
+	for i := range environments {
+		environments[i].Name = strings.TrimSpace(environments[i].Name)
+		environments[i].Datastore = strings.TrimSpace(environments[i].Datastore)
+		environments[i].Namespace = strings.TrimSpace(environments[i].Namespace)
+		environments[i].BackupType = strings.TrimSpace(environments[i].BackupType)
+	}
+	if err := validateEnvironments(environments); err != nil {
+		return Repository{}, err
+	}
+	repoMu.Lock()
+	defer repoMu.Unlock()
+	r, ok, err := Load(repo)
+	if err != nil {
+		return Repository{}, err
+	}
+	if !ok {
+		return Repository{}, ErrRepositoryNotFound
+	}
+	r.Environments = environments
+	if err := applyLocked(ctx, r); err != nil {
+		return Repository{}, fmt.Errorf("set environments: %w", err)
+	}
+	for _, e := range environments {
+		audit(r.Name, actor, "environment.set", Scope{Environment: e.Name}, "datastore "+e.Datastore+" namespace "+e.Namespace)
+	}
+	return r, nil
+}
+
+// restoreOrigin is the base restore URLs are signed against: the configured public_url, or the listener when it binds a routable address.
+func restoreOrigin(r Repository, inst *instance) (string, error) {
+	if r.PublicURL != "" {
+		return r.PublicURL, nil
+	}
+	host, _, err := net.SplitHostPort(inst.listener.Addr().String())
+	if err != nil || host == "" || net.ParseIP(host) == nil || net.ParseIP(host).IsUnspecified() {
+		return "", ErrPublicURLRequired
+	}
+	return inst.endpoint(""), nil
+}
+
 // RestoreURL presigns a read-only GET for one stored object of a scope; the URL is returned once and never persisted.
 func RestoreURL(ctx context.Context, repo, database, key string, expires time.Duration, actor string) (string, time.Time, error) {
 	if err := ValidateObjectKey(key); err != nil {
@@ -544,7 +639,11 @@ func RestoreURL(ctx context.Context, repo, database, key string, expires time.Du
 		return "", time.Time{}, ErrObjectNotFound
 	}
 	now := time.Now()
-	target := inst.endpoint(scope.Bucket) + "/" + escapeKey(key)
+	origin, err := restoreOrigin(r, inst)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	target := strings.TrimSuffix(origin, "/") + "/" + scope.Bucket + "/" + escapeKey(key)
 	signed, err := objectstore.PresignURL(r.Config, http.MethodGet, target, expires, now)
 	if err != nil {
 		return "", time.Time{}, err
