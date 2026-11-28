@@ -68,21 +68,24 @@ stay meaningful.
 Databases are provisioned through a scoped API rather than by editing the
 repository. A **scope** is one database: its own bucket (`db-<database>`, one
 PBS group), one workload key with grants only on that bucket, and a label
-(`environment`). The workload key's auth id is `<database>@pbs-plus`, fixed
-for the life of the scope, so rotating the key never changes the group owner
-and existing snapshots stay writable. Scope keys never carry `delete` unless
-the request asks for it; retention should run under a separate identity.
+(`environment`). Storage is pinned per environment on the repository
+(`environments`: datastore, optional namespace and backup type), so the
+console names a database and an environment and never chooses where the data
+lands. The workload key's auth id is `<database>@pbs-plus`, fixed for the
+life of the scope, so rotating the key never changes the group owner and
+existing snapshots stay writable. Scope keys never carry `delete` unless the
+request asks for it; retention should run under a separate identity.
 
 Routes, all on one repository (`{name}`):
 
-| Method   | Path under `/api2/json/d2d-s3-repositories/{name}` | Effect                                                                                                                                                          |
-| -------- | -------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET`    | `/scopes`                                          | list scopes the caller may see                                                                                                                                  |
-| `POST`   | `/scopes`                                          | create (`database`, `environment`, `datastore`, optional `namespace`, `backup_type`, `permissions`); idempotent: an existing scope is returned without a secret |
-| `GET`    | `/scopes/{database}`                               | inspect                                                                                                                                                         |
-| `DELETE` | `/scopes/{database}`                               | revoke: keys and bucket leave the served config, snapshots stay on disk                                                                                         |
-| `POST`   | `/scopes/{database}/rotate`                        | new key; the old one keeps working for `grace_seconds` (default a day, max a week) and is then retired                                                          |
-| `POST`   | `/scopes/{database}/restore-url`                   | presigned GET for exactly one stored `key`, valid `expires_seconds` (default 15 minutes, max an hour)                                                           |
+| Method   | Path under `/api2/json/d2d-s3-repositories/{name}` | Effect                                                                                                                 |
+| -------- | -------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `GET`    | `/scopes`                                          | list scopes the caller may see                                                                                         |
+| `POST`   | `/scopes`                                          | create (`database`, `environment`, optional `permissions`); idempotent: an existing scope is returned without a secret |
+| `GET`    | `/scopes/{database}`                               | inspect                                                                                                                |
+| `DELETE` | `/scopes/{database}`                               | revoke: keys and bucket leave the served config, snapshots stay on disk                                                |
+| `POST`   | `/scopes/{database}/rotate`                        | new key; the old one keeps working for `grace_seconds` (default a day, max a week) and is then retired                 |
+| `POST`   | `/scopes/{database}/restore-url`                   | presigned GET for exactly one stored `key`, valid `expires_seconds` (default 15 minutes, max an hour)                  |
 
 Secret keys appear in exactly one response, the one that issues them.
 Provisioning, rotation, revocation, retirement and restore URL issuance are
@@ -92,18 +95,23 @@ served credentials in place; the listener and in-flight uploads are not
 disturbed.
 
 The caller is a PBS API token (`Authorization: PBSAPIToken=<id>:<secret>`)
-that pbs-plus verifies against the local PBS daemon, or an existing ticket
-cookie or localhost request. Tokens are bound to environments through
-`/api2/extjs/config/d2d-s3-repositories/{name}/provisioners` (ticket or
-localhost only); a bound token sees and touches only its environments and
-never reaches listeners, TLS or other repositories. PBS being unreachable
-fails closed with `503`.
+that pbs-plus verifies against the local PBS daemon, or a ticket whose user
+passes an administrator probe (`GET /access/users`, needs `Sys.Audit`), or a
+localhost request. Tokens are bound to environments through
+`/api2/extjs/config/d2d-s3-repositories/{name}/provisioners` and storage is
+pinned through `.../{name}/environments`; both accept administrator tickets or
+localhost only, never API tokens. A bound token sees and touches only its
+environments and never reaches listeners, TLS or other repositories. PBS
+being unreachable fails closed with `503`.
 
 Presigned URLs are SigV4 query-string signatures over the method, path, every
 query parameter and the host, signed with a per-repository secret the API
 never returns. They answer `GET` and `HEAD` for one key, refuse every
 non-`X-Amz-*` query parameter, and are bound to the key: the same URL against
-another object is `403`.
+another object is `403`. The host comes from the repository's `public_url`
+(`https://phoenix-pbs.sgl.com:6443`), because a listener bound to `0.0.0.0`
+cannot be an address jobs reach; without `public_url` only a listener bound
+to a routable address works, otherwise the request fails with `409`.
 
 ## Publication lifecycle
 
