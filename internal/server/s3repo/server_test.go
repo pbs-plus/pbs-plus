@@ -3,6 +3,7 @@
 package s3repo
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -205,6 +206,25 @@ func TestApplyReloadsCredentialsInPlace(t *testing.T) {
 	}
 	if Handler(configured.Name) == before {
 		t.Fatal("Apply kept the instance across a listener change")
+	}
+}
+
+func TestApplyKeepsMaintenanceAliveAfterRequestEnds(t *testing.T) {
+	useTempState(t)
+	configured := testRepository()
+	ctx, cancel := context.WithCancel(t.Context())
+	if err := Apply(ctx, configured); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	inst := instanceFor(configured.Name)
+	select {
+	case <-inst.maintainDone:
+		t.Fatal("maintenance loop ended with the request context")
+	case <-time.After(200 * time.Millisecond):
+	}
+	if status, _ := rawRequest(t, inst, http.MethodGet, "/", "outpost-access", "outpost-secret-key", nil); status != http.StatusOK {
+		t.Fatalf("list buckets after request ended = %d", status)
 	}
 }
 

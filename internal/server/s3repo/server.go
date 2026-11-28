@@ -209,7 +209,7 @@ func applyLocked(ctx context.Context, r Repository) error {
 		log.Error(err, "s3 repository "+r.Name+" hot reload; restarting")
 	}
 	Stop(r.Name)
-	return startOne(ctx, r)
+	return startOne(context.WithoutCancel(ctx), r)
 }
 
 // sameListener reports whether listener and spool settings are unchanged, so a config edit can reload in place.
