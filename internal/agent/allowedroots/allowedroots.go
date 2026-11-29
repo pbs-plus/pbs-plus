@@ -93,13 +93,24 @@ func Parse(value string) ([]string, error) {
 		if !filepath.IsAbs(raw) {
 			return nil, fmt.Errorf("%s entry %q must be an absolute path", ConfigKey, raw)
 		}
-		resolved, err := filepath.EvalSymlinks(raw)
+		resolved, err := filepath.EvalSymlinks(trimExtendedPrefix(raw))
 		if err != nil {
 			return nil, fmt.Errorf("%s entry %q: %w", ConfigKey, raw, err)
 		}
-		roots = append(roots, filepath.Clean(resolved))
+		roots = append(roots, filepath.Clean(trimExtendedPrefix(resolved)))
 	}
 	return roots, nil
+}
+
+// trimExtendedPrefix drops the Windows extended-length markers so roots and checked paths compare alike.
+func trimExtendedPrefix(path string) string {
+	if after, ok := strings.CutPrefix(path, `\\?\UNC\`); ok {
+		return `\\` + after
+	}
+	if strings.HasPrefix(path, `\\?\`) || strings.HasPrefix(path, `\??\`) {
+		return path[4:]
+	}
+	return path
 }
 
 // Activate installs roots: nil lifts the restriction, an empty slice denies every path.
@@ -136,7 +147,7 @@ func Check(path string) error {
 
 // Resolve maps path onto its real location via the deepest existing ancestor, so a missing leaf inherits its directory's identity.
 func Resolve(path string) (string, error) {
-	abs, err := filepath.Abs(path)
+	abs, err := filepath.Abs(trimExtendedPrefix(path))
 	if err != nil {
 		return "", err
 	}

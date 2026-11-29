@@ -101,6 +101,38 @@ func TestCheckRespectsRootsAndSymlinks(t *testing.T) {
 	}
 }
 
+func TestTrimExtendedPrefix(t *testing.T) {
+	for in, want := range map[string]string{
+		`\\?\C:\data\file.txt`: `C:\data\file.txt`,
+		`\??\C:\data`:          `C:\data`,
+		`\\?\UNC\nas\share`:    `\\nas\share`,
+		`/plain/path`:          `/plain/path`,
+	} {
+		if got := trimExtendedPrefix(in); got != want {
+			t.Errorf("trimExtendedPrefix(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestWindowsExtendedPathsResolveInsideRoots(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("windows extended-length paths")
+	}
+	base := t.TempDir()
+	root := filepath.Join(base, "allowed")
+	if err := os.Mkdir(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	Activate([]string{root})
+	t.Cleanup(func() { Activate(nil) })
+	if err := Check(`\\?\` + filepath.Join(root, "file.txt")); err != nil {
+		t.Fatalf("extended-length path inside the root denied: %v", err)
+	}
+	if err := Check(`\\?\` + filepath.Join(base, "outside.txt")); err == nil {
+		t.Fatal("extended-length path outside the root allowed")
+	}
+}
+
 func TestLoadAndRefreshFromConfig(t *testing.T) {
 	base := t.TempDir()
 	t.Cleanup(func() { Activate(nil) })
