@@ -9,6 +9,7 @@ import (
 
 	"github.com/fxamacker/cbor/v2"
 	"github.com/pbs-plus/pbs-plus/internal/agent/agentfs/fswire"
+	"github.com/pbs-plus/pbs-plus/internal/agent/allowedroots"
 	"github.com/pbs-plus/pbs-plus/internal/arpc"
 	"github.com/pbs-plus/pbs-plus/internal/log"
 )
@@ -40,6 +41,9 @@ func (s *Server) handleOpenFile(req *arpc.Request) (arpc.Response, error) {
 		}
 		return arpc.Response{Status: 403, Data: errBytes}, nil
 	}
+	if resp, err, denied := s.deniedOutsideRoots(payload.Path); denied {
+		return resp, err
+	}
 
 	path := s.abs(payload.Path)
 	fh, err := s.platformOpen(path)
@@ -68,6 +72,9 @@ func (s *Server) handleAttr(req *arpc.Request) (arpc.Response, error) {
 		return arpc.Response{}, err
 	}
 
+	if resp, err, denied := s.deniedOutsideRoots(payload.Path); denied {
+		return resp, err
+	}
 	fullPath := s.abs(payload.Path)
 	info, err := s.platformStat(fullPath)
 	if err != nil {
@@ -91,6 +98,9 @@ func (s *Server) handleXattr(req *arpc.Request) (arpc.Response, error) {
 		return arpc.Response{}, err
 	}
 
+	if resp, err, denied := s.deniedOutsideRoots(payload.Path); denied {
+		return resp, err
+	}
 	fullPath := s.abs(payload.Path)
 	info, err := s.platformXstat(fullPath, payload.AclOnly)
 	if err != nil {
@@ -104,6 +114,19 @@ func (s *Server) handleXattr(req *arpc.Request) (arpc.Response, error) {
 	}
 	log.Debug("handleXattr: success", "path", fullPath)
 	return arpc.Response{Status: 200, Data: data}, nil
+}
+
+// deniedOutsideRoots answers a 403 when a restriction is active and filename resolves outside every allowed root.
+func (s *Server) deniedOutsideRoots(filename string) (arpc.Response, error, bool) {
+	if err := allowedroots.Check(s.abs(filename)); err != nil {
+		log.Warn("agentfs: path outside allowed roots", "path", filename)
+		data, err := cbor.Marshal(err.Error())
+		if err != nil {
+			return arpc.Response{}, err, true
+		}
+		return arpc.Response{Status: 403, Data: data}, nil, true
+	}
+	return arpc.Response{}, nil, false
 }
 
 func (s *Server) handleReadDir(req *arpc.Request) (resp arpc.Response, err error) {

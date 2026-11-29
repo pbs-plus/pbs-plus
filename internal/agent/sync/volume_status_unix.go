@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/pbs-plus/pbs-plus/internal/agent/allowedroots"
+	"github.com/pbs-plus/pbs-plus/internal/agent/cli"
 	"github.com/pbs-plus/pbs-plus/internal/log"
 )
 
@@ -36,14 +38,16 @@ func isVolumeLocked(drive string) (bool, error) {
 	return false, nil
 }
 
+// driveRoot maps the server's drive name onto a host path.
+func driveRoot(drive string) string {
+	return cli.DriveRoot(drive)
+}
+
 func CheckDriveStatus(drive string, subpath string) (TargetStatus, error) {
-	prefix := drive
-
-	if strings.ToLower(drive) == "root" {
-		prefix = "/"
+	fullPath := filepath.Join(driveRoot(drive), subpath)
+	if err := allowedroots.Check(fullPath); err != nil {
+		return TargetStatus{IsReachable: false, Message: err.Error()}, nil
 	}
-
-	fullPath := filepath.Join(prefix, subpath)
 
 	locked, err := isVolumeLocked(fullPath)
 	if err != nil {

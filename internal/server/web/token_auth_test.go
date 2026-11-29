@@ -143,7 +143,7 @@ func TestVerifyPBSAPITokenWith(t *testing.T) {
 			var forwarded string
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				forwarded = r.Header.Get("Authorization")
-				if r.URL.Path != "/access/permissions" {
+				if r.URL.Path != "/api2/json/access/permissions" {
 					t.Errorf("path = %s", r.URL.Path)
 				}
 				w.Header().Set("Content-Type", "application/json")
@@ -217,14 +217,14 @@ func TestVerifyTicketAdminWith(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			var forwarded, query string
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				forwarded, query = r.Header.Get("Cookie"), r.URL.RawQuery
+				forwarded, query = r.Header.Get("Cookie"), r.URL.Path+"?"+r.URL.RawQuery
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(test.status)
 				_, _ = w.Write([]byte(test.body))
 			}))
 			defer server.Close()
 			err := verifyTicketAdminWith(t.Context(), pbsapi.New(server.URL, nil), "PBSAuthCookie=abc")
-			if forwarded != "PBSAuthCookie=abc" || query != "path=%2Faccess" {
+			if forwarded != "PBSAuthCookie=abc" || query != "/api2/json/access/permissions?path=%2Faccess" {
 				t.Errorf("forwarded cookie %q query %q", forwarded, query)
 			}
 			if test.wantOK && err != nil {
