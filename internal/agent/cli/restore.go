@@ -10,6 +10,8 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+
+	"github.com/pbs-plus/pbs-plus/internal/agent/allowedroots"
 	"path/filepath"
 	"runtime/debug"
 	"strconv"
@@ -71,6 +73,11 @@ func (s *restoreSession) Close() {
 func cmdRestore(restoreID *string, srcPath *string, destPath *string, restoreMode *int) {
 	if *restoreID == "" || *srcPath == "" || *destPath == "" {
 		log.Error(errors.New("missing required flags"), "restore: validation failed")
+		os.Exit(1)
+	}
+	LoadAllowedRoots()
+	if err := allowedroots.Check(*destPath); err != nil {
+		log.Error(err, "restore: destination outside allowed roots", "destPath", *destPath)
 		os.Exit(1)
 	}
 

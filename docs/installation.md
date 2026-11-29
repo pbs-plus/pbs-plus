@@ -118,6 +118,14 @@ To obtain the CA fingerprint, click **Show Fingerprint** in the Agent Bootstrap 
 openssl x509 -in /etc/proxmox-backup/pbs-plus/certs/ca.crt -noout -fingerprint -sha256 | cut -d= -f2
 ```
 
+### Allowed roots
+
+By default the agent browses, backs up and restores any path the service account can reach. To limit it, set the `AllowedRoots` entry (Windows: `Software\PBSPlus\Config`, Linux: `registry.toml`) to a comma or newline separated list of absolute paths. Every host path the server sends (file browsing, drive status, backup sources, restore destinations) must resolve inside one of them; symlinks are resolved before the check, so a link pointing outside is still refused. Unset keeps the current unrestricted behaviour, an empty value denies every path, and an invalid value (relative or missing path) denies every path until corrected. The list is re-read on each browsing and job request, so changes apply without restarting the agent.
+
+```toml
+AllowedRoots = "/var/lib/postgresql,/srv/uploads"
+```
+
 ---
 
 ## Containerized Agent (Docker / Podman)

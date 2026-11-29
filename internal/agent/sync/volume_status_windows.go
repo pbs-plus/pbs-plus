@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/pbs-plus/pbs-plus/internal/agent/allowedroots"
+	"github.com/pbs-plus/pbs-plus/internal/agent/cli"
 	"golang.org/x/sys/windows"
 )
 
@@ -23,7 +25,15 @@ func isDriveLetterAssigned(driveLetter string) bool {
 	return (bitmask & (1 << shift)) != 0
 }
 
+// driveRoot maps the server's drive name onto a host path.
+func driveRoot(drive string) string {
+	return cli.DriveRoot(drive)
+}
+
 func CheckDriveStatus(drive string, subpath string) (TargetStatus, error) {
+	if err := allowedroots.Check(filepath.Join(driveRoot(drive), subpath)); err != nil {
+		return TargetStatus{IsReachable: false, Message: err.Error()}, nil
+	}
 	cleanDrive := filepath.VolumeName(drive)
 	if cleanDrive == "" {
 		if len(drive) == 1 {

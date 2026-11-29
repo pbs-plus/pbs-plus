@@ -12,6 +12,7 @@ import (
 	"github.com/fxamacker/cbor/v2"
 	"github.com/pbs-plus/pbs-plus/internal/agent/agentfs/fswire"
 	"github.com/pbs-plus/pbs-plus/internal/agent/cli"
+	"github.com/pbs-plus/pbs-plus/internal/agent/allowedroots"
 
 	"github.com/pbs-plus/pbs-plus/internal/arpc"
 	"github.com/pbs-plus/pbs-plus/internal/conf"
@@ -34,6 +35,10 @@ func BackupStartHandler(req *arpc.Request, rpcSess *arpc.StreamPipe) (arpc.Respo
 		return arpc.Response{}, err
 	}
 	log.Info("received backup request for job", "id", reqData.BackupID)
+	if err := allowedroots.Check(driveRoot(reqData.Drive)); err != nil {
+		log.Warn("backup: drive outside allowed roots", "id", reqData.BackupID, "drive", reqData.Drive)
+		return arpc.Response{}, arpc.WrapError(err)
+	}
 	log.Info("forking process for backup job", "id", reqData.BackupID)
 	backupMode, pid, err := cli.ExecBackup(reqData.SourceMode, reqData.ReadMode, reqData.Drive, reqData.BackupID)
 	if err != nil {

@@ -14,6 +14,7 @@ import (
 
 	"github.com/kardianos/service"
 	"github.com/pbs-plus/pbs-plus/internal/agent"
+	"github.com/pbs-plus/pbs-plus/internal/agent/allowedroots"
 	"github.com/pbs-plus/pbs-plus/internal/agent/binswap"
 	"github.com/pbs-plus/pbs-plus/internal/agent/cli"
 	"github.com/pbs-plus/pbs-plus/internal/agent/lifecycle"
@@ -65,6 +66,9 @@ func (p *pbsService) run() {
 
 	if err := lifecycle.WaitForServerURL(p.ctx); err != nil {
 		return
+	}
+	if err := allowedroots.Load(); err != nil {
+		log.Error(err, "allowed roots")
 	}
 
 	for {

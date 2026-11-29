@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+
+	"github.com/pbs-plus/pbs-plus/internal/agent/allowedroots"
 	"os/signal"
 	"path/filepath"
 	"runtime"
@@ -79,6 +81,11 @@ func (s *backupSession) Close() {
 func cmdBackup(sourceMode, readMode, drive, backupID *string) {
 	if *sourceMode == "" || *drive == "" || *backupID == "" || *readMode == "" {
 		log.Error(errors.New("missing required flags"), "backup: validation failed")
+		os.Exit(1)
+	}
+	LoadAllowedRoots()
+	if err := allowedroots.Check(DriveRoot(*drive)); err != nil {
+		log.Error(err, "backup: drive outside allowed roots", "drive", *drive)
 		os.Exit(1)
 	}
 
