@@ -30,12 +30,13 @@ type scopeView struct {
 	Previous    *s3repo.RotatedKey `json:"previous,omitempty"`
 	CreatedAt   int64              `json:"created_at"`
 	RotatedAt   int64              `json:"rotated_at,omitempty"`
+	ArchivedAt  int64              `json:"archived_at,omitempty"`
 }
 
 func toScopeView(scope s3repo.Scope) scopeView {
 	return scopeView{
 		Database: scope.Database, Environment: scope.Environment, Bucket: scope.Bucket, AccessKey: scope.AccessKey,
-		Permissions: scope.Permissions, Previous: scope.Previous, CreatedAt: scope.CreatedAt, RotatedAt: scope.RotatedAt,
+		Permissions: scope.Permissions, Previous: scope.Previous, CreatedAt: scope.CreatedAt, RotatedAt: scope.RotatedAt, ArchivedAt: scope.ArchivedAt,
 	}
 }
 
@@ -105,7 +106,7 @@ func writeScopeError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, s3repo.ErrRepositoryNotFound), errors.Is(err, s3repo.ErrScopeNotFound), errors.Is(err, s3repo.ErrObjectNotFound):
 		respond.NotFound(w, "%v", err)
-	case errors.Is(err, s3repo.ErrScopeConflict), errors.Is(err, s3repo.ErrPublicURLRequired):
+	case errors.Is(err, s3repo.ErrScopeConflict), errors.Is(err, s3repo.ErrScopeArchived), errors.Is(err, s3repo.ErrPublicURLRequired):
 		respond.Error(w, http.StatusConflict, err)
 	case errors.Is(err, s3repo.ErrEnvironmentDenied):
 		respond.Error(w, http.StatusForbidden, err)
@@ -209,6 +210,30 @@ func ScopeHandler() http.HandlerFunc {
 			}
 			writeStatus(w, http.StatusOK, nil)
 		}
+	}
+}
+
+// ScopeArchiveHandler disables the workload keys but retains the scope for signed restores.
+func ScopeArchiveHandler() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPut {
+			respond.MethodNotAllowed(w, r)
+			return
+		}
+		name, database := r.PathValue("name"), r.PathValue("database")
+		scope, err := s3repo.GetScope(name, database)
+		if err != nil {
+			writeScopeError(w, err)
+			return
+		}
+		if _, ok := boundRepo(w, r, name, scope.Environment); !ok {
+			return
+		}
+		if err := s3repo.ArchiveScope(r.Context(), name, database, actor(r)); err != nil {
+			writeScopeError(w, err)
+			return
+		}
+		writeStatus(w, http.StatusOK, nil)
 	}
 }
 
