@@ -119,7 +119,15 @@ func Activate(roots []string) {
 		active.Store(nil)
 		return
 	}
-	active.Store(&roots)
+	normalized := make([]string, 0, len(roots))
+	for _, root := range roots {
+		root = filepath.Clean(trimExtendedPrefix(root))
+		if resolved, err := filepath.EvalSymlinks(root); err == nil {
+			root = filepath.Clean(trimExtendedPrefix(resolved))
+		}
+		normalized = append(normalized, root)
+	}
+	active.Store(&normalized)
 }
 
 // Configured reports whether a restriction is active.
