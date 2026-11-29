@@ -17,6 +17,7 @@ func Entry() {
 	readMode := flag.String("readMode", "", "File read mode (standard or mmap)")
 	restoreMode := flag.Int("restoreMode", 0, "Restore mode")
 	drive := flag.String("drive", "", "Drive or path for backup job")
+	subpath := flag.String("subpath", "", "Subpath under the drive for backup job")
 	id := flag.String("id", "", "Unique job identifier for the job")
 	srcPath := flag.String("srcPath", "/", "Path to be restored within snapshot")
 	destPath := flag.String("destPath", "", "Destination path of files to be restored from snapshot")
@@ -80,7 +81,7 @@ func Entry() {
 
 	switch *cmdMode {
 	case "backup":
-		cmdBackup(sourceMode, readMode, drive, id)
+		cmdBackup(sourceMode, readMode, drive, subpath, id)
 	case "restore":
 		cmdRestore(id, srcPath, destPath, restoreMode)
 	case "verify":

@@ -69,11 +69,12 @@ func TestFileTreeHandlerRespectsAllowedRoots(t *testing.T) {
 func TestBackupStartRejectsDriveOutsideAllowedRoots(t *testing.T) {
 	base := t.TempDir()
 	allowed := filepath.Join(base, "allowed")
+	outside := filepath.Join(base, "outside")
 	if err := os.Mkdir(allowed, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	useAllowedRoots(t, allowed)
-	payload, err := cbor.Marshal(fswire.BackupReq{BackupID: "job-1", SourceMode: "direct", ReadMode: "standard", Drive: filepath.Join(base, "outside")})
+	payload, err := cbor.Marshal(fswire.BackupReq{BackupID: "job-1", SourceMode: "direct", ReadMode: "standard", Drive: "Root", Subpath: outside})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,6 +83,12 @@ func TestBackupStartRejectsDriveOutsideAllowedRoots(t *testing.T) {
 	}
 	if _, ok := activePids.Get("job-1"); ok {
 		t.Fatal("a rejected backup forked a process")
+	}
+	if got := backupSource("Root", filepath.Join(allowed, "sub")); got != filepath.Join(allowed, "sub") {
+		t.Fatalf("backupSource(Root, <allowed>/sub) = %q", got)
+	}
+	if err := allowedroots.Check(backupSource("Root", filepath.Join(allowed, "sub"))); err != nil {
+		t.Fatalf("backup inside the allowed root rejected: %v", err)
 	}
 }
 
