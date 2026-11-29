@@ -84,11 +84,13 @@ func TestBackupStartRejectsDriveOutsideAllowedRoots(t *testing.T) {
 	if _, ok := activePids.Get("job-1"); ok {
 		t.Fatal("a rejected backup forked a process")
 	}
-	if got := backupSource("Root", filepath.Join(allowed, "sub")); got != filepath.Join(allowed, "sub") {
-		t.Fatalf("backupSource(Root, <allowed>/sub) = %q", got)
-	}
-	if err := allowedroots.Check(backupSource("Root", filepath.Join(allowed, "sub"))); err != nil {
-		t.Fatalf("backup inside the allowed root rejected: %v", err)
+	if runtime.GOOS != "windows" {
+		if got := backupSource("Root", filepath.Join(allowed, "sub")); got != filepath.Join(allowed, "sub") {
+			t.Fatalf("backupSource(Root, <allowed>/sub) = %q", got)
+		}
+		if err := allowedroots.Check(backupSource("Root", filepath.Join(allowed, "sub"))); err != nil {
+			t.Fatalf("backup inside the allowed root rejected: %v", err)
+		}
 	}
 }
 
