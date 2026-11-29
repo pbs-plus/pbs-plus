@@ -78,14 +78,15 @@ request asks for it; retention should run under a separate identity.
 
 Routes, all on one repository (`{name}`):
 
-| Method   | Path under `/api2/json/d2d-s3-repositories/{name}` | Effect                                                                                                                 |
-| -------- | -------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| `GET`    | `/scopes`                                          | list scopes the caller may see                                                                                         |
-| `POST`   | `/scopes`                                          | create (`database`, `environment`, optional `permissions`); idempotent: an existing scope is returned without a secret |
-| `GET`    | `/scopes/{database}`                               | inspect                                                                                                                |
-| `DELETE` | `/scopes/{database}`                               | revoke: keys and bucket leave the served config, snapshots stay on disk                                                |
-| `POST`   | `/scopes/{database}/rotate`                        | new key; the old one keeps working for `grace_seconds` (default a day, max a week) and is then retired                 |
-| `POST`   | `/scopes/{database}/restore-url`                   | presigned GET for exactly one stored `key`, valid `expires_seconds` (default 15 minutes, max an hour)                  |
+| Method   | Path under `/api2/json/d2d-s3-repositories/{name}` | Effect                                                                                                                       |
+| -------- | -------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `GET`    | `/scopes`                                          | list scopes the caller may see                                                                                               |
+| `POST`   | `/scopes`                                          | create (`database`, `environment`, optional `permissions`); idempotent: an existing scope is returned without a secret       |
+| `GET`    | `/scopes/{database}`                               | inspect                                                                                                                      |
+| `DELETE` | `/scopes/{database}`                               | revoke: keys and bucket leave the served config, snapshots stay on disk                                                      |
+| `PUT`    | `/scopes/{database}/archive`                       | archive: workload keys are removed, the scope and its bucket stay so `restore-url` keeps working; idempotent, not reversible |
+| `POST`   | `/scopes/{database}/rotate`                        | new key; the old one keeps working for `grace_seconds` (default a day, max a week) and is then retired                       |
+| `POST`   | `/scopes/{database}/restore-url`                   | presigned GET for exactly one stored `key`, valid `expires_seconds` (default 15 minutes, max an hour)                        |
 
 Secret keys appear in exactly one response, the one that issues them.
 Provisioning, rotation, revocation, retirement and restore URL issuance are
