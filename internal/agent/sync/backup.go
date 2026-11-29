@@ -3,6 +3,7 @@ package sync
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"runtime"
 	stdsync "sync"
 	"syscall"
@@ -11,6 +12,7 @@ import (
 	"github.com/containers/winquit/pkg/winquit"
 	"github.com/fxamacker/cbor/v2"
 	"github.com/pbs-plus/pbs-plus/internal/agent/agentfs/fswire"
+	"github.com/pbs-plus/pbs-plus/internal/agent/allowedroots"
 	"github.com/pbs-plus/pbs-plus/internal/agent/cli"
 
 	"github.com/pbs-plus/pbs-plus/internal/arpc"
@@ -27,6 +29,10 @@ func init() {
 	activePids = safemap.New[string, int]()
 }
 
+func backupSource(drive, subpath string) string {
+	return filepath.Join(driveRoot(drive), subpath)
+}
+
 func BackupStartHandler(req *arpc.Request, rpcSess *arpc.StreamPipe) (arpc.Response, error) {
 	var reqData fswire.BackupReq
 	err := cbor.Unmarshal(req.Payload, &reqData)
@@ -34,8 +40,12 @@ func BackupStartHandler(req *arpc.Request, rpcSess *arpc.StreamPipe) (arpc.Respo
 		return arpc.Response{}, err
 	}
 	log.Info("received backup request for job", "id", reqData.BackupID)
+	if err := allowedroots.Check(backupSource(reqData.Drive, reqData.Subpath)); err != nil {
+		log.Warn("backup: source outside allowed roots", "id", reqData.BackupID, "drive", reqData.Drive, "subpath", reqData.Subpath)
+		return arpc.Response{}, arpc.WrapError(err)
+	}
 	log.Info("forking process for backup job", "id", reqData.BackupID)
-	backupMode, pid, err := cli.ExecBackup(reqData.SourceMode, reqData.ReadMode, reqData.Drive, reqData.BackupID)
+	backupMode, pid, err := cli.ExecBackup(reqData.SourceMode, reqData.ReadMode, reqData.Drive, reqData.Subpath, reqData.BackupID)
 	if err != nil {
 		log.Error(err, "forking process for backup job", "id", reqData.BackupID)
 		if pid != -1 {

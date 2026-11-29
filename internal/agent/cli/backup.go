@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+
+	"github.com/pbs-plus/pbs-plus/internal/agent/allowedroots"
 	"os/signal"
 	"path/filepath"
 	"runtime"
@@ -76,9 +78,14 @@ func (s *backupSession) Close() {
 	log.Info("session: closed")
 }
 
-func cmdBackup(sourceMode, readMode, drive, backupID *string) {
+func cmdBackup(sourceMode, readMode, drive, subpath, backupID *string) {
 	if *sourceMode == "" || *drive == "" || *backupID == "" || *readMode == "" {
 		log.Error(errors.New("missing required flags"), "backup: validation failed")
+		os.Exit(1)
+	}
+	LoadAllowedRoots()
+	if err := allowedroots.Check(filepath.Join(DriveRoot(*drive), *subpath)); err != nil {
+		log.Error(err, "backup: source outside allowed roots", "drive", *drive, "subpath", *subpath)
 		os.Exit(1)
 	}
 
@@ -239,7 +246,7 @@ func cmdBackup(sourceMode, readMode, drive, backupID *string) {
 	os.Exit(0)
 }
 
-func ExecBackup(sourceMode string, readMode string, drive string, backupID string) (string, int, error) {
+func ExecBackup(sourceMode string, readMode string, drive string, subpath string, backupID string) (string, int, error) {
 	log.Info("backup: exec begin")
 	if err := validate.ValidateJobId(backupID); err != nil {
 		log.Error(err, "ExecBackup: backupID validation failed")
@@ -279,6 +286,7 @@ func ExecBackup(sourceMode string, readMode string, drive string, backupID strin
 		"--sourceMode=" + sourceMode,
 		"--readMode=" + readMode,
 		"--drive=" + drive,
+		"--subpath=" + subpath,
 		"--id=" + backupID,
 		"--token=" + token,
 	}

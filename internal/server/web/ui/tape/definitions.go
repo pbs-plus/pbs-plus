@@ -45,6 +45,7 @@ Ext.define('PBS.Plus.TapeSnapshotGridOverride', {
             xtype: 'textfield',
             emptyText: gettext('Search'),
             width: 250,
+            submitValue: false,
             triggers: {
                 clear: {
                     cls: 'pmx-clear-trigger',

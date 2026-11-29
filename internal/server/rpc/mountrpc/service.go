@@ -28,6 +28,7 @@ type BackupArgs struct {
 	BackupID       string
 	TargetHostname string
 	Drive          string
+	Subpath        string
 	MountID        string
 }
 
@@ -162,7 +163,7 @@ func (s *Service) Backup(args *BackupArgs, reply *BackupReply) error {
 	defer cancel()
 	s.Store.Agents.Expect(streamID)
 	respMsg, err := caller.CallMessage(ctx, "backup", &fswire.BackupReq{
-		Drive: args.Drive, BackupID: args.BackupID, SourceMode: backup.SourceMode, ReadMode: backup.ReadMode,
+		Drive: args.Drive, Subpath: args.Subpath, BackupID: args.BackupID, SourceMode: backup.SourceMode, ReadMode: backup.ReadMode,
 	})
 	if err != nil {
 		reply.Status = 500

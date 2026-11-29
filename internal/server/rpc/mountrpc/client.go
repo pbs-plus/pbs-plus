@@ -81,7 +81,7 @@ func AgentFSMount(ctx context.Context, app *application.Runtime, backup coredb.B
 		BackupID: backup.ID, Hostname: target.GetHostname(), Drive: target.VolumeID,
 		Path: filepath.Join(conf.AgentMountBasePath, backup.ID), MountID: uuid.NewString(),
 	}
-	args := &BackupArgs{BackupID: m.BackupID, TargetHostname: m.Hostname, Drive: m.Drive, MountID: m.MountID}
+	args := &BackupArgs{BackupID: m.BackupID, TargetHostname: m.Hostname, Drive: m.Drive, Subpath: backup.Subpath, MountID: m.MountID}
 	var reply BackupReply
 	if err := callMountRPC(ctx, ServiceName+".Backup", args, &reply); err != nil {
 		m.CloseMount()
