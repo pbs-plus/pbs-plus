@@ -53,6 +53,9 @@ func verifyTicketAdminViaPBS(ctx context.Context, cookie string) error {
 	return verifyTicketAdminWith(ctx, pbsapi.NewLocal(), cookie)
 }
 
+// accessPermissionsPath is PBS's effective-privileges endpoint; pbsapi.Client.Get takes the full API path.
+const accessPermissionsPath = "/api2/json/access/permissions"
+
 func verifyTicketAdminWith(ctx context.Context, client *pbsapi.Client, cookie string) error {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "/", nil)
 	if err != nil {
@@ -60,7 +63,7 @@ func verifyTicketAdminWith(ctx context.Context, client *pbsapi.Client, cookie st
 	}
 	request.Header.Set("Cookie", cookie)
 	var permissions map[string]map[string]bool
-	if err := client.Get(ctx, request, "/access/permissions", url.Values{"path": {"/access"}}, &permissions); err != nil {
+	if err := client.Get(ctx, request, accessPermissionsPath, url.Values{"path": {"/access"}}, &permissions); err != nil {
 		return classifyPBSError(err)
 	}
 	if _, held := permissions["/access"][requiredPrivilege]; !held {
@@ -83,7 +86,7 @@ func verifyPBSAPITokenWith(ctx context.Context, client *pbsapi.Client, token PBS
 	}
 	request.Header.Set("Authorization", pbsAPITokenHeader(token))
 	var permissions any
-	err = client.Get(ctx, request, "/access/permissions", nil, &permissions)
+	err = client.Get(ctx, request, accessPermissionsPath, nil, &permissions)
 	return classifyPBSError(err)
 }
 
