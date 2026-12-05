@@ -131,12 +131,11 @@ func (m *IdentityManager) TLSConfig() (*tls.Config, error) {
 
 // EnsureReady loads an existing mTLS identity from the cert Secret or bootstraps a new one.
 func (m *IdentityManager) EnsureReady(ctx context.Context) error {
-	if err := m.resolveServerHost(ctx); err != nil {
-		return err
-	}
-
 	loaded, err := m.loadCertSecret(ctx)
 	if err != nil {
+		return err
+	}
+	if err := m.resolveServerHost(ctx); err != nil {
 		return err
 	}
 	if loaded {
@@ -241,7 +240,7 @@ func (m *IdentityManager) Bootstrap(ctx context.Context) error {
 		return fmt.Errorf("build client TLS config: %w", err)
 	}
 
-	if err := m.saveCertSecret(ctx, certPEM, keyPEM, caPEM, nil); err != nil {
+	if err := m.saveCertSecret(ctx, host, certPEM, keyPEM, caPEM, nil); err != nil {
 		return err
 	}
 
@@ -345,6 +344,7 @@ func (m *IdentityManager) renew(ctx context.Context, drives []fswire.DriveInfo) 
 
 	m.mu.RLock()
 	prevCA := m.caPEM
+	host := m.serverHost
 	m.mu.RUnlock()
 
 	var legacyCA []byte
@@ -357,7 +357,7 @@ func (m *IdentityManager) renew(ctx context.Context, drives []fswire.DriveInfo) 
 		return fmt.Errorf("build renewed TLS config: %w", err)
 	}
 
-	if err := m.saveCertSecret(ctx, certPEM, keyPEM, caPEM, legacyCA); err != nil {
+	if err := m.saveCertSecret(ctx, host, certPEM, keyPEM, caPEM, legacyCA); err != nil {
 		return err
 	}
 
@@ -442,6 +442,13 @@ func (m *IdentityManager) doAgentHTTP(ctx context.Context, method, path string, 
 func (m *IdentityManager) resolveServerHost(ctx context.Context) error {
 	serverURL := strings.TrimSpace(m.cfg.ServerURL)
 	if serverURL == "" {
+		m.mu.RLock()
+		existingHost := m.serverHost
+		m.mu.RUnlock()
+		if existingHost != "" {
+			return nil
+		}
+
 		secret, err := m.cfg.Clientset.CoreV1().Secrets(m.cfg.OperatorNamespace).Get(ctx, m.cfg.BootstrapSecret, metav1.GetOptions{})
 		if err != nil {
 			return fmt.Errorf("read bootstrap secret %s/%s for server-url: %w", m.cfg.OperatorNamespace, m.cfg.BootstrapSecret, err)
@@ -484,7 +491,17 @@ func (m *IdentityManager) loadCertSecret(ctx context.Context) (bool, error) {
 		return false, nil
 	}
 
+	var storedHost string
+	if storedServer := strings.TrimSpace(string(secret.Data[secretKeyServerURL])); storedServer != "" {
+		if parsedHost, err := parseServerHost(storedServer); err == nil {
+			storedHost = parsedHost
+		}
+	}
+
 	m.mu.Lock()
+	if m.serverHost == "" && storedHost != "" {
+		m.serverHost = storedHost
+	}
 	m.caPEM = caPEM
 	m.legacyCAPEM = legacyCA
 	m.certPEM = certPEM
@@ -495,11 +512,14 @@ func (m *IdentityManager) loadCertSecret(ctx context.Context) (bool, error) {
 	return true, nil
 }
 
-func (m *IdentityManager) saveCertSecret(ctx context.Context, certPEM, keyPEM, caPEM, legacyCAPEM []byte) error {
+func (m *IdentityManager) saveCertSecret(ctx context.Context, serverHost string, certPEM, keyPEM, caPEM, legacyCAPEM []byte) error {
 	data := map[string][]byte{
 		certKeyCA:      caPEM,
 		certKeyCert:    certPEM,
 		certKeyPrivate: keyPEM,
+	}
+	if serverHost != "" {
+		data[secretKeyServerURL] = []byte(serverHost)
 	}
 	if len(legacyCAPEM) > 0 {
 		data[certKeyLegacyCA] = legacyCAPEM

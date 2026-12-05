@@ -221,7 +221,7 @@ kubectl -n pbs-plus-operator patch deployment pbs-plus-operator --type=strategic
 kubectl -n pbs-plus-operator rollout status deployment/pbs-plus-operator --timeout=120s
 
 kubectl -n pbs-plus-operator get secret pbs-plus-operator-certs -o json | jq -e \
-	'(.data["ca.crt"] | length > 0) and (.data["tls.crt"] | length > 0) and (.data["tls.key"] | length > 0)' >/dev/null \
+	'(.data["ca.crt"] | length > 0) and (.data["tls.crt"] | length > 0) and (.data["tls.key"] | length > 0) and (.data["server-url"] | length > 0)' >/dev/null \
 	|| die "pbs-plus-operator-certs secret missing expected keys"
 kubectl -n pbs-plus-operator get lease pbs-plus-operator-leader >/dev/null \
 	|| die "leader election Lease pbs-plus-operator-leader not found"

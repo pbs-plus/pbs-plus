@@ -96,7 +96,7 @@ func TestSessionLostDoesNotDoubleWrap(t *testing.T) {
 
 func TestLogOnceStopsAtCap(t *testing.T) {
 	fs := newTestFS()
-	fs.jobLog = log.NewDiscard()
+	fs.errLog = log.NewDiscard()
 
 	for i := range maxLoggedPaths + 10 {
 		fs.logOnce(fmt.Sprintf("/path/%d", i), errors.New("boom"), "Open")

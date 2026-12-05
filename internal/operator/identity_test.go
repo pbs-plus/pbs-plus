@@ -136,8 +136,11 @@ func TestIdentityManagerBootstrapPersistReloadAndSync(t *testing.T) {
 	if len(certSec.Data[certKeyCert]) == 0 || len(certSec.Data[certKeyPrivate]) == 0 || len(certSec.Data[certKeyCA]) == 0 {
 		t.Fatal("cert secret missing PEM keys")
 	}
+	if string(certSec.Data[secretKeyServerURL]) != host {
+		t.Fatalf("cert secret server-url = %q, want %q", string(certSec.Data[secretKeyServerURL]), host)
+	}
 
-	// A fresh IdentityManager should reload from Secret without re-bootstrapping (even if bootstrap token is deleted).
+	// A fresh IdentityManager should reload from Secret without re-bootstrapping (even if bootstrap token is deleted and ServerURL flag is omitted).
 	if err := cs.CoreV1().Secrets("pbs-plus-operator").Delete(ctx, "pbs-plus-bootstrap", metav1.DeleteOptions{}); err != nil {
 		t.Fatal(err)
 	}
@@ -145,7 +148,6 @@ func TestIdentityManagerBootstrapPersistReloadAndSync(t *testing.T) {
 		Clientset:         cs,
 		OperatorNamespace: "pbs-plus-operator",
 		ClusterName:       "prod-k8s",
-		ServerURL:         "https://" + host + ":8008",
 		AgentAPIPort:      ":" + port,
 		Version:           "v1.0.0-test",
 	})

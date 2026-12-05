@@ -133,6 +133,10 @@ metadata:
     app.kubernetes.io/component: operator
 spec:
   replicas: 1
+  # /readyz is leader-gated so the relay Service only routes workers to the active leader.
+  # Recreate ensures the previous leader releases its Lease before its replacement starts.
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app.kubernetes.io/name: pbs-plus-operator
