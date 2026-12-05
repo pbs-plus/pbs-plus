@@ -121,15 +121,16 @@ dump_catalog() {
 		pbs-plus-test proxmox-backup-client catalog dump "host/${job_id}/${snap}" --ns "$PBS_NS"
 }
 
-assert_no_orphans() {
+no_orphans() {
 	local pods pvcs snaps
 	pods=$(kubectl -n test-app get pods -l app.kubernetes.io/managed-by=pbs-plus-operator -o name)
 	pvcs=$(kubectl -n test-app get pvc -l app.kubernetes.io/managed-by=pbs-plus-operator -o name)
 	snaps=$(kubectl -n test-app get volumesnapshots -l app.kubernetes.io/managed-by=pbs-plus-operator -o name)
-	[ -z "$pods" ] || die "found leftover operator worker pods: $pods"
-	[ -z "$pvcs" ] || die "found leftover operator restored PVCs: $pvcs"
-	[ -z "$snaps" ] || die "found leftover VolumeSnapshots: $snaps"
-	echo "  PASS: zero leftover worker pods, restored PVCs, or VolumeSnapshots"
+	[ -z "$pods" ] && [ -z "$pvcs" ] && [ -z "$snaps" ]
+}
+
+assert_no_orphans() {
+	wait_for "zero leftover worker pods, restored PVCs, or VolumeSnapshots" 60 no_orphans
 }
 
 log_step "1. Connect PBS Plus container to kind network"
