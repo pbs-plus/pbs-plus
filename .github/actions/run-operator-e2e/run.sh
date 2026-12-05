@@ -118,7 +118,7 @@ run_and_wait_backup() {
 dump_catalog() {
 	local job_id="$1" snap="$2"
 	docker exec -e PBS_PASSWORD="$PBS_TOKEN_SECRET" -e PBS_FINGERPRINT="$PBS_FP" -e PBS_REPOSITORY="${PBS_TOKEN_ID}@localhost:test" \
-		pbs-plus-test proxmox-backup-client catalog dump "host/${job_id}/${snap}" --ns "$PBS_NS"
+		pbs-plus-test proxmox-backup-client catalog dump "host/${job_id}/${snap}" --ns "$PBS_NS" 2>&1
 }
 
 no_orphans() {
