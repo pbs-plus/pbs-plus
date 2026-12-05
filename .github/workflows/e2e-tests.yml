@@ -13,17 +13,58 @@ on:
         default: 60
 
 jobs:
+  build:
+    name: Build E2E binaries
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: ${{ inputs.go-version || '1.27' }}
+          cache: true
+
+      - name: Compile static FIPS binaries
+        shell: bash
+        run: |
+          mkdir -p dist-e2e
+          CGO_ENABLED=0 GOEXPERIMENT=greenteagc GOFIPS140=latest go build -trimpath -o dist-e2e/pbs-plus ./cmd/pbs-plus
+          CGO_ENABLED=0 GOEXPERIMENT=greenteagc GOFIPS140=latest go build -trimpath -o dist-e2e/pxar-mount ./cmd/pxar-mount
+          CGO_ENABLED=0 GOEXPERIMENT=greenteagc GOFIPS140=latest go build -trimpath -tags=agent -o dist-e2e/pbs-plus-agent ./cmd/agent
+          CGO_ENABLED=0 GOEXPERIMENT=greenteagc GOFIPS140=latest go build -trimpath -o dist-e2e/pbs-plus-operator ./cmd/operator
+
+      - name: Upload E2E binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-binaries
+          path: dist-e2e/
+          retention-days: 1
+
   e2e-tests:
     name: E2E tests (${{ matrix.suite }})
+    needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        suite: [database, backup, mount]
+        suite: [database, backup, mount, mount-extra, operator]
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+
+      - name: Download prebuilt E2E binaries
+        uses: actions/download-artifact@v4
+        with:
+          name: e2e-binaries
+          path: dist-e2e
+
+      - name: Mark binaries executable
+        shell: bash
+        run: chmod +x dist-e2e/*
 
       - name: Setup environment
         uses: ./.github/actions/setup-test-env
@@ -32,6 +73,9 @@ jobs:
         uses: ./.github/actions/build-images
         with:
           cache-write: ${{ matrix.suite == 'backup' }}
+          build-source: prebuilt
+          build-agent: ${{ matrix.suite != 'database' && matrix.suite != 'operator' }}
+          build-operator: ${{ matrix.suite == 'operator' }}
 
       - name: Setup PBS Plus server
         uses: ./.github/actions/setup-pbs-server
@@ -64,7 +108,7 @@ jobs:
           timeout-seconds: 300
 
       - name: Setup and run agent
-        if: matrix.suite != 'database'
+        if: matrix.suite == 'backup' || matrix.suite == 'mount' || matrix.suite == 'mount-extra'
         uses: ./.github/actions/setup-agent
         with:
           plus-token: ${{ steps.init-pbs.outputs.plus-token }}
@@ -72,7 +116,7 @@ jobs:
           timeout-seconds: ${{ inputs.timeout-seconds }}
 
       - name: Run backup test
-        if: matrix.suite != 'database'
+        if: matrix.suite == 'backup' || matrix.suite == 'mount' || matrix.suite == 'mount-extra'
         uses: ./.github/actions/run-backup
         with:
           timeout-seconds: ${{ inputs.timeout-seconds }}
@@ -139,12 +183,6 @@ jobs:
         with:
           timeout-seconds: 900
 
-      - name: Run mount profile layout e2e tests
-        if: matrix.suite == 'mount'
-        uses: ./.github/actions/run-profile-layout-e2e
-        with:
-          timeout-seconds: 900
-
       - name: Run NFS outpost e2e tests
         if: matrix.suite == 'mount'
         uses: ./.github/actions/run-outpost-e2e
@@ -157,23 +195,37 @@ jobs:
         with:
           timeout-seconds: 900
 
+      - name: Run mount profile layout e2e tests
+        if: matrix.suite == 'mount-extra'
+        uses: ./.github/actions/run-profile-layout-e2e
+        with:
+          timeout-seconds: 900
+
       - name: Run S3 backup repository e2e tests
-        if: matrix.suite == 'mount'
+        if: matrix.suite == 'mount-extra'
         uses: ./.github/actions/run-s3-outpost-e2e
         with:
           timeout-seconds: 900
 
       - name: Run archive expansion e2e tests
-        if: matrix.suite == 'mount'
+        if: matrix.suite == 'mount-extra'
         uses: ./.github/actions/run-archive-expand-e2e
         with:
           timeout-seconds: 900
 
       - name: Run agent-hosted outpost e2e tests
-        if: matrix.suite == 'mount'
+        if: matrix.suite == 'mount-extra'
         uses: ./.github/actions/run-agent-outpost-e2e
         with:
           timeout-seconds: 600
+
+      - name: Run Kubernetes operator e2e tests
+        if: matrix.suite == 'operator'
+        uses: ./.github/actions/run-operator-e2e
+        with:
+          plus-token: ${{ steps.init-pbs.outputs.plus-token }}
+          ca-fingerprint: ${{ steps.init-pbs.outputs.ca-fingerprint }}
+          timeout-seconds: 300
 
       - name: Show logs
         if: always()

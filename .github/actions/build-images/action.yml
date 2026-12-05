@@ -1,11 +1,23 @@
 name: Build Docker Images
-description: Build PBS Plus server and agent images
+description: Build PBS Plus server, agent, and/or operator images for E2E tests
 
 inputs:
   cache-write:
     required: false
     default: "true"
     description: Export layers to the shared cache. Parallel shards cannot reuse each other's export within a run, so only one shard should write.
+  build-source:
+    required: false
+    default: "source"
+    description: Build stage source ("prebuilt" when dist-e2e binaries were downloaded, or "source" to compile in Docker)
+  build-agent:
+    required: false
+    default: "true"
+    description: Whether to build pbs-plus-agent:test
+  build-operator:
+    required: false
+    default: "false"
+    description: Whether to build pbs-plus-operator:test
 
 runs:
   using: composite
@@ -17,19 +29,37 @@ runs:
         file: ./build/tests/Dockerfile
         tags: pbs-plus:test
         load: true
+        build-args: |
+          BUILD_SOURCE=${{ inputs.build-source }}
         cache-from: type=gha,scope=pbs-plus-server
         cache-to: ${{ inputs.cache-write == 'true' && 'type=gha,mode=max,scope=pbs-plus-server' || '' }}
 
     - name: Build containerized agent
+      if: inputs.build-agent == 'true'
       uses: docker/build-push-action@v6
       with:
         context: .
         file: ./Dockerfile
         tags: pbs-plus-agent:test
         load: true
+        build-args: |
+          BUILD_SOURCE=${{ inputs.build-source }}
         cache-from: type=gha,scope=pbs-plus-agent
         cache-to: ${{ inputs.cache-write == 'true' && 'type=gha,mode=max,scope=pbs-plus-agent' || '' }}
 
+    - name: Build Kubernetes operator
+      if: inputs.build-operator == 'true'
+      uses: docker/build-push-action@v6
+      with:
+        context: .
+        file: ./Dockerfile.operator
+        tags: pbs-plus-operator:test
+        load: true
+        build-args: |
+          BUILD_SOURCE=${{ inputs.build-source }}
+        cache-from: type=gha,scope=pbs-plus-operator
+        cache-to: ${{ inputs.cache-write == 'true' && 'type=gha,mode=max,scope=pbs-plus-operator' || '' }}
+
     - name: Make test datastore
       shell: bash
-      run: mkdir test
+      run: mkdir -p test

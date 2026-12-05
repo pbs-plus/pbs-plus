@@ -23,7 +23,7 @@ runs:
         timeout ${{ inputs.timeout-seconds }} docker exec pbs-plus-test /tmp/e2e-nfs-outpost.sh
 
     - name: Decode NFS wire capture
-      if: always()
+      if: failure()
       shell: bash
       run: |
         echo "--- pbs-plus nfs server op trace (last 600 lines) ---"

@@ -1,0 +1,54 @@
+name: Run Kubernetes Operator E2E
+description: Spin up a kind cluster with CSI VolumeSnapshots, deploy pbs-plus-operator, and run live RWO snapshot backup E2E tests
+
+inputs:
+  plus-token:
+    required: true
+    description: PBS Plus bootstrap token
+  ca-fingerprint:
+    required: false
+    default: ""
+    description: SHA-256 fingerprint of the PBS Plus server CA certificate
+  timeout-seconds:
+    required: false
+    default: "300"
+    description: Timeout for backup operations
+
+runs:
+  using: composite
+  steps:
+    - name: Create kind cluster
+      uses: helm/kind-action@v1
+      with:
+        cluster_name: pbs-operator-e2e
+        wait: 120s
+
+    - name: Load operator image into kind
+      shell: bash
+      run: |
+        kind load docker-image pbs-plus-operator:test --name pbs-operator-e2e
+
+    - name: Run Kubernetes operator E2E suite
+      shell: bash
+      env:
+        PLUS_TOKEN: ${{ inputs.plus-token }}
+        CA_FINGERPRINT: ${{ inputs.ca-fingerprint }}
+        TIMEOUT_SECONDS: ${{ inputs.timeout-seconds }}
+      run: |
+        chmod +x .github/actions/run-operator-e2e/run.sh
+        .github/actions/run-operator-e2e/run.sh
+
+    - name: Dump Kubernetes diagnostics on failure
+      if: always()
+      shell: bash
+      run: |
+        echo "=== Operator logs ==="
+        kubectl -n pbs-plus-operator logs deployment/pbs-plus-operator --tail=200 || true
+        echo "=== Cluster resources (pbs-plus-operator & test-app) ==="
+        kubectl -n pbs-plus-operator get all,secrets,leases,events || true
+        kubectl -n test-app get all,pvc,volumesnapshots,events || true
+
+    - name: Delete kind cluster
+      if: always()
+      shell: bash
+      run: kind delete cluster --name pbs-operator-e2e || true

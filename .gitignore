@@ -20,3 +20,6 @@ internal/pxarmount/journal.db
 
 # Agent session state
 /.pi/
+
+# Prebuilt E2E artifacts
+/dist-e2e/

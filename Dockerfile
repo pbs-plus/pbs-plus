@@ -1,11 +1,15 @@
-FROM golang:1.27-alpine AS builder
+# syntax=docker/dockerfile:1
+ARG BUILD_SOURCE=source
+
+FROM golang:1.27-alpine AS source
 
 RUN apk add --no-cache git
 
 WORKDIR /app
 
 COPY go.mod go.sum ./
-RUN go mod download
+RUN --mount=type=cache,target=/go/pkg/mod \
+  go mod download
 
 COPY . .
 
@@ -17,12 +21,19 @@ ENV CGO_ENABLED=0 \
   GOEXPERIMENT=greenteagc \
   GOFIPS140=latest
 
-RUN GOOS=$TARGETOS GOARCH=$TARGETARCH \
+RUN --mount=type=cache,target=/go/pkg/mod \
+  --mount=type=cache,target=/root/.cache/go-build \
+  GOOS=$TARGETOS GOARCH=$TARGETARCH \
   go build \
   -trimpath \
   -tags=agent \
   -ldflags="-s -w -X 'main.Version=${VERSION}'" \
   -o /out/pbs-plus-agent ./cmd/agent
+
+FROM scratch AS prebuilt
+COPY dist-e2e/pbs-plus-agent /out/pbs-plus-agent
+
+FROM ${BUILD_SOURCE} AS artifact
 
 FROM alpine:3.23
 
@@ -41,7 +52,7 @@ RUN mkdir -p /var/lib/pbs-plus-agent /var/log/pbs-plus-agent /run/pbs-plus-agent
   chmod 0750 /var/lib/pbs-plus-agent /var/log/pbs-plus-agent /etc/pbs-plus-agent && \
   chmod 0755 /run/pbs-plus-agent
 
-COPY --from=builder /out/pbs-plus-agent ${BIN_PATH}
+COPY --from=artifact /out/pbs-plus-agent ${BIN_PATH}
 RUN chmod 0755 ${BIN_PATH} && chown root:${USER_NAME} ${BIN_PATH}
 
 COPY build/container/init.sh /usr/local/bin/init.sh

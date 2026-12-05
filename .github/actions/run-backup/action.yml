@@ -45,7 +45,7 @@ runs:
 
           if echo "$server_logs" | grep -q ": had to backup"; then
             echo " Server is processing backup (${SECONDS}s elapsed)"
-            sleep 5
+            sleep 1
             continue
           fi
 
@@ -59,7 +59,7 @@ runs:
             exit 1
           fi
 
-          sleep 5
+          sleep 1
         done
 
         if [ $SECONDS -ge $deadline ]; then
