@@ -1,0 +1,219 @@
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: databasebackuptargets.pbs-plus.io
+  labels:
+    app.kubernetes.io/name: pbs-plus-operator
+    app.kubernetes.io/component: operator
+spec:
+  group: pbs-plus.io
+  scope: Namespaced
+  names:
+    plural: databasebackuptargets
+    singular: databasebackuptarget
+    kind: DatabaseBackupTarget
+    shortNames:
+      - dbtarget
+      - dbtargets
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      subresources:
+        status: {}
+      additionalPrinterColumns:
+        - name: Engine
+          type: string
+          jsonPath: .spec.engine
+        - name: Host
+          type: string
+          jsonPath: .spec.connection.host
+        - name: Scope
+          type: string
+          jsonPath: .spec.backup.scope
+        - name: Target
+          type: string
+          jsonPath: .status.targetName
+        - name: Ready
+          type: boolean
+          jsonPath: .status.ready
+        - name: LastBackup
+          type: string
+          jsonPath: .status.lastBackupStatus
+        - name: Age
+          type: date
+          jsonPath: .metadata.creationTimestamp
+      schema:
+        openAPIV3Schema:
+          type: object
+          required:
+            - spec
+          properties:
+            spec:
+              type: object
+              required:
+                - engine
+                - connection
+                - credentials
+              properties:
+                engine:
+                  type: string
+                  enum:
+                    - postgresql
+                    - mysql
+                    - mariadb
+                connection:
+                  type: object
+                  required:
+                    - host
+                  properties:
+                    host:
+                      type: string
+                      minLength: 1
+                    port:
+                      type: integer
+                      minimum: 1
+                      maximum: 65535
+                    tlsMode:
+                      type: string
+                    caSecretRef:
+                      type: object
+                      required:
+                        - name
+                      properties:
+                        name:
+                          type: string
+                          minLength: 1
+                        key:
+                          type: string
+                credentials:
+                  type: object
+                  required:
+                    - secretName
+                  properties:
+                    secretName:
+                      type: string
+                      minLength: 1
+                    username:
+                      type: string
+                    usernameKey:
+                      type: string
+                    passwordKey:
+                      type: string
+                backup:
+                  type: object
+                  x-kubernetes-validations:
+                    - rule: "!has(self.scope) || self.scope != 'database' || (has(self.database) && size(self.database) > 0)"
+                      message: "spec.backup.database is required when spec.backup.scope is database"
+                  properties:
+                    scope:
+                      type: string
+                      enum:
+                        - server
+                        - database
+                      default: server
+                    database:
+                      type: string
+                    timeoutSeconds:
+                      type: integer
+                      minimum: 60
+                      maximum: 86400
+                client:
+                  type: object
+                  properties:
+                    image:
+                      type: string
+                    dir:
+                      type: string
+                    versionPolicy:
+                      type: string
+                      enum:
+                        - bestEffort
+                        - strict
+                      default: bestEffort
+                staging:
+                  type: object
+                  x-kubernetes-validations:
+                    - rule: "!has(self.storageClassName) || size(self.storageClassName) == 0 || (has(self.size) && size(self.size) > 0)"
+                      message: "spec.staging.size is required when spec.staging.storageClassName is set"
+                  properties:
+                    sizeLimit:
+                      type: string
+                    storageClassName:
+                      type: string
+                    size:
+                      type: string
+                worker:
+                  type: object
+                  properties:
+                    serviceAccountName:
+                      type: string
+                    podLabels:
+                      type: object
+                      additionalProperties:
+                        type: string
+                    runAsUser:
+                      type: integer
+                      format: int64
+                      minimum: 1
+                    fsGroup:
+                      type: integer
+                      format: int64
+                      minimum: 1
+                    resources:
+                      type: object
+                      properties:
+                        requests:
+                          type: object
+                          additionalProperties:
+                            anyOf:
+                              - type: integer
+                              - type: string
+                            x-kubernetes-int-or-string: true
+                        limits:
+                          type: object
+                          additionalProperties:
+                            anyOf:
+                              - type: integer
+                              - type: string
+                            x-kubernetes-int-or-string: true
+            status:
+              type: object
+              properties:
+                observedGeneration:
+                  type: integer
+                  format: int64
+                ready:
+                  type: boolean
+                targetName:
+                  type: string
+                message:
+                  type: string
+                lastBackupTime:
+                  type: string
+                  format: date-time
+                lastBackupStatus:
+                  type: string
+                lastClientVersion:
+                  type: string
+                lastServerVersion:
+                  type: string
+                conditions:
+                  type: array
+                  items:
+                    type: object
+                    required:
+                      - type
+                      - status
+                    properties:
+                      type:
+                        type: string
+                      status:
+                        type: string
+                      reason:
+                        type: string
+                      message:
+                        type: string
+                      lastTransitionTime:
+                        type: string
+                        format: date-time

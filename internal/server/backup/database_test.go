@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pbs-plus/pbs-plus/internal/database"
 	"github.com/pbs-plus/pbs-plus/internal/server/coredb"
-	"github.com/pbs-plus/pbs-plus/internal/server/database"
 	"github.com/pbs-plus/pbs-plus/internal/server/jobs"
 	"github.com/pbs-plus/pbs-plus/internal/server/jobs/jobdb"
 )
@@ -51,6 +51,20 @@ func TestDatabaseBackupCommandPolicy(t *testing.T) {
 	if useExclusions {
 		t.Fatal("database backup accepted PXAR exclusions")
 	}
+
+	k8sMode, k8sExclusions := backupCommandPolicy(coredb.Backup{
+		Mode: "legacy",
+		Target: coredb.Target{
+			Type:     coredb.TargetTypeFilesystem,
+			VolumeID: "db/databases/prod-pg",
+		},
+	})
+	if k8sMode != "--change-detection-mode=metadata" {
+		t.Fatalf("k8s database change detection mode = %q", k8sMode)
+	}
+	if k8sExclusions {
+		t.Fatal("k8s database backup accepted PXAR exclusions")
+	}
 }
 
 func TestRegisterSelectsBackupWorkflowVersion2(t *testing.T) {
@@ -88,12 +102,12 @@ func TestBackupCleanupRemovesDatabaseStaging(t *testing.T) {
 	if err := os.WriteFile(dumpProgram, []byte("#!/bin/sh\nprintf 'SELECT 1;\\n'\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	target := coredb.Target{
+	target := databaseTargetFromCore(coredb.Target{
 		Type:             coredb.TargetTypePostgreSQL,
 		DatabaseHost:     "postgres.example",
 		DatabasePort:     5432,
 		DatabaseUsername: "backup",
-	}
+	})
 	staged, err := database.StageDump(context.Background(), "", target, "secret", database.DumpOptions{
 		Scope:    "database",
 		Database: "inventory",

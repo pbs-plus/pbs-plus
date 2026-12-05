@@ -40,7 +40,7 @@ ARG USER_NAME=pbsplus
 ARG USER_UID=1999
 ARG USER_GID=1999
 
-RUN apk add --no-cache ca-certificates tzdata
+RUN apk add --no-cache ca-certificates tzdata postgresql17-client postgresql18-client mariadb-client
 
 RUN addgroup -g ${USER_GID} -S ${USER_NAME} && \
   adduser -u ${USER_UID} -S -D -H -G ${USER_NAME} -s /sbin/nologin ${USER_NAME}
