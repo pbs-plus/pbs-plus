@@ -72,7 +72,11 @@ func (fs *ARPCFS) logOnce(path string, err error, op string) {
 		return
 	}
 	fs.loggedPathCount.Add(1)
-	log.Error(err,
+	l := fs.jobLog
+	if l == nil {
+		l = log.L
+	}
+	l.Error(err,
 		"FUSE "+op+" failed",
 		"path", path)
 

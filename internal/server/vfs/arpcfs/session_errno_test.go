@@ -9,6 +9,7 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/pbs-plus/pbs-plus/internal/log"
 	"github.com/pbs-plus/pbs-plus/internal/server/vfs"
 )
 
@@ -95,6 +96,7 @@ func TestSessionLostDoesNotDoubleWrap(t *testing.T) {
 
 func TestLogOnceStopsAtCap(t *testing.T) {
 	fs := newTestFS()
+	fs.jobLog = log.NewDiscard()
 
 	for i := range maxLoggedPaths + 10 {
 		fs.logOnce(fmt.Sprintf("/path/%d", i), errors.New("boom"), "Open")

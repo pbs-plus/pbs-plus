@@ -3,8 +3,10 @@ set -euo pipefail
 
 TIMEOUT_SECONDS="${TIMEOUT_SECONDS:-300}"
 PBS_API="https://localhost:8017"
-BACKUP_JOB_ID="k8s-rwo-backup"
-TARGET_NAME="kind-e2e - test-app/rwo-data"
+RWO_JOB_ID="k8s-rwo-backup"
+RWO_TARGET="kind-e2e - test-app/rwo-data"
+RWX_JOB_ID="k8s-rwx-backup"
+RWX_TARGET="kind-e2e - test-app/rwx-data"
 PBS_NS="k8s"
 SNAPSHOTTER_VERSION="v8.2.0"
 CSI_HOSTPATH_VERSION="v1.15.0"
@@ -47,39 +49,76 @@ api_post() {
 }
 
 target_ready() {
-	api_get "/api2/json/d2d/target" | jq -e --arg t "$TARGET_NAME" \
+	local target="$1"
+	api_get "/api2/json/d2d/target" | jq -e --arg t "$target" \
 		'.data[]? | select(.name == $t)' >/dev/null
 }
 
 backup_finished() {
-	local prev_upid="$1"
-	local resp state upid
+	local job_id="$1" prev_upid="$2"
+	local resp upid state job_status
 	resp=$(api_get "/api2/json/d2d/backup")
-	upid=$(jq -r --arg id "$BACKUP_JOB_ID" '.data[]? | select(.id == $id) | ."last-run-upid" // empty' <<<"$resp")
-	state=$(jq -r --arg id "$BACKUP_JOB_ID" '.data[]? | select(.id == $id) | ."last-run-state" // empty' <<<"$resp")
+	upid=$(jq -r --arg id "$job_id" '.data[]? | select(.id == $id) | ."last-run-upid" // empty' <<<"$resp")
+	state=$(jq -r --arg id "$job_id" '.data[]? | select(.id == $id) | ."last-run-state" // empty' <<<"$resp")
+	job_status=$(jq -r --arg id "$job_id" '.data[]? | select(.id == $id) | .job_status // empty' <<<"$resp")
 	if [ -n "$upid" ] && [ "$upid" != "$prev_upid" ]; then
+		if [ "$job_status" = "running" ] || [[ "$state" == QUEUED:* ]] || [[ "$state" == RUNNING:* ]]; then
+			return 1
+		fi
 		if [ "$state" = "OK" ]; then
 			return 0
 		fi
 		if [ -n "$state" ] && [ "$state" != "unknown" ]; then
-			die "backup job $BACKUP_JOB_ID finished with state: $state"
+			die "backup job $job_id finished with state: $state (job_status=$job_status)"
 		fi
 	fi
 	return 1
 }
 
 snapshot_dirs() {
+	local job_id="$1"
 	docker exec pbs-plus-test bash -c \
-		"ls -1 /mnt/test/ns/${PBS_NS}/host/${BACKUP_JOB_ID} 2>/dev/null | grep -E '^[0-9]{4}-[0-9]{2}-[0-9]{2}T' | sort" || true
+		"ls -1 /mnt/test/ns/${PBS_NS}/host/${job_id} 2>/dev/null | grep -E '^[0-9]{4}-[0-9]{2}-[0-9]{2}T' | sort" || true
+}
+
+create_backup_job() {
+	local job_id="$1" target="$2"
+	local resp
+	resp=$(api_post "/api2/extjs/config/disk-backup" \
+		--data-urlencode "id=${job_id}" \
+		--data-urlencode "target=${target}" \
+		--data-urlencode "subpath=" \
+		--data-urlencode "store=test" \
+		--data-urlencode "ns=${PBS_NS}" \
+		--data-urlencode "schedule=" \
+		--data-urlencode "retry=" \
+		--data-urlencode "retry-interval=" \
+		--data-urlencode "max-dir-entries=" \
+		--data-urlencode "mode=" \
+		--data-urlencode "sourcemode=" \
+		--data-urlencode "readmode=" \
+		--data-urlencode "include-xattr=" \
+		--data-urlencode "comment=" \
+		--data-urlencode "rawexclusions=" \
+		--data-urlencode "pre_script=" \
+		--data-urlencode "post_script=")
+	jq -e '.success == true' <<<"$resp" >/dev/null || die "failed creating backup job $job_id: $resp"
 }
 
 run_and_wait_backup() {
+	local job_id="$1"
 	local prev_upid encoded_job resp
-	prev_upid=$(api_get "/api2/json/d2d/backup" | jq -r --arg id "$BACKUP_JOB_ID" '.data[]? | select(.id == $id) | ."last-run-upid" // empty')
-	encoded_job=$(printf '%s' "$BACKUP_JOB_ID" | base64 -w0)
+	prev_upid=$(api_get "/api2/json/d2d/backup" | jq -r --arg id "$job_id" '.data[]? | select(.id == $id) | ."last-run-upid" // empty')
+	encoded_job=$(printf '%s' "$job_id" | base64 -w0)
 	resp=$(api_post "/api2/extjs/d2d/backup?job=${encoded_job}")
-	jq -e '.success == true' <<<"$resp" >/dev/null || die "failed starting backup job: $resp"
-	wait_for "backup job $BACKUP_JOB_ID completed with OK" "$TIMEOUT_SECONDS" backup_finished "$prev_upid"
+	jq -e '.success == true' <<<"$resp" >/dev/null || die "failed starting backup job $job_id: $resp"
+	wait_for "backup job $job_id completed with OK" "$TIMEOUT_SECONDS" backup_finished "$job_id" "$prev_upid"
+}
+
+dump_catalog() {
+	local job_id="$1" snap="$2"
+	docker exec -e PBS_PASSWORD="$PBS_TOKEN_SECRET" -e PBS_FINGERPRINT="$PBS_FP" -e PBS_REPOSITORY="${PBS_TOKEN_ID}@localhost:test" \
+		pbs-plus-test proxmox-backup-client catalog dump "host/${job_id}/${snap}" --ns "$PBS_NS"
 }
 
 assert_no_orphans() {
@@ -106,6 +145,10 @@ kubectl apply -f "${SNAP_BASE}/client/config/crd/snapshot.storage.k8s.io_volumes
 kubectl apply -f "${SNAP_BASE}/client/config/crd/snapshot.storage.k8s.io_volumesnapshots.yaml"
 kubectl apply -f "${SNAP_BASE}/deploy/kubernetes/snapshot-controller/rbac-snapshot-controller.yaml"
 kubectl apply -f "${SNAP_BASE}/deploy/kubernetes/snapshot-controller/setup-snapshot-controller.yaml"
+kubectl -n kube-system set image deployment/snapshot-controller \
+	"snapshot-controller=registry.k8s.io/sig-storage/snapshot-controller:${SNAPSHOTTER_VERSION}"
+kubectl -n kube-system patch deployment snapshot-controller --type=merge \
+	-p '{"spec":{"replicas":1,"minReadySeconds":0}}'
 kubectl -n kube-system rollout status deployment/snapshot-controller --timeout=120s
 
 log_step "3. Install csi-driver-host-path (${CSI_HOSTPATH_VERSION})"
@@ -183,7 +226,7 @@ kubectl -n pbs-plus-operator get lease pbs-plus-operator-leader >/dev/null \
 	|| die "leader election Lease pbs-plus-operator-leader not found"
 echo "  PASS: operator ready, certs persisted, leader lease active"
 
-log_step "5. Create cross-namespace WaitForFirstConsumer RWO PVC and active writer pod"
+log_step "5. Create cross-namespace RWO and RWX PVCs with active writer pods"
 kubectl create namespace test-app
 
 cat <<'EOF' | kubectl apply -f -
@@ -226,16 +269,54 @@ spec:
     - name: data
       persistentVolumeClaim:
         claimName: rwo-data
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: rwx-data
+  namespace: test-app
+spec:
+  accessModes: ["ReadWriteMany"]
+  storageClassName: csi-hostpath-sc
+  resources:
+    requests:
+      storage: 100Mi
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: rwx-writer
+  namespace: test-app
+spec:
+  containers:
+    - name: writer
+      image: alpine:3.23
+      command:
+        - sh
+        - -c
+        - |
+          set -eu
+          printf 'hello from kind rwx pvc\n' > /data/rwx-hello.txt
+          sleep 3600
+      volumeMounts:
+        - name: data
+          mountPath: /data
+  volumes:
+    - name: data
+      persistentVolumeClaim:
+        claimName: rwx-data
 EOF
 
-kubectl -n test-app wait --for=condition=Ready pod/app-writer --timeout=120s
+kubectl -n test-app wait --for=condition=Ready pod/app-writer pod/rwx-writer --timeout=120s
 [ "$(kubectl -n test-app get pvc rwo-data -o jsonpath='{.status.phase}')" = "Bound" ] \
 	|| die "rwo-data PVC did not bind"
+[ "$(kubectl -n test-app get pvc rwx-data -o jsonpath='{.status.phase}')" = "Bound" ] \
+	|| die "rwx-data PVC did not bind"
 
-log_step "6. Annotate PVC, verify PBS Plus registration, and run Backup #1"
+log_step "6. Annotate RWO PVC, verify PBS Plus registration, and run Backup #1"
 kubectl -n test-app annotate pvc rwo-data pbs-plus.io/backup=true
 
-wait_for "target '${TARGET_NAME}' registered in PBS Plus" 60 target_ready
+wait_for "target '${RWO_TARGET}' registered in PBS Plus" 60 target_ready "$RWO_TARGET"
 
 TOKEN_JSON=$(docker exec pbs-plus-test proxmox-backup-manager user generate-token root@pam e2e-op | sed 's/^Result: //')
 PBS_TOKEN_ID=$(jq -r '.tokenid' <<<"$TOKEN_JSON")
@@ -246,32 +327,12 @@ PBS_FP=$(docker exec pbs-plus-test openssl x509 -in /etc/proxmox-backup/proxy.pe
 docker exec -e PBS_PASSWORD="$PBS_TOKEN_SECRET" -e PBS_FINGERPRINT="$PBS_FP" -e PBS_REPOSITORY="${PBS_TOKEN_ID}@localhost:test" \
 	pbs-plus-test proxmox-backup-client namespace create "$PBS_NS" || true
 
-CREATE_RESP=$(api_post "/api2/extjs/config/disk-backup" \
-	--data-urlencode "id=${BACKUP_JOB_ID}" \
-	--data-urlencode "target=${TARGET_NAME}" \
-	--data-urlencode "subpath=" \
-	--data-urlencode "store=test" \
-	--data-urlencode "ns=${PBS_NS}" \
-	--data-urlencode "schedule=" \
-	--data-urlencode "retry=" \
-	--data-urlencode "retry-interval=" \
-	--data-urlencode "max-dir-entries=" \
-	--data-urlencode "mode=" \
-	--data-urlencode "sourcemode=" \
-	--data-urlencode "readmode=" \
-	--data-urlencode "include-xattr=" \
-	--data-urlencode "comment=" \
-	--data-urlencode "rawexclusions=" \
-	--data-urlencode "pre_script=" \
-	--data-urlencode "post_script=")
-jq -e '.success == true' <<<"$CREATE_RESP" >/dev/null || die "failed creating backup job: $CREATE_RESP"
+create_backup_job "$RWO_JOB_ID" "$RWO_TARGET"
+run_and_wait_backup "$RWO_JOB_ID"
 
-run_and_wait_backup
-
-SNAP_1=$(snapshot_dirs | tail -1)
-[ -n "$SNAP_1" ] || die "expected snapshot directory under /mnt/test/ns/${PBS_NS}/host/${BACKUP_JOB_ID}"
-CATALOG_1=$(docker exec -e PBS_PASSWORD="$PBS_TOKEN_SECRET" -e PBS_FINGERPRINT="$PBS_FP" -e PBS_REPOSITORY="${PBS_TOKEN_ID}@localhost:test" \
-	pbs-plus-test proxmox-backup-client catalog dump "host/${BACKUP_JOB_ID}/${SNAP_1}" --ns "$PBS_NS")
+SNAP_1=$(snapshot_dirs "$RWO_JOB_ID" | tail -1)
+[ -n "$SNAP_1" ] || die "expected snapshot directory under /mnt/test/ns/${PBS_NS}/host/${RWO_JOB_ID}"
+CATALOG_1=$(dump_catalog "$RWO_JOB_ID" "$SNAP_1")
 grep -q "hello.txt" <<<"$CATALOG_1" || die "Backup #1 catalog missing hello.txt"
 grep -q "restricted/secret.txt" <<<"$CATALOG_1" || die "Backup #1 catalog missing restricted/secret.txt"
 echo "  PASS: Backup #1 (${SNAP_1}) contains hello.txt and 0600 restricted/secret.txt"
@@ -280,19 +341,52 @@ assert_no_orphans
 
 log_step "7. Mutate live RWO PVC and verify Backup #2 takes a fresh snapshot"
 kubectl -n test-app exec app-writer -- sh -c 'printf "second backup data\n" > /data/second-run.txt'
-run_and_wait_backup
+run_and_wait_backup "$RWO_JOB_ID"
 
-SNAP_COUNT=$(snapshot_dirs | wc -l | tr -d ' ')
+SNAP_COUNT=$(snapshot_dirs "$RWO_JOB_ID" | wc -l | tr -d ' ')
 [ "$SNAP_COUNT" -ge 2 ] || die "expected >= 2 snapshots after second backup, got $SNAP_COUNT"
-SNAP_2=$(snapshot_dirs | tail -1)
-CATALOG_2=$(docker exec -e PBS_PASSWORD="$PBS_TOKEN_SECRET" -e PBS_FINGERPRINT="$PBS_FP" -e PBS_REPOSITORY="${PBS_TOKEN_ID}@localhost:test" \
-	pbs-plus-test proxmox-backup-client catalog dump "host/${BACKUP_JOB_ID}/${SNAP_2}" --ns "$PBS_NS")
+SNAP_2=$(snapshot_dirs "$RWO_JOB_ID" | tail -1)
+CATALOG_2=$(dump_catalog "$RWO_JOB_ID" "$SNAP_2")
 grep -q "second-run.txt" <<<"$CATALOG_2" || die "Backup #2 catalog missing second-run.txt (snapshot was stale)"
 echo "  PASS: Backup #2 (${SNAP_2}) captured fresh second-run.txt"
 
 assert_no_orphans
 
-log_step "8. Verify operator restarts cleanly from persisted cert Secret without bootstrap Secret"
+log_step "8. Test RWX direct backup (no snapshot) and opt-in RWX snapshot mode"
+kubectl -n test-app annotate pvc rwx-data pbs-plus.io/backup=true
+
+wait_for "target '${RWX_TARGET}' registered in PBS Plus" 60 target_ready "$RWX_TARGET"
+create_backup_job "$RWX_JOB_ID" "$RWX_TARGET"
+run_and_wait_backup "$RWX_JOB_ID"
+
+RWX_SNAP_1=$(snapshot_dirs "$RWX_JOB_ID" | tail -1)
+[ -n "$RWX_SNAP_1" ] || die "expected RWX snapshot directory under /mnt/test/ns/${PBS_NS}/host/${RWX_JOB_ID}"
+RWX_CATALOG_1=$(dump_catalog "$RWX_JOB_ID" "$RWX_SNAP_1")
+grep -q "rwx-hello.txt" <<<"$RWX_CATALOG_1" || die "RWX direct backup catalog missing rwx-hello.txt"
+
+OP_LOGS_DIRECT=$(kubectl -n pbs-plus-operator logs deployment/pbs-plus-operator --tail=200)
+grep -F '"pvc":"test-app/rwx-data"' <<<"$OP_LOGS_DIRECT" | grep -Fq '"useSnapshot":false' \
+	|| die "expected operator log to confirm useSnapshot=false for RWX direct backup"
+echo "  PASS: RWX direct backup (${RWX_SNAP_1}) ran with useSnapshot=false and captured rwx-hello.txt"
+assert_no_orphans
+
+kubectl -n test-app annotate pvc rwx-data pbs-plus.io/snapshot=true
+kubectl -n test-app exec rwx-writer -- sh -c 'printf "rwx opt-in snapshot\n" > /data/rwx-snap.txt'
+run_and_wait_backup "$RWX_JOB_ID"
+
+RWX_SNAP_COUNT=$(snapshot_dirs "$RWX_JOB_ID" | wc -l | tr -d ' ')
+[ "$RWX_SNAP_COUNT" -ge 2 ] || die "expected >= 2 RWX snapshots after opt-in snapshot backup, got $RWX_SNAP_COUNT"
+RWX_SNAP_2=$(snapshot_dirs "$RWX_JOB_ID" | tail -1)
+RWX_CATALOG_2=$(dump_catalog "$RWX_JOB_ID" "$RWX_SNAP_2")
+grep -q "rwx-snap.txt" <<<"$RWX_CATALOG_2" || die "RWX opt-in snapshot catalog missing rwx-snap.txt"
+
+OP_LOGS_SNAP=$(kubectl -n pbs-plus-operator logs deployment/pbs-plus-operator --tail=200)
+grep -F '"pvc":"test-app/rwx-data"' <<<"$OP_LOGS_SNAP" | grep -Fq '"useSnapshot":true' \
+	|| die "expected operator log to confirm useSnapshot=true for RWX opt-in snapshot backup"
+echo "  PASS: RWX opt-in snapshot backup (${RWX_SNAP_2}) ran with useSnapshot=true and captured rwx-snap.txt"
+assert_no_orphans
+
+log_step "9. Verify operator restarts cleanly from persisted cert Secret without bootstrap Secret"
 kubectl -n pbs-plus-operator delete secret pbs-plus-bootstrap
 kubectl -n pbs-plus-operator rollout restart deployment/pbs-plus-operator
 kubectl -n pbs-plus-operator rollout status deployment/pbs-plus-operator --timeout=120s

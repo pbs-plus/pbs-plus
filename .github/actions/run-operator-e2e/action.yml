@@ -39,7 +39,7 @@ runs:
         .github/actions/run-operator-e2e/run.sh
 
     - name: Dump Kubernetes diagnostics on failure
-      if: always()
+      if: failure()
       shell: bash
       run: |
         echo "=== Operator logs ==="
@@ -47,6 +47,10 @@ runs:
         echo "=== Cluster resources (pbs-plus-operator & test-app) ==="
         kubectl -n pbs-plus-operator get all,secrets,leases,events || true
         kubectl -n test-app get all,pvc,volumesnapshots,events || true
+        echo "=== VolumeSnapshotClasses & Contents ==="
+        kubectl get volumesnapshotclasses,volumesnapshotcontents -o wide || true
+        echo "=== snapshot-controller logs ==="
+        kubectl -n kube-system logs deployment/snapshot-controller --tail=100 || true
 
     - name: Delete kind cluster
       if: always()

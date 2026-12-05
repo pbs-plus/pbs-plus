@@ -191,6 +191,51 @@ func TestSessionManagerFailsFastOnWorkerImagePullBackOff(t *testing.T) {
 }
 
 func TestEndToEndLoopbackBackupStream(t *testing.T) {
+	cases := []struct {
+		name        string
+		pvcName     string
+		accessMode  corev1.PersistentVolumeAccessMode
+		annotations map[string]string
+		wantMode    string
+	}{
+		{
+			name:        "RWO_Snapshot",
+			pvcName:     "db-data",
+			accessMode:  corev1.ReadWriteOnce,
+			annotations: map[string]string{BackupAnnotation: "true"},
+			wantMode:    "snapshot",
+		},
+		{
+			name:        "RWX_Direct",
+			pvcName:     "shared-media",
+			accessMode:  corev1.ReadWriteMany,
+			annotations: map[string]string{BackupAnnotation: "true"},
+			wantMode:    "direct",
+		},
+		{
+			name:        "RWX_OptInSnapshot",
+			pvcName:     "shared-media-snap",
+			accessMode:  corev1.ReadWriteMany,
+			annotations: map[string]string{BackupAnnotation: "true", SnapshotAnnotation: "true"},
+			wantMode:    "snapshot",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			runLoopbackBackupTest(t, tc.pvcName, tc.accessMode, tc.annotations, tc.wantMode)
+		})
+	}
+}
+
+func runLoopbackBackupTest(
+	t *testing.T,
+	pvcName string,
+	accessMode corev1.PersistentVolumeAccessMode,
+	annotations map[string]string,
+	wantMode string,
+) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
@@ -221,8 +266,8 @@ func TestEndToEndLoopbackBackupStream(t *testing.T) {
 
 	// 2. Start a real PBS Plus aRPC server on an ephemeral localhost port.
 	agentsMgr := arpc.NewAgentsManager()
-	const backupID = "k8s-job-42"
-	const streamID = "test-cluster|" + backupID
+	backupID := "k8s-job-" + pvcName
+	streamID := "test-cluster|" + backupID
 	agentsMgr.Expect(streamID)
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -247,15 +292,15 @@ func TestEndToEndLoopbackBackupStream(t *testing.T) {
 		time.Sleep(25 * time.Millisecond)
 	}
 
-	// 3. Prepare fake K8s cluster with a Bound RWO PVC and dynamic VolumeSnapshot controller.
+	// 3. Prepare fake K8s cluster with the target PVC and dynamic VolumeSnapshot controller.
 	cs := fake.NewSimpleClientset(&corev1.PersistentVolumeClaim{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:        "db-data",
+			Name:        pvcName,
 			Namespace:   "prod",
-			Annotations: map[string]string{BackupAnnotation: "true"},
+			Annotations: annotations,
 		},
 		Spec: corev1.PersistentVolumeClaimSpec{
-			AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+			AccessModes: []corev1.PersistentVolumeAccessMode{accessMode},
 			Resources: corev1.VolumeResourceRequirements{
 				Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("5Gi")},
 			},
@@ -292,7 +337,7 @@ func TestEndToEndLoopbackBackupStream(t *testing.T) {
 	// When SessionManager creates the worker Pod, assign a UID and spawn RunWorker in-process.
 	cs.PrependReactor("create", "pods", func(action k8stesting.Action) (bool, runtime.Object, error) {
 		pod := action.(k8stesting.CreateAction).GetObject().(*corev1.Pod).DeepCopy()
-		pod.UID = types.UID("worker-uid-42")
+		pod.UID = types.UID("worker-uid-" + pvcName)
 		if err := cs.Tracker().Add(pod); err != nil {
 			return true, nil, err
 		}
@@ -349,15 +394,44 @@ func TestEndToEndLoopbackBackupStream(t *testing.T) {
 
 	// 4. Trigger StartBackup just like PBS Plus MountRPCService does.
 	mode, err := sessMgr.StartBackup(ctx, fswire.BackupReq{
-		Drive:    "prod/db-data",
+		Drive:    "prod/" + pvcName,
 		BackupID: backupID,
 		ReadMode: "standard",
 	})
 	if err != nil {
 		t.Fatalf("StartBackup failed: %v", err)
 	}
-	if mode != "snapshot" {
-		t.Fatalf("backup mode = %q, want snapshot", mode)
+	if mode != wantMode {
+		t.Fatalf("backup mode = %q, want %q", mode, wantMode)
+	}
+
+	// Verify direct vs snapshot VolumeSnapshot & PVC mount behavior while backup is active.
+	snapsDuringBackup, err := sm.ListManagedSnapshots(ctx, "prod")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pvcsDuringBackup, err := cs.CoreV1().PersistentVolumeClaims("prod").List(ctx, metav1.ListOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if wantMode == "direct" {
+		if len(snapsDuringBackup) != 0 {
+			t.Fatalf("direct mode should not create VolumeSnapshots, got %d", len(snapsDuringBackup))
+		}
+		if len(pvcsDuringBackup.Items) != 1 {
+			t.Fatalf("direct mode should not create restored PVCs, got %d", len(pvcsDuringBackup.Items))
+		}
+		volClaim := createdPod.Spec.Volumes[0].PersistentVolumeClaim
+		if volClaim == nil || volClaim.ClaimName != pvcName || !volClaim.ReadOnly {
+			t.Fatalf("direct mode worker pod must mount original PVC %q read-only, got %+v", pvcName, volClaim)
+		}
+	} else {
+		if len(snapsDuringBackup) != 1 {
+			t.Fatalf("snapshot mode should create 1 VolumeSnapshot, got %d", len(snapsDuringBackup))
+		}
+		if len(pvcsDuringBackup.Items) != 2 {
+			t.Fatalf("snapshot mode should create restored PVC, got %d PVCs", len(pvcsDuringBackup.Items))
+		}
 	}
 
 	// 5. Wait for PBS Plus AgentsManager to register the bridged stream and read /hello.txt via agentfs!
@@ -418,8 +492,8 @@ func TestEndToEndLoopbackBackupStream(t *testing.T) {
 		t.Fatalf("expected worker pod deleted, found %d", len(pods.Items))
 	}
 	pvcs, _ := cs.CoreV1().PersistentVolumeClaims("prod").List(ctx, metav1.ListOptions{})
-	if len(pvcs.Items) != 1 || pvcs.Items[0].Name != "db-data" {
-		t.Fatalf("expected only original PVC to remain, got %+v", pvcs.Items)
+	if len(pvcs.Items) != 1 || pvcs.Items[0].Name != pvcName {
+		t.Fatalf("expected only original PVC %q to remain, got %+v", pvcName, pvcs.Items)
 	}
 	snaps, _ := sm.ListManagedSnapshots(ctx, "prod")
 	if len(snaps) != 0 {
