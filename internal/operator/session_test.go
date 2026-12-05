@@ -1,0 +1,434 @@
+package operator
+
+import (
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/fxamacker/cbor/v2"
+	"github.com/pbs-plus/pbs-plus/internal/agent/agentfs/fswire"
+	"github.com/pbs-plus/pbs-plus/internal/arpc"
+	"github.com/pbs-plus/pbs-plus/internal/mtls"
+	authv1 "k8s.io/api/authentication/v1"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
+)
+
+func TestKubeTokenVerifierValidatesBoundPodClaims(t *testing.T) {
+	cs := fake.NewSimpleClientset()
+	cs.PrependReactor("create", "tokenreviews", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		tr := action.(k8stesting.CreateAction).GetObject().(*authv1.TokenReview).DeepCopy()
+		switch tr.Spec.Token {
+		case "good-token":
+			tr.Status = authv1.TokenReviewStatus{
+				Authenticated: true,
+				User: authv1.UserInfo{
+					Username: "system:serviceaccount:app:default",
+					Extra: map[string]authv1.ExtraValue{
+						"authentication.kubernetes.io/pod-name": {"pbs-bk-abc"},
+						"authentication.kubernetes.io/pod-uid":  {"uid-123"},
+					},
+				},
+			}
+		default:
+			tr.Status = authv1.TokenReviewStatus{Authenticated: false, Error: "invalid token"}
+		}
+		return true, tr, nil
+	})
+
+	verifier := NewKubeTokenVerifier(cs)
+	id, err := verifier.VerifyWorkerToken(context.Background(), "good-token")
+	if err != nil {
+		t.Fatalf("expected good token to verify, got: %v", err)
+	}
+	if id.Namespace != "app" || id.PodName != "pbs-bk-abc" || id.PodUID != "uid-123" {
+		t.Fatalf("unexpected verified identity: %+v", id)
+	}
+	if _, err := verifier.VerifyWorkerToken(context.Background(), "bad-token"); err == nil {
+		t.Fatal("expected bad token to be rejected")
+	}
+}
+
+func TestSessionManagerSweepOrphansPreservesActiveSessions(t *testing.T) {
+	oldTime := metav1.NewTime(time.Now().Add(-30 * time.Minute))
+	cs := fake.NewSimpleClientset(
+		&corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:              "pbs-bk-orphan",
+				Namespace:         "default",
+				CreationTimestamp: oldTime,
+				Labels:            map[string]string{ManagedByLabel: ManagedByValue, ComponentLabel: "backup-worker"},
+				Annotations:       map[string]string{BackupIDAnnotation: "old-job"},
+			},
+		},
+		&corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:              "pbs-bk-active",
+				Namespace:         "default",
+				CreationTimestamp: oldTime,
+				Labels:            map[string]string{ManagedByLabel: ManagedByValue, ComponentLabel: "backup-worker"},
+				Annotations:       map[string]string{BackupIDAnnotation: "active-job"},
+			},
+		},
+		&corev1.PersistentVolumeClaim{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:              "pbs-pvc-orphan",
+				Namespace:         "default",
+				CreationTimestamp: oldTime,
+				Labels:            map[string]string{ManagedByLabel: ManagedByValue, ComponentLabel: "backup-pvc"},
+				Annotations:       map[string]string{BackupIDAnnotation: "old-job"},
+			},
+		},
+	)
+	dyn := newFakeDynamicSnapshots()
+	_, err := dyn.Resource(volumeSnapshotGVR).Namespace("default").Create(context.Background(), &unstructured.Unstructured{
+		Object: map[string]any{
+			"apiVersion": "snapshot.storage.k8s.io/v1",
+			"kind":       "VolumeSnapshot",
+			"metadata": map[string]any{
+				"name":              "pbs-snap-orphan",
+				"namespace":         "default",
+				"creationTimestamp": oldTime.UTC().Format(time.RFC3339),
+				"labels": map[string]any{
+					ManagedByLabel: ManagedByValue,
+					ComponentLabel: "backup-snapshot",
+				},
+				"annotations": map[string]any{
+					BackupIDAnnotation: "old-job",
+				},
+			},
+		},
+	}, metav1.CreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	sm := NewSnapshotManager(cs, dyn, "")
+	sessMgr := NewSessionManager(cs, sm, func() WorkerPodConfig { return WorkerPodConfig{} })
+	sessMgr.sessions["active-job"] = &backupSession{backupID: "active-job"}
+
+	sessMgr.SweepOrphans(context.Background(), metav1.NamespaceAll, 5*time.Minute)
+
+	pods, _ := cs.CoreV1().Pods("default").List(context.Background(), metav1.ListOptions{})
+	if len(pods.Items) != 1 || pods.Items[0].Name != "pbs-bk-active" {
+		t.Fatalf("expected only active pod to remain, got %+v", pods.Items)
+	}
+	pvcs, _ := cs.CoreV1().PersistentVolumeClaims("default").List(context.Background(), metav1.ListOptions{})
+	if len(pvcs.Items) != 0 {
+		t.Fatalf("expected orphan PVC deleted, got %d", len(pvcs.Items))
+	}
+	snaps, _ := sm.ListManagedSnapshots(context.Background(), "default")
+	if len(snaps) != 0 {
+		t.Fatalf("expected orphan VolumeSnapshot deleted, got %d", len(snaps))
+	}
+}
+
+func TestSessionManagerFailsFastOnWorkerImagePullBackOff(t *testing.T) {
+	cs := fake.NewSimpleClientset(&corev1.PersistentVolumeClaim{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:        "rwx-vol",
+			Namespace:   "app",
+			Annotations: map[string]string{BackupAnnotation: "true"},
+		},
+		Spec: corev1.PersistentVolumeClaimSpec{
+			AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteMany},
+		},
+		Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound},
+	})
+	cs.PrependReactor("create", "pods", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		pod := action.(k8stesting.CreateAction).GetObject().(*corev1.Pod).DeepCopy()
+		pod.UID = types.UID("pod-uid-fail")
+		pod.Status.ContainerStatuses = []corev1.ContainerStatus{
+			{
+				Name: WorkerContainerName,
+				State: corev1.ContainerState{
+					Waiting: &corev1.ContainerStateWaiting{
+						Reason:  "ImagePullBackOff",
+						Message: "back-off pulling image",
+					},
+				},
+			},
+		}
+		if err := cs.Tracker().Add(pod); err != nil {
+			return true, nil, err
+		}
+		return true, pod, nil
+	})
+
+	sessMgr := NewSessionManager(cs, NewSnapshotManager(cs, newFakeDynamicSnapshots(), ""), func() WorkerPodConfig {
+		return WorkerPodConfig{Image: "bad/image:latest", RelayAdvertiseAddr: "127.0.0.1:1", RelayCAFingerprint: "aa"}
+	})
+	sessMgr.podPollInterval = 10 * time.Millisecond
+
+	_, err := sessMgr.StartBackup(context.Background(), fswire.BackupReq{
+		Drive:    "app/rwx-vol",
+		BackupID: "job-img-fail",
+		ReadMode: "standard",
+	})
+	if err == nil || !strings.Contains(err.Error(), "ImagePullBackOff") {
+		t.Fatalf("expected ImagePullBackOff fast failure, got: %v", err)
+	}
+	if sessMgr.ActiveCount() != 0 {
+		t.Fatalf("expected active session rolled back, got %d", sessMgr.ActiveCount())
+	}
+	pods, _ := cs.CoreV1().Pods("app").List(context.Background(), metav1.ListOptions{})
+	if len(pods.Items) != 0 {
+		t.Fatalf("expected failed worker pod cleaned up, found %d", len(pods.Items))
+	}
+}
+
+func TestEndToEndLoopbackBackupStream(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	// 1. Set up real mTLS CA, server cert, and operator client cert.
+	certDir := t.TempDir()
+	srvCertPath, srvKeyPath, caCertPath, caKeyPath, err := mtls.EnsureLocalCAAndServerCert(certDir, "PBS Test", "PBS Test CA", 2048, 30)
+	if err != nil {
+		t.Fatalf("EnsureLocalCAAndServerCert: %v", err)
+	}
+	caCertPEM := mustReadFile(t, caCertPath)
+	caKeyPEM := mustReadFile(t, caKeyPath)
+	csrPEM, clientKeyPEM, err := mtls.GenerateCSR("test-cluster", 2048)
+	if err != nil {
+		t.Fatalf("GenerateCSR: %v", err)
+	}
+	clientCertPEM, err := mtls.SignCSR(caCertPEM, caKeyPEM, csrPEM, 30, []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth})
+	if err != nil {
+		t.Fatalf("SignCSR: %v", err)
+	}
+	clientTLS, err := mtls.BuildClientTLS(clientCertPEM, clientKeyPEM, caCertPEM, nil)
+	if err != nil {
+		t.Fatalf("BuildClientTLS: %v", err)
+	}
+	serverTLS, err := mtls.BuildServerTLS(srvCertPath, srvKeyPath, caCertPath, "", []string{"pbsarpc"}, tls.RequireAndVerifyClientCert, true)
+	if err != nil {
+		t.Fatalf("BuildServerTLS: %v", err)
+	}
+
+	// 2. Start a real PBS Plus aRPC server on an ephemeral localhost port.
+	agentsMgr := arpc.NewAgentsManager()
+	const backupID = "k8s-job-42"
+	const streamID = "test-cluster|" + backupID
+	agentsMgr.Expect(streamID)
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	arpcAddr := ln.Addr().String()
+	_ = ln.Close()
+
+	go func() {
+		_ = arpc.ListenAndServe(ctx, arpcAddr, agentsMgr, serverTLS, arpc.NewRouter())
+	}()
+
+	// Wait for aRPC listener to bind.
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		c, dialErr := net.DialTimeout("tcp", arpcAddr, 100*time.Millisecond)
+		if dialErr == nil {
+			_ = c.Close()
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+
+	// 3. Prepare fake K8s cluster with a Bound RWO PVC and dynamic VolumeSnapshot controller.
+	cs := fake.NewSimpleClientset(&corev1.PersistentVolumeClaim{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:        "db-data",
+			Namespace:   "prod",
+			Annotations: map[string]string{BackupAnnotation: "true"},
+		},
+		Spec: corev1.PersistentVolumeClaimSpec{
+			AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+			Resources: corev1.VolumeResourceRequirements{
+				Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("5Gi")},
+			},
+		},
+		Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound},
+	})
+	dyn := newFakeDynamicSnapshots()
+	dyn.PrependReactor("create", "volumesnapshots", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		obj := action.(k8stesting.CreateAction).GetObject().(*unstructured.Unstructured).DeepCopy()
+		obj.Object["status"] = map[string]any{"readyToUse": true}
+		if err := dyn.Tracker().Add(obj); err != nil {
+			return true, nil, err
+		}
+		return true, obj, nil
+	})
+
+	// Temp directory simulating the mounted /backup PVC content.
+	backupRoot := t.TempDir()
+	const fileContent = "hello from k8s pvc snapshot"
+	if err := os.WriteFile(filepath.Join(backupRoot, "hello.txt"), []byte(fileContent), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(tokenFile, []byte("projected-jwt-token"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var (
+		relay      *Relay
+		createdPod *corev1.Pod
+		workerDone = make(chan error, 1)
+	)
+
+	// When SessionManager creates the worker Pod, assign a UID and spawn RunWorker in-process.
+	cs.PrependReactor("create", "pods", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		pod := action.(k8stesting.CreateAction).GetObject().(*corev1.Pod).DeepCopy()
+		pod.UID = types.UID("worker-uid-42")
+		if err := cs.Tracker().Add(pod); err != nil {
+			return true, nil, err
+		}
+		createdPod = pod
+		go func() {
+			workerDone <- RunWorker(ctx, WorkerRuntimeConfig{
+				RelayAddr:          relay.Addr(),
+				RelayCAFingerprint: relay.CAFingerprint(),
+				BackupID:           backupID,
+				ReadMode:           "standard",
+				Root:               backupRoot,
+				TokenFile:          tokenFile,
+				Version:            "v1.0.0-test",
+			})
+		}()
+		return true, pod, nil
+	})
+
+	sm := NewSnapshotManager(cs, dyn, "")
+	sm.pollInterval = 10 * time.Millisecond
+	sessMgr := NewSessionManager(cs, sm, func() WorkerPodConfig {
+		return WorkerPodConfig{
+			Image:              "ghcr.io/pbs-plus/pbs-plus-operator:test",
+			RelayAdvertiseAddr: relay.Addr(),
+			RelayCAFingerprint: relay.CAFingerprint(),
+		}
+	})
+	sessMgr.podPollInterval = 20 * time.Millisecond
+
+	verifier := staticTokenVerifier(func(token string) (VerifiedWorkerIdentity, error) {
+		if token != "projected-jwt-token" {
+			return VerifiedWorkerIdentity{}, fmt.Errorf("unexpected token %q", token)
+		}
+		return VerifiedWorkerIdentity{
+			Namespace: "prod",
+			PodName:   createdPod.Name,
+			PodUID:    string(createdPod.UID),
+		}, nil
+	})
+
+	relay, err = NewRelay("127.0.0.1:0", verifier, sessMgr, func(dialCtx context.Context) (net.Conn, error) {
+		cfg := clientTLS.Clone()
+		cfg.NextProtos = []string{"pbsarpc"}
+		d := &tls.Dialer{Config: cfg}
+		return d.DialContext(dialCtx, "tcp", arpcAddr)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := relay.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = relay.Close() }()
+
+	// 4. Trigger StartBackup just like PBS Plus MountRPCService does.
+	mode, err := sessMgr.StartBackup(ctx, fswire.BackupReq{
+		Drive:    "prod/db-data",
+		BackupID: backupID,
+		ReadMode: "standard",
+	})
+	if err != nil {
+		t.Fatalf("StartBackup failed: %v", err)
+	}
+	if mode != "snapshot" {
+		t.Fatalf("backup mode = %q, want snapshot", mode)
+	}
+
+	// 5. Wait for PBS Plus AgentsManager to register the bridged stream and read /hello.txt via agentfs!
+	var pipe *arpc.StreamPipe
+	deadline = time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if p, ok := agentsMgr.GetStreamPipe(streamID); ok {
+			pipe = p
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if pipe == nil {
+		t.Fatalf("expected PBS Plus server to receive stream %q", streamID)
+	}
+
+	openBytes, err := pipe.CallData(ctx, "OpenFile", &fswire.OpenFileReq{
+		Path: "/hello.txt",
+		Flag: os.O_RDONLY,
+	})
+	if err != nil {
+		t.Fatalf("agentfs OpenFile failed: %v", err)
+	}
+	var handleID fswire.FileHandleID
+	if err := cbor.Unmarshal(openBytes, &handleID); err != nil {
+		t.Fatalf("unmarshal FileHandleID: %v", err)
+	}
+
+	buf := make([]byte, len(fileContent))
+	n, err := pipe.CallBinary(ctx, "ReadAt", &fswire.ReadAtReq{
+		HandleID: handleID,
+		Offset:   0,
+		Length:   len(fileContent),
+	}, buf)
+	if err != nil {
+		t.Fatalf("agentfs ReadAt failed: %v", err)
+	}
+	if string(buf[:n]) != fileContent {
+		t.Fatalf("read %q, want %q", string(buf[:n]), fileContent)
+	}
+	_, _ = pipe.CallMessage(ctx, "Close", &fswire.CloseReq{HandleID: handleID})
+
+	// 6. Trigger CleanupBackup and verify worker exits and all K8s resources are deleted.
+	if err := sessMgr.CleanupBackup(ctx, backupID); err != nil {
+		t.Fatalf("CleanupBackup failed: %v", err)
+	}
+	select {
+	case werr := <-workerDone:
+		if werr != nil {
+			t.Fatalf("RunWorker returned error: %v", werr)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for RunWorker to exit after cleanup")
+	}
+
+	pods, _ := cs.CoreV1().Pods("prod").List(ctx, metav1.ListOptions{})
+	if len(pods.Items) != 0 {
+		t.Fatalf("expected worker pod deleted, found %d", len(pods.Items))
+	}
+	pvcs, _ := cs.CoreV1().PersistentVolumeClaims("prod").List(ctx, metav1.ListOptions{})
+	if len(pvcs.Items) != 1 || pvcs.Items[0].Name != "db-data" {
+		t.Fatalf("expected only original PVC to remain, got %+v", pvcs.Items)
+	}
+	snaps, _ := sm.ListManagedSnapshots(ctx, "prod")
+	if len(snaps) != 0 {
+		t.Fatalf("expected VolumeSnapshot deleted, found %d", len(snaps))
+	}
+}
+
+type staticTokenVerifier func(token string) (VerifiedWorkerIdentity, error)
+
+func (f staticTokenVerifier) VerifyWorkerToken(_ context.Context, token string) (VerifiedWorkerIdentity, error) {
+	return f(token)
+}

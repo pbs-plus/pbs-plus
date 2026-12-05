@@ -29,15 +29,12 @@ rules:
   - apiGroups: [""]
     resources: ["pods"]
     verbs: ["get", "list", "watch", "create", "delete"]
-  - apiGroups: [""]
-    resources: ["secrets"]
-    verbs: ["get", "list", "watch"]
   - apiGroups: ["snapshot.storage.k8s.io"]
     resources: ["volumesnapshots"]
     verbs: ["get", "list", "watch", "create", "delete"]
-  - apiGroups: ["snapshot.storage.k8s.io"]
-    resources: ["volumesnapshotclasses"]
-    verbs: ["get", "list", "watch"]
+  - apiGroups: ["authentication.k8s.io"]
+    resources: ["tokenreviews"]
+    verbs: ["create"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -55,6 +52,43 @@ subjects:
     name: pbs-plus-operator
     namespace: pbs-plus-operator
 ---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: pbs-plus-operator
+  namespace: pbs-plus-operator
+  labels:
+    app.kubernetes.io/name: pbs-plus-operator
+    app.kubernetes.io/component: operator
+rules:
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: ["pbs-plus-bootstrap", "pbs-plus-operator-certs"]
+    verbs: ["get", "update", "patch", "delete"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["create"]
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: pbs-plus-operator
+  namespace: pbs-plus-operator
+  labels:
+    app.kubernetes.io/name: pbs-plus-operator
+    app.kubernetes.io/component: operator
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: pbs-plus-operator
+subjects:
+  - kind: ServiceAccount
+    name: pbs-plus-operator
+    namespace: pbs-plus-operator
+---
 apiVersion: v1
 kind: Secret
 metadata:
@@ -66,6 +100,28 @@ metadata:
 stringData:
   server-url: "https://pbs-server.example.com:8008"
   bootstrap-token: "your-bootstrap-token-here"
+  ca-fingerprint: ""
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: pbs-plus-operator
+  namespace: pbs-plus-operator
+  labels:
+    app.kubernetes.io/name: pbs-plus-operator
+    app.kubernetes.io/component: operator
+spec:
+  selector:
+    app.kubernetes.io/name: pbs-plus-operator
+  ports:
+    - name: relay
+      port: 9443
+      targetPort: relay
+      protocol: TCP
+    - name: metrics
+      port: 8080
+      targetPort: metrics
+      protocol: TCP
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -86,25 +142,59 @@ spec:
         app.kubernetes.io/name: pbs-plus-operator
     spec:
       serviceAccountName: pbs-plus-operator
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1999
+        runAsGroup: 1999
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: operator
           image: ghcr.io/pbs-plus/pbs-plus-operator:latest
           imagePullPolicy: IfNotPresent
           args:
-            - "--server-url=$(PBS_PLUS_SERVER_URL)"
-            - "--bootstrap-token-secret=pbs-plus-bootstrap"
-            - "--agent-image=ghcr.io/pbs-plus/pbs-plus-agent:latest"
+            - "--cluster-name=k8s-cluster"
+            - "--bootstrap-secret=pbs-plus-bootstrap"
+            - "--cert-secret=pbs-plus-operator-certs"
+            - "--worker-image=ghcr.io/pbs-plus/pbs-plus-operator:latest"
+            - "--relay-addr=:9443"
+            - "--relay-advertise-addr=pbs-plus-operator.pbs-plus-operator.svc:9443"
+            - "--metrics-addr=:8080"
+            - "--enable-leader-election=true"
           env:
-            - name: PBS_PLUS_SERVER_URL
+            - name: POD_NAMESPACE
               valueFrom:
-                secretKeyRef:
-                  name: pbs-plus-bootstrap
-                  key: server-url
+                fieldRef:
+                  fieldPath: metadata.namespace
+          ports:
+            - name: relay
+              containerPort: 9443
+              protocol: TCP
+            - name: metrics
+              containerPort: 8080
+              protocol: TCP
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: metrics
+            initialDelaySeconds: 10
+            periodSeconds: 15
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: metrics
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
           resources:
             requests:
               cpu: 50m
               memory: 64Mi
             limits:
-              cpu: 200m
+              cpu: 500m
               memory: 256Mi
       restartPolicy: Always

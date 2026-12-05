@@ -2,293 +2,556 @@ package operator
 
 import (
 	"context"
-	"slices"
+	"crypto/tls"
+	"errors"
+	"fmt"
+	"math/rand/v2"
+	"net"
+	"net/http"
+	"os"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/fxamacker/cbor/v2"
+	"github.com/pbs-plus/pbs-plus/internal/agent/agentfs/fswire"
+	"github.com/pbs-plus/pbs-plus/internal/arpc"
 	"github.com/pbs-plus/pbs-plus/internal/log"
-	corev1 "k8s.io/api/core/v1"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/informers"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/cache"
+	"k8s.io/client-go/tools/leaderelection"
+	"k8s.io/client-go/tools/leaderelection/resourcelock"
 )
 
-const (
-	BackupAnnotation    = "pbs-plus.io/backup"
-	SnapshotAnnotation  = "pbs-plus.io/snapshot"
-	ScopeAnnotation     = "pbs-plus.io/scope"
-	LastBackupTimestamp = "pbs-plus.io/last-backup-timestamp"
-	ManagedByLabel      = "app.kubernetes.io/managed-by"
-	ManagedByValue      = "pbs-plus-operator"
-)
-
+// Config holds all configuration for running the PBS Plus Kubernetes Operator.
 type Config struct {
+	ClusterName             string
 	ServerURL               string
-	BootstrapTokenSecret    string
-	Namespace               string
-	AgentImage              string
+	OperatorNamespace       string
+	WatchNamespace          string
+	BootstrapSecret         string
+	CertSecret              string
+	WorkerImage             string
+	WorkerRunAsUser         *int64
+	WorkerFSGroup           *int64
+	WorkerActiveDeadlineSec int64
+	RelayAddr               string
+	RelayAdvertiseAddr      string
 	SnapshotClass           string
 	MetricsAddr             string
 	EnableLeaderElection    bool
 	LeaderElectionNamespace string
-	Clientset               kubernetes.Interface
+	Version                 string
+
+	Clientset     kubernetes.Interface
+	DynamicClient dynamic.Interface
 }
 
+// Operator runs the PBS Plus cluster-agent Kubernetes controller.
 type Operator struct {
-	config          Config
-	pvcTracker      *PVCBackupTracker
-	snapshotManager *SnapshotManager
-	podManager      *PodManager
-	informerFactory informers.SharedInformerFactory
+	config Config
+
+	ready     atomic.Bool
+	connected atomic.Bool
 }
 
 func New(cfg Config) *Operator {
 	return &Operator{config: cfg}
 }
 
+// Run starts the HTTP health/metrics server and runs the controller (optionally with leader election).
 func (o *Operator) Run(ctx context.Context) error {
-	namespace := o.config.Namespace
-	if namespace == "" {
-		namespace = metav1.NamespaceAll
+	if strings.TrimSpace(o.config.ClusterName) == "" {
+		return errors.New("cluster name is required")
+	}
+	if o.config.Clientset == nil {
+		return errors.New("kubernetes clientset is required")
+	}
+	if o.config.DynamicClient == nil {
+		return errors.New("kubernetes dynamic client is required")
+	}
+	if o.config.OperatorNamespace == "" {
+		o.config.OperatorNamespace = "pbs-plus-operator"
+	}
+	if o.config.RelayAddr == "" {
+		o.config.RelayAddr = ":9443"
+	}
+	if o.config.RelayAdvertiseAddr == "" {
+		o.config.RelayAdvertiseAddr = fmt.Sprintf("pbs-plus-operator.%s.svc:9443", o.config.OperatorNamespace)
 	}
 
-	resyncPeriod := 5 * time.Minute
-	o.informerFactory = informers.NewSharedInformerFactoryWithOptions(
-		o.config.Clientset,
-		resyncPeriod,
-		informers.WithNamespace(namespace),
-	)
+	var httpSrv *http.Server
+	if o.config.MetricsAddr != "" {
+		mux := http.NewServeMux()
+		mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("ok\n"))
+		})
+		mux.HandleFunc("/readyz", func(w http.ResponseWriter, _ *http.Request) {
+			if o.ready.Load() && o.connected.Load() {
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte("ready\n"))
+				return
+			}
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte("not ready\n"))
+		})
+		mux.Handle("/metrics", promhttp.Handler())
 
-	o.pvcTracker = NewPVCBackupTracker()
-	o.snapshotManager = NewSnapshotManager(o.config.Clientset, o.config.SnapshotClass)
-	o.podManager = NewPodManager(
-		o.config.Clientset,
-		o.config.AgentImage,
-		o.config.ServerURL,
-		o.config.BootstrapTokenSecret,
-	)
+		httpSrv = &http.Server{
+			Addr:              o.config.MetricsAddr,
+			Handler:           mux,
+			ReadHeaderTimeout: 10 * time.Second,
+		}
+		go func() {
+			log.Info("operator HTTP server listening", "addr", o.config.MetricsAddr)
+			if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				log.Error(err, "operator HTTP server error")
+			}
+		}()
+		defer func() {
+			shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_ = httpSrv.Shutdown(shutdownCtx)
+		}()
+	}
 
-	pvcInformer := o.informerFactory.Core().V1().PersistentVolumeClaims().Informer()
-	if _, err := pvcInformer.AddEventHandler(cache.ResourceEventHandlerFuncs{
-		AddFunc:    o.handlePVCAdd,
-		UpdateFunc: o.handlePVCUpdate,
-		DeleteFunc: o.handlePVCDelete,
-	}); err != nil {
+	if !o.config.EnableLeaderElection {
+		return o.runController(ctx)
+	}
+
+	leNamespace := o.config.LeaderElectionNamespace
+	if leNamespace == "" {
+		leNamespace = o.config.OperatorNamespace
+	}
+	holderID, err := os.Hostname()
+	if err != nil || holderID == "" {
+		holderID = "pbs-plus-operator"
+	}
+
+	lock := &resourcelock.LeaseLock{
+		LeaseMeta: metav1.ObjectMeta{
+			Name:      "pbs-plus-operator-leader",
+			Namespace: leNamespace,
+		},
+		Client: o.config.Clientset.CoordinationV1(),
+		LockConfig: resourcelock.ResourceLockConfig{
+			Identity: holderID,
+		},
+	}
+
+	var runErr error
+	leaderelection.RunOrDie(ctx, leaderelection.LeaderElectionConfig{
+		Lock:            lock,
+		ReleaseOnCancel: true,
+		LeaseDuration:   15 * time.Second,
+		RenewDeadline:   10 * time.Second,
+		RetryPeriod:     2 * time.Second,
+		Callbacks: leaderelection.LeaderCallbacks{
+			OnStartedLeading: func(leadCtx context.Context) {
+				log.Info("acquired leader election lease", "holder", holderID, "namespace", leNamespace)
+				runErr = o.runController(leadCtx)
+			},
+			OnStoppedLeading: func() {
+				log.Info("lost leader election lease", "holder", holderID)
+				o.ready.Store(false)
+				o.connected.Store(false)
+			},
+			OnNewLeader: func(identity string) {
+				if identity != holderID {
+					log.Info("current leader elected", "leader", identity)
+				}
+			},
+		},
+	})
+	return runErr
+}
+
+func (o *Operator) runController(ctx context.Context) error {
+	identity := NewIdentityManager(IdentityConfig{
+		Clientset:         o.config.Clientset,
+		OperatorNamespace: o.config.OperatorNamespace,
+		ClusterName:       o.config.ClusterName,
+		ServerURL:         o.config.ServerURL,
+		BootstrapSecret:   o.config.BootstrapSecret,
+		CertSecret:        o.config.CertSecret,
+		Version:           o.config.Version,
+	})
+
+	if err := waitUntilIdentityReady(ctx, identity); err != nil {
 		return err
 	}
 
-	podInformer := o.informerFactory.Core().V1().Pods().Informer()
-	if _, err := podInformer.AddEventHandler(cache.ResourceEventHandlerFuncs{
-		DeleteFunc: o.handlePodDelete,
-	}); err != nil {
+	watchNS := o.config.WatchNamespace
+	if watchNS == "" {
+		watchNS = metav1.NamespaceAll
+	}
+
+	snapshotMgr := NewSnapshotManager(o.config.Clientset, o.config.DynamicClient, o.config.SnapshotClass)
+
+	var relay *Relay
+	sessions := NewSessionManager(o.config.Clientset, snapshotMgr, func() WorkerPodConfig {
+		fp := ""
+		if relay != nil {
+			fp = relay.CAFingerprint()
+		}
+		return WorkerPodConfig{
+			Image:                 o.config.WorkerImage,
+			RelayAdvertiseAddr:    o.config.RelayAdvertiseAddr,
+			RelayCAFingerprint:    fp,
+			RunAsUser:             o.config.WorkerRunAsUser,
+			FSGroup:               o.config.WorkerFSGroup,
+			ActiveDeadlineSeconds: o.config.WorkerActiveDeadlineSec,
+		}
+	})
+
+	var err error
+	relay, err = NewRelay(
+		o.config.RelayAddr,
+		NewKubeTokenVerifier(o.config.Clientset),
+		sessions,
+		func(dialCtx context.Context) (net.Conn, error) {
+			tlsCfg, err := identity.TLSConfig()
+			if err != nil {
+				return nil, err
+			}
+			tlsCfg.NextProtos = []string{"pbsarpc"}
+			dialer := &tls.Dialer{
+				NetDialer: &net.Dialer{Timeout: 30 * time.Second},
+				Config:    tlsCfg,
+			}
+			return dialer.DialContext(dialCtx, "tcp", identity.ARPCAddress())
+		},
+	)
+	if err != nil {
+		return err
+	}
+	if err := relay.Start(ctx); err != nil {
+		return err
+	}
+	defer func() { _ = relay.Close() }()
+
+	factory := informers.NewSharedInformerFactoryWithOptions(
+		o.config.Clientset,
+		5*time.Minute,
+		informers.WithNamespace(watchNS),
+	)
+	pvcInformer := factory.Core().V1().PersistentVolumeClaims()
+	targets := NewTargetTracker(pvcInformer.Lister(), identity.SyncTargets)
+	if _, err := pvcInformer.Informer().AddEventHandler(targets.EventHandler()); err != nil {
 		return err
 	}
 
-	o.informerFactory.Start(ctx.Done())
-	log.Info("waiting for cache sync")
-
-	if !cache.WaitForCacheSync(ctx.Done(), pvcInformer.HasSynced, podInformer.HasSynced) {
-		return nil
+	factory.Start(ctx.Done())
+	log.Info("waiting for PVC informer cache sync")
+	if !cache.WaitForCacheSync(ctx.Done(), pvcInformer.Informer().HasSynced) {
+		return ctx.Err()
 	}
-	log.Info("operator started successfully",
-		"namespace", namespace)
+
+	// Clean up any resources orphaned by a prior operator crash before accepting new backups.
+	sessions.SweepOrphans(ctx, watchNS, 0)
+
+	o.ready.Store(true)
+	log.Info("operator controller started", "cluster", o.config.ClusterName, "watchNamespace", watchNS)
+
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		targets.Run(ctx, 2)
+	})
+	wg.Go(func() {
+		o.renewalLoop(ctx, identity, targets)
+	})
+	wg.Go(func() {
+		o.orphanSweepLoop(ctx, sessions, watchNS)
+	})
+	wg.Go(func() {
+		o.arpcLoop(ctx, identity, targets, sessions)
+	})
 
 	<-ctx.Done()
 	log.Info("operator shutting down")
+	o.ready.Store(false)
+	o.connected.Store(false)
+
+	cleanupCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	sessions.CleanupAll(cleanupCtx)
+	cancel()
+
+	wg.Wait()
 	return nil
 }
 
-func (o *Operator) handlePVCAdd(obj any) {
-	pvc, ok := obj.(*corev1.PersistentVolumeClaim)
-	if !ok {
-		return
-	}
-	o.processPVC(pvc, nil)
-}
-
-func (o *Operator) handlePVCUpdate(oldObj, newObj any) {
-	oldPVC, ok := oldObj.(*corev1.PersistentVolumeClaim)
-	if !ok {
-		return
-	}
-	newPVC, ok := newObj.(*corev1.PersistentVolumeClaim)
-	if !ok {
-		return
-	}
-	o.processPVC(newPVC, oldPVC)
-}
-
-func (o *Operator) handlePVCDelete(obj any) {
-	pvc, ok := obj.(*corev1.PersistentVolumeClaim)
-	if !ok {
-		return
-	}
-
-	key := keyFunc(pvc)
-	if o.pvcTracker.IsTracked(key) {
-		log.Info("pVC deleted, cleaning up backup resources",
-			"pvc", key)
-
-		o.pvcTracker.Untrack(key)
-		if err := o.podManager.CleanupForPVC(context.Background(), pvc); err != nil {
-			log.Error(err, "")
+func waitUntilIdentityReady(ctx context.Context, identity *IdentityManager) error {
+	backoff := 2 * time.Second
+	const maxBackoff = 30 * time.Second
+	for {
+		if err := identity.EnsureReady(ctx); err == nil {
+			return nil
+		} else {
+			log.Error(err, "operator identity bootstrap/load failed, retrying", "retryIn", backoff.String())
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(backoff):
+			backoff = min(backoff*2, maxBackoff)
 		}
 	}
 }
 
-func (o *Operator) handlePodDelete(obj any) {
-	pod, ok := obj.(*corev1.Pod)
-	if !ok {
-		return
-	}
-
-	if !IsManagedByOperator(pod) {
-		return
-	}
-
-	pvcKey := pod.Annotations["pbs-plus.io/pvc-ref"]
-	if pvcKey == "" {
-		return
-	}
-	log.Info("backup pod deleted",
-
-		"pvc", pvcKey, "pod", pod.Namespace+"/"+pod.Name)
-
-}
-
-func (o *Operator) processPVC(pvc, oldPVC *corev1.PersistentVolumeClaim) {
-	ctx := context.Background()
-	key := keyFunc(pvc)
-
-	backupEnabled := pvc.Annotations[BackupAnnotation] == "true"
-	wasEnabled := false
-	if oldPVC != nil {
-		wasEnabled = oldPVC.Annotations[BackupAnnotation] == "true"
-	}
-
-	if !backupEnabled {
-		if wasEnabled {
-			log.Info("backup annotation removed, cleaning up",
-				"pvc", key)
-
-			o.pvcTracker.Untrack(key)
-			if err := o.podManager.CleanupForPVC(ctx, pvc); err != nil {
-				log.Error(err, "")
+func (o *Operator) renewalLoop(ctx context.Context, identity *IdentityManager, targets *TargetTracker) {
+	ticker := time.NewTicker(time.Hour)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if err := identity.RenewIfNeeded(ctx, targets.ListDrives()); err != nil {
+				log.Error(err, "operator certificate renewal failed")
 			}
 		}
-		return
 	}
+}
 
-	// Always use snapshot-mode for ReadWriteOnce volumes
-	forceSnapshot := pvc.Annotations[SnapshotAnnotation] == "true"
-	isRWO := isReadWriteOnce(pvc)
+func (o *Operator) orphanSweepLoop(ctx context.Context, sessions *SessionManager, watchNS string) {
+	ticker := time.NewTicker(10 * time.Minute)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			sessions.SweepOrphans(ctx, watchNS, 5*time.Minute)
+		}
+	}
+}
 
-	useSnapshot := isRWO || forceSnapshot
+func (o *Operator) arpcLoop(ctx context.Context, identity *IdentityManager, targets *TargetTracker, sessions *SessionManager) {
+	base := 500 * time.Millisecond
+	maxWait := 30 * time.Second
+	backoff := base
 
-	o.pvcTracker.Track(key, PVCBackupInfo{
-		Name:          pvc.Name,
-		Namespace:     pvc.Namespace,
-		UseSnapshot:   useSnapshot,
-		ForceSnapshot: forceSnapshot,
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		default:
+		}
+
+		tlsCfg, err := identity.TLSConfig()
+		if err != nil {
+			if bErr := identity.EnsureReady(ctx); bErr != nil {
+				log.Error(bErr, "operator identity unavailable")
+				if !sleepContext(ctx, backoff) {
+					return
+				}
+				backoff = min(backoff*2, maxWait)
+				continue
+			}
+			continue
+		}
+
+		headers := http.Header{}
+		headers.Add("X-PBS-Agent", identity.ClusterName())
+		headers.Add("X-PBS-Plus-Version", identity.Version())
+
+		address := identity.ARPCAddress()
+		var sess arpc.Session
+		var connErr error
+		transport := "QUIC"
+
+		sess, connErr = arpc.DialQuic(ctx, address, tlsCfg, headers)
+		if connErr != nil && !isCertOrAuthError(connErr) {
+			var tcpPipe *arpc.StreamPipe
+			tcpPipe, connErr = arpc.ConnectToServer(ctx, address, headers, tlsCfg)
+			if connErr == nil {
+				sess = tcpPipe
+				transport = "TCP/mTLS"
+			}
+		}
+
+		if connErr != nil {
+			o.connected.Store(false)
+			if isCertOrAuthError(connErr) {
+				log.Error(connErr, "certificate error connecting to PBS Plus, re-bootstrapping")
+				if rErr := identity.ClearAndRebootstrap(ctx); rErr != nil {
+					log.Error(rErr, "re-bootstrap failed")
+				}
+			} else {
+				log.Warn("PBS Plus aRPC connection unavailable, retrying", "addr", address, "error", connErr.Error())
+			}
+
+			jittered := time.Duration(float64(backoff) * (0.8 + 0.4*rand.Float64()))
+			if !sleepContext(ctx, min(jittered, maxWait)) {
+				return
+			}
+			backoff = min(backoff*2, maxWait)
+			continue
+		}
+
+		backoff = base
+		sess.SetHeaders(headers)
+		sess.SetRouter(buildOperatorRouter(ctx, identity, targets, sessions))
+		o.connected.Store(true)
+		log.Info("connected to PBS Plus server", "transport", transport, "addr", address, "cluster", identity.ClusterName())
+
+		// Push current annotated PVC list on every fresh connection.
+		go func() {
+			if drives := targets.ListDrives(); len(drives) > 0 {
+				syncCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+				defer cancel()
+				if err := identity.SyncTargets(syncCtx, drives); err != nil {
+					log.Error(err, "initial target sync failed")
+				}
+			}
+		}()
+
+		serveDone := make(chan struct{})
+		go func() {
+			select {
+			case <-ctx.Done():
+				sess.Close()
+			case <-serveDone:
+			}
+		}()
+
+		serveErr := sess.Serve()
+		close(serveDone)
+		sess.Close()
+		o.connected.Store(false)
+
+		if ctx.Err() != nil {
+			return
+		}
+		if serveErr != nil {
+			if isCertOrAuthError(serveErr) {
+				log.Error(serveErr, "certificate error during aRPC session, re-bootstrapping")
+				if rErr := identity.ClearAndRebootstrap(ctx); rErr != nil {
+					log.Error(rErr, "re-bootstrap failed")
+				}
+			} else {
+				log.Warn("PBS Plus aRPC session closed, reconnecting", "error", serveErr.Error())
+			}
+		}
+		if !sleepContext(ctx, time.Second) {
+			return
+		}
+	}
+}
+
+func buildOperatorRouter(
+	opCtx context.Context,
+	identity *IdentityManager,
+	targets *TargetTracker,
+	sessions *SessionManager,
+) arpc.Router {
+	router := arpc.NewRouter()
+
+	router.Handle("ping", func(_ *arpc.Request) (arpc.Response, error) {
+		b, err := cbor.Marshal(map[string]string{
+			"version":  identity.Version(),
+			"hostname": identity.ClusterName(),
+		})
+		if err != nil {
+			return arpc.Response{}, err
+		}
+		return arpc.Response{Status: 200, Data: b}, nil
 	})
 
-	if oldPVC != nil {
-		oldForceSnapshot := oldPVC.Annotations[SnapshotAnnotation] == "true"
-		oldIsRWO := isReadWriteOnce(oldPVC)
-
-		if oldIsRWO != isRWO || oldForceSnapshot != forceSnapshot {
-			log.Info("snapshot mode changed, recreating backup pod",
-
-				"useSnapshot", useSnapshot, "pvc", key)
-
-			if err := o.podManager.CleanupForPVC(ctx, pvc); err != nil {
-				log.Error(err, "")
-			}
+	router.Handle("target_status", func(req *arpc.Request) (arpc.Response, error) {
+		var statusReq fswire.TargetStatusReq
+		if err := cbor.Unmarshal(req.Payload, &statusReq); err != nil {
+			return arpc.Response{}, arpc.WrapError(err)
 		}
-	}
-	log.Info("processing PVC for backup",
-
-		"useSnapshot", useSnapshot, "pvc", key)
-
-	if err := o.ensureBackupPod(ctx, pvc, useSnapshot); err != nil {
-		log.Error(err,
-			"Failed to ensure backup pod",
-			"pvc", key)
-
-	}
-}
-
-func (o *Operator) ensureBackupPod(ctx context.Context, pvc *corev1.PersistentVolumeClaim, useSnapshot bool) error {
-	existing, err := o.podManager.GetBackupPod(ctx, pvc)
-	if err == nil && existing != nil {
-		// Pod exists, check if it needs update
-		if existing.Status.Phase == corev1.PodRunning {
-			return nil
+		st := targets.CheckStatus(statusReq.Drive)
+		if st.Reachable == nil || !*st.Reachable {
+			return arpc.Response{}, arpc.WrapError(errors.New(st.Message))
 		}
-	}
+		return arpc.Response{
+			Status:  200,
+			Message: fmt.Sprintf("reachable|%s", identity.Version()),
+		}, nil
+	})
 
-	var pvcToMount *corev1.PersistentVolumeClaim
-
-	if useSnapshot {
-		snapshotPVC, _, err := o.snapshotManager.CreateSnapshotAndRestore(ctx, pvc)
+	router.Handle("target_status_batch", func(req *arpc.Request) (arpc.Response, error) {
+		var batchReq fswire.TargetStatusBatchReq
+		if err := cbor.Unmarshal(req.Payload, &batchReq); err != nil {
+			return arpc.Response{}, arpc.WrapError(err)
+		}
+		results := make(map[string]fswire.TargetDriveStatus, len(batchReq.Drives))
+		for _, d := range batchReq.Drives {
+			results[d.Drive] = targets.CheckStatus(d.Drive)
+		}
+		data, err := cbor.Marshal(fswire.TargetStatusBatchResp{
+			Version: identity.Version(),
+			Drives:  results,
+		})
 		if err != nil {
-			return err
+			return arpc.Response{}, arpc.WrapError(err)
 		}
-		pvcToMount = snapshotPVC
-	} else {
-		pvcToMount = pvc
+		return arpc.Response{Status: 200, Data: data}, nil
+	})
+
+	router.Handle("backup", func(req *arpc.Request) (arpc.Response, error) {
+		var backupReq fswire.BackupReq
+		if err := cbor.Unmarshal(req.Payload, &backupReq); err != nil {
+			return arpc.Response{}, arpc.WrapError(err)
+		}
+		callCtx, cancel := context.WithTimeout(opCtx, 4*time.Minute+45*time.Second)
+		defer cancel()
+		mode, err := sessions.StartBackup(callCtx, backupReq)
+		if err != nil {
+			log.Error(err, "failed starting PVC backup session", "backupID", backupReq.BackupID, "drive", backupReq.Drive)
+			return arpc.Response{}, arpc.WrapError(err)
+		}
+		return arpc.Response{Status: 200, Message: mode}, nil
+	})
+
+	router.Handle("cleanup", func(req *arpc.Request) (arpc.Response, error) {
+		var cleanupReq fswire.BackupReq
+		if err := cbor.Unmarshal(req.Payload, &cleanupReq); err != nil {
+			return arpc.Response{}, arpc.WrapError(err)
+		}
+		cleanCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if err := sessions.CleanupBackup(cleanCtx, cleanupReq.BackupID); err != nil {
+			log.Error(err, "failed cleaning up PVC backup session", "backupID", cleanupReq.BackupID)
+			return arpc.Response{}, arpc.WrapError(err)
+		}
+		return arpc.Response{Status: 200, Message: "success"}, nil
+	})
+
+	router.Handle("restore", func(_ *arpc.Request) (arpc.Response, error) {
+		return arpc.Response{}, arpc.WrapError(errors.New("restore is not yet supported by the kubernetes operator"))
+	})
+
+	router.Handle("filetree", func(_ *arpc.Request) (arpc.Response, error) {
+		return arpc.Response{}, arpc.WrapError(errors.New("filetree browsing is not supported for on-demand kubernetes PVC targets"))
+	})
+
+	return router
+}
+
+func isCertOrAuthError(err error) bool {
+	msg := err.Error()
+	return strings.Contains(msg, "x509:") ||
+		strings.Contains(msg, "tls:") ||
+		strings.Contains(msg, "certificate")
+}
+
+func sleepContext(ctx context.Context, d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
 	}
-
-	return o.podManager.CreateBackupPod(ctx, pvcToMount, pvc, useSnapshot)
-}
-
-func keyFunc(obj metav1.Object) string {
-	return obj.GetNamespace() + "/" + obj.GetName()
-}
-
-func isReadWriteOnce(pvc *corev1.PersistentVolumeClaim) bool {
-	accessModes := pvc.Spec.AccessModes
-	return slices.Contains(accessModes, corev1.ReadWriteOnce)
-}
-
-func IsManagedByOperator(pod *corev1.Pod) bool {
-	return pod.Labels[ManagedByLabel] == ManagedByValue
-}
-
-type PVCBackupInfo struct {
-	Name          string
-	Namespace     string
-	UseSnapshot   bool
-	ForceSnapshot bool
-}
-
-type PVCBackupTracker struct {
-	mu   sync.RWMutex
-	pvcs map[string]PVCBackupInfo
-}
-
-func NewPVCBackupTracker() *PVCBackupTracker {
-	return &PVCBackupTracker{
-		pvcs: make(map[string]PVCBackupInfo),
-	}
-}
-
-func (t *PVCBackupTracker) Track(key string, info PVCBackupInfo) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	t.pvcs[key] = info
-}
-
-func (t *PVCBackupTracker) Untrack(key string) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	delete(t.pvcs, key)
-}
-
-func (t *PVCBackupTracker) IsTracked(key string) bool {
-	t.mu.RLock()
-	defer t.mu.RUnlock()
-	_, exists := t.pvcs[key]
-	return exists
 }

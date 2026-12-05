@@ -74,6 +74,21 @@ func ConnectToServer(ctx context.Context, serverAddr string, headers http.Header
 		return nil, fmt.Errorf("server not reachable (%s): %w", serverAddr, err)
 	}
 
+	return connectOverConn(ctx, conn, serverAddr, arpcTls, headers)
+}
+
+// ConnectOverConn establishes an aRPC client session over an already-connected transport.
+func ConnectOverConn(ctx context.Context, conn net.Conn, headers http.Header) (*StreamPipe, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if conn == nil {
+		return nil, fmt.Errorf("connection cannot be nil")
+	}
+	return connectOverConn(ctx, conn, "", nil, headers)
+}
+
+func connectOverConn(ctx context.Context, conn net.Conn, serverAddr string, arpcTls *tls.Config, headers http.Header) (*StreamPipe, error) {
 	smuxC, err := smux.Client(conn, defaultConfig())
 	if err != nil {
 		_ = conn.Close()

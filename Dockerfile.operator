@@ -13,7 +13,9 @@ ARG TARGETOS=linux
 ARG TARGETARCH=amd64
 ARG VERSION=v0.0.0
 
-ENV CGO_ENABLED=0
+ENV CGO_ENABLED=0 \
+  GOEXPERIMENT=greenteagc \
+  GOFIPS140=latest
 
 RUN GOOS=$TARGETOS GOARCH=$TARGETARCH \
   go build \
@@ -35,6 +37,6 @@ RUN addgroup -g ${USER_GID} -S ${USER_NAME} && \
 COPY --from=builder /out/pbs-plus-operator /usr/bin/pbs-plus-operator
 RUN chmod 0755 /usr/bin/pbs-plus-operator && chown root:${USER_NAME} /usr/bin/pbs-plus-operator
 
-ENV USER=${USER_NAME}
+USER ${USER_UID}:${USER_GID}
 
 ENTRYPOINT ["/usr/bin/pbs-plus-operator"]
