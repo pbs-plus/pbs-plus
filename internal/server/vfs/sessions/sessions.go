@@ -147,6 +147,7 @@ func (m *FSMount) Disconnect(ctx context.Context) error {
 	if cur, ok := activeMounts.Get(m.id); ok && cur == m {
 		activeMounts.Del(m.id)
 		close(m.closed)
+		removeStats(m.id)
 	}
 	return nil
 }
@@ -202,6 +203,9 @@ func (m *FSMount) supervise() {
 			stopping = watch.observe(m.arpcfs.SessionConnected(), time.Now(), arpcfs.SessionGrace)
 		}
 		if !stopping {
+			if err := m.publishStats(); err != nil {
+				log.Error(err, "publishing mount stats failed", "connId", m.id)
+			}
 			continue
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)

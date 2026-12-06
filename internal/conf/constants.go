@@ -51,4 +51,5 @@ var (
 	RestoreSocketPath   = "/var/run/pbs_plus_restore"
 	LockSocketPath      = "/var/run/pbs_plus_locker.sock"
 	MemcachedSocketPath = "/var/run/pbs_plus_memcached"
+	SessionStatsDir     = "/var/run/pbs_plus_session_stats"
 )

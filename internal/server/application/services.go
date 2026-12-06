@@ -43,10 +43,14 @@ func (s *BackupService) ListBackups() ([]coredb.Backup, error) {
 		case b.Target.IsAgent():
 			if sess := sessions.GetSessionARPCFS(b.GetStreamID()); sess != nil {
 				backups[i].CurrentStats = jobStatsFromVFS(sess.GetStats())
+			} else if st, ok := sessions.PublishedStats(b.GetStreamID()); ok {
+				backups[i].CurrentStats = jobStatsFromVFS(st)
 			}
 		case b.Target.IsS3():
 			if sess := sessions.GetSessionS3FS(b.GetStreamID()); sess != nil {
 				backups[i].CurrentStats = jobStatsFromVFS(sess.GetStats())
+			} else if st, ok := sessions.PublishedStats(b.GetStreamID()); ok {
+				backups[i].CurrentStats = jobStatsFromVFS(st)
 			}
 		}
 	}
