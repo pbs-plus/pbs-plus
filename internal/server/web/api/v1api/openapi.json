@@ -1,0 +1,1152 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "PBS Plus External REST API",
+    "version": "1.0.0",
+    "description": "Versioned REST API for triggering backup, restore, verification, and MTF jobs, polling durable workflow executions and PBS task logs, inspecting targets, and discovering compatible snapshots."
+  },
+  "servers": [
+    {
+      "url": "https://{host}:8017",
+      "description": "PBS Plus API server",
+      "variables": {
+        "host": {
+          "default": "localhost"
+        }
+      }
+    }
+  ],
+  "security": [
+    {
+      "PBSAPIToken": []
+    },
+    {
+      "PBSAuthCookie": []
+    }
+  ],
+  "paths": {
+    "/api/v1/openapi.json": {
+      "get": {
+        "summary": "Get OpenAPI specification",
+        "operationId": "getOpenAPI",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "OpenAPI 3.1.0 JSON document"
+          }
+        }
+      }
+    },
+    "/api/v1/backups": {
+      "get": {
+        "summary": "List backup jobs",
+        "operationId": "listBackups",
+        "parameters": [
+          { "name": "store", "in": "query", "schema": { "type": "string" } },
+          { "name": "target", "in": "query", "schema": { "type": "string" } },
+          { "name": "ns", "in": "query", "schema": { "type": "string" } },
+          { "name": "status", "in": "query", "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "List of backup jobs visible to the caller",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/BackupListEnvelope" } } }
+          },
+          "401": { "$ref": "#/components/responses/Error" },
+          "403": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/api/v1/backups/{id}": {
+      "get": {
+        "summary": "Get a backup job",
+        "operationId": "getBackup",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "Backup job details",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/BackupEnvelope" } } }
+          },
+          "400": { "$ref": "#/components/responses/Error" },
+          "401": { "$ref": "#/components/responses/Error" },
+          "403": { "$ref": "#/components/responses/Error" },
+          "404": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/api/v1/backups/{id}/runs": {
+      "get": {
+        "summary": "List backup job runs and recent workflow executions",
+        "operationId": "listBackupRuns",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "Task history and workflow executions",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/JobRunsEnvelope" } } }
+          },
+          "401": { "$ref": "#/components/responses/Error" },
+          "403": { "$ref": "#/components/responses/Error" },
+          "404": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/api/v1/backups/{id}/run": {
+      "post": {
+        "summary": "Trigger a backup job",
+        "operationId": "runBackup",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } },
+          { "name": "Idempotency-Key", "in": "header", "schema": { "type": "string", "maxLength": 128 } }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/BackupRunRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Completed execution (when wait=true) or idempotent replay",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/TriggerEnvelope" } } }
+          },
+          "202": {
+            "description": "Execution queued or timed out while waiting",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/TriggerEnvelope" } } }
+          },
+          "400": { "$ref": "#/components/responses/Error" },
+          "401": { "$ref": "#/components/responses/Error" },
+          "403": { "$ref": "#/components/responses/Error" },
+          "404": { "$ref": "#/components/responses/Error" },
+          "409": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/api/v1/backups/{id}/stop": {
+      "post": {
+        "summary": "Stop an active backup job",
+        "operationId": "stopBackup",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "Stop outcome",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/StopEnvelope" } } }
+          },
+          "401": { "$ref": "#/components/responses/Error" },
+          "403": { "$ref": "#/components/responses/Error" },
+          "404": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/api/v1/restores": {
+      "get": {
+        "summary": "List restore jobs",
+        "operationId": "listRestores",
+        "parameters": [
+          { "name": "store", "in": "query", "schema": { "type": "string" } },
+          { "name": "dest_target", "in": "query", "schema": { "type": "string" } },
+          { "name": "ns", "in": "query", "schema": { "type": "string" } },
+          { "name": "status", "in": "query", "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "List of restore jobs visible to the caller",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/RestoreListEnvelope" } } }
+          },
+          "401": { "$ref": "#/components/responses/Error" },
+          "403": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/api/v1/restores/trigger": {
+      "post": {
+        "summary": "Create and trigger an ad-hoc one-shot restore",
+        "operationId": "triggerAdHocRestore",
+        "parameters": [
+          { "name": "Idempotency-Key", "in": "header", "schema": { "type": "string", "maxLength": 128 } }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/RestoreTriggerRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Completed execution (when wait=true) or idempotent replay",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/TriggerEnvelope" } } }
+          },
+          "202": {
+            "description": "Restore execution queued or timed out while waiting",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/TriggerEnvelope" } } }
+          },
+          "400": { "$ref": "#/components/responses/Error" },
+          "401": { "$ref": "#/components/responses/Error" },
+          "403": { "$ref": "#/components/responses/Error" },
+          "404": { "$ref": "#/components/responses/Error" },
+          "409": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/api/v1/restores/{id}": {
+      "get": {
+        "summary": "Get a restore job",
+        "operationId": "getRestore",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "Restore job details",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/RestoreEnvelope" } } }
+          },
+          "401": { "$ref": "#/components/responses/Error" },
+          "403": { "$ref": "#/components/responses/Error" },
+          "404": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/api/v1/restores/{id}/runs": {
+      "get": {
+        "summary": "List restore job runs and recent workflow executions",
+        "operationId": "listRestoreRuns",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "Task history and workflow executions",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/JobRunsEnvelope" } } }
+          },
+          "401": { "$ref": "#/components/responses/Error" },
+          "403": { "$ref": "#/components/responses/Error" },
+          "404": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/api/v1/restores/{id}/run": {
+      "post": {
+        "summary": "Trigger a saved restore job",
+        "operationId": "runRestore",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } },
+          { "name": "Idempotency-Key", "in": "header", "schema": { "type": "string", "maxLength": 128 } }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/RestoreRunRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Completed execution (when wait=true) or idempotent replay",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/TriggerEnvelope" } } }
+          },
+          "202": {
+            "description": "Execution queued or timed out while waiting",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/TriggerEnvelope" } } }
+          },
+          "400": { "$ref": "#/components/responses/Error" },
+          "401": { "$ref": "#/components/responses/Error" },
+          "403": { "$ref": "#/components/responses/Error" },
+          "404": { "$ref": "#/components/responses/Error" },
+          "409": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/api/v1/restores/{id}/stop": {
+      "post": {
+        "summary": "Stop an active restore job",
+        "operationId": "stopRestore",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "Stop outcome",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/StopEnvelope" } } }
+          },
+          "401": { "$ref": "#/components/responses/Error" },
+          "403": { "$ref": "#/components/responses/Error" },
+          "404": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/api/v1/verifications": {
+      "get": {
+        "summary": "List verification jobs",
+        "operationId": "listVerifications",
+        "parameters": [
+          { "name": "store", "in": "query", "schema": { "type": "string" } },
+          { "name": "backup_job_id", "in": "query", "schema": { "type": "string" } },
+          { "name": "status", "in": "query", "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "List of verification jobs",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/VerificationListEnvelope" } } }
+          },
+          "401": { "$ref": "#/components/responses/Error" },
+          "403": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/api/v1/verifications/{id}": {
+      "get": {
+        "summary": "Get a verification job",
+        "operationId": "getVerification",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "Verification job details",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/VerificationEnvelope" } } }
+          },
+          "401": { "$ref": "#/components/responses/Error" },
+          "403": { "$ref": "#/components/responses/Error" },
+          "404": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/api/v1/verifications/{id}/results": {
+      "get": {
+        "summary": "List verification results for a job",
+        "operationId": "listVerificationResults",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } },
+          { "name": "latest", "in": "query", "schema": { "type": "boolean" } }
+        ],
+        "responses": {
+          "200": { "description": "Verification results" },
+          "401": { "$ref": "#/components/responses/Error" },
+          "403": { "$ref": "#/components/responses/Error" },
+          "404": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/api/v1/verifications/{id}/run": {
+      "post": {
+        "summary": "Trigger a verification job",
+        "operationId": "runVerification",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } },
+          { "name": "Idempotency-Key", "in": "header", "schema": { "type": "string", "maxLength": 128 } }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/WaitRunRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Completed execution or idempotent replay",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/TriggerEnvelope" } } }
+          },
+          "202": {
+            "description": "Execution queued or timed out while waiting",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/TriggerEnvelope" } } }
+          },
+          "401": { "$ref": "#/components/responses/Error" },
+          "403": { "$ref": "#/components/responses/Error" },
+          "404": { "$ref": "#/components/responses/Error" },
+          "409": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/api/v1/verifications/{id}/stop": {
+      "post": {
+        "summary": "Stop an active verification job",
+        "operationId": "stopVerification",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "Stop outcome",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/StopEnvelope" } } }
+          },
+          "401": { "$ref": "#/components/responses/Error" },
+          "403": { "$ref": "#/components/responses/Error" },
+          "404": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/api/v1/mtf-jobs": {
+      "get": {
+        "summary": "List MTF migration jobs",
+        "operationId": "listMtfJobs",
+        "parameters": [
+          { "name": "store", "in": "query", "schema": { "type": "string" } },
+          { "name": "status", "in": "query", "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "List of MTF jobs",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/MtfJobListEnvelope" } } }
+          },
+          "401": { "$ref": "#/components/responses/Error" },
+          "403": { "$ref": "#/components/responses/Error" },
+          "503": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/api/v1/mtf-jobs/{id}": {
+      "get": {
+        "summary": "Get an MTF migration job",
+        "operationId": "getMtfJob",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "MTF job details",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/MtfJobEnvelope" } } }
+          },
+          "401": { "$ref": "#/components/responses/Error" },
+          "403": { "$ref": "#/components/responses/Error" },
+          "404": { "$ref": "#/components/responses/Error" },
+          "503": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/api/v1/mtf-jobs/{id}/runs": {
+      "get": {
+        "summary": "List MTF migration job runs",
+        "operationId": "listMtfJobRuns",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "Task history and workflow executions",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/JobRunsEnvelope" } } }
+          },
+          "401": { "$ref": "#/components/responses/Error" },
+          "403": { "$ref": "#/components/responses/Error" },
+          "404": { "$ref": "#/components/responses/Error" },
+          "503": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/api/v1/mtf-jobs/{id}/run": {
+      "post": {
+        "summary": "Trigger an MTF migration job",
+        "operationId": "runMtfJob",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } },
+          { "name": "Idempotency-Key", "in": "header", "schema": { "type": "string", "maxLength": 128 } }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/WaitRunRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Completed execution or idempotent replay",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/TriggerEnvelope" } } }
+          },
+          "202": {
+            "description": "Execution queued or timed out while waiting",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/TriggerEnvelope" } } }
+          },
+          "401": { "$ref": "#/components/responses/Error" },
+          "403": { "$ref": "#/components/responses/Error" },
+          "404": { "$ref": "#/components/responses/Error" },
+          "409": { "$ref": "#/components/responses/Error" },
+          "503": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/api/v1/mtf-jobs/{id}/stop": {
+      "post": {
+        "summary": "Stop an active MTF migration job",
+        "operationId": "stopMtfJob",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "Stop outcome",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/StopEnvelope" } } }
+          },
+          "401": { "$ref": "#/components/responses/Error" },
+          "403": { "$ref": "#/components/responses/Error" },
+          "404": { "$ref": "#/components/responses/Error" },
+          "503": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/api/v1/executions": {
+      "get": {
+        "summary": "List workflow executions",
+        "operationId": "listExecutions",
+        "parameters": [
+          { "name": "kind", "in": "query", "schema": { "type": "string" } },
+          { "name": "definition_id", "in": "query", "schema": { "type": "string" } },
+          { "name": "state", "in": "query", "schema": { "type": "string", "enum": ["pending", "running", "succeeded", "failed", "canceled"] } },
+          { "name": "trigger", "in": "query", "schema": { "type": "string" } },
+          { "name": "limit", "in": "query", "schema": { "type": "integer", "default": 50, "maximum": 200 } },
+          { "name": "offset", "in": "query", "schema": { "type": "integer", "default": 0, "minimum": 0 } }
+        ],
+        "responses": {
+          "200": {
+            "description": "Paginated executions list",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ExecutionListEnvelope" } } }
+          },
+          "400": { "$ref": "#/components/responses/Error" },
+          "401": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/api/v1/executions/{id}": {
+      "get": {
+        "summary": "Get workflow execution status",
+        "operationId": "getExecution",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } },
+          { "name": "include_events", "in": "query", "schema": { "type": "boolean" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "Execution details",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ExecutionEnvelope" } } }
+          },
+          "401": { "$ref": "#/components/responses/Error" },
+          "403": { "$ref": "#/components/responses/Error" },
+          "404": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/api/v1/executions/{id}/cancel": {
+      "post": {
+        "summary": "Cancel a pending or running execution",
+        "operationId": "cancelExecution",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "Updated execution",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ExecutionEnvelope" } } }
+          },
+          "401": { "$ref": "#/components/responses/Error" },
+          "403": { "$ref": "#/components/responses/Error" },
+          "404": { "$ref": "#/components/responses/Error" },
+          "409": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/api/v1/tasks/{upid}": {
+      "get": {
+        "summary": "Get PBS task status by UPID",
+        "operationId": "getTask",
+        "parameters": [
+          { "name": "upid", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "Task status summary",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/TaskEnvelope" } } }
+          },
+          "400": { "$ref": "#/components/responses/Error" },
+          "401": { "$ref": "#/components/responses/Error" },
+          "403": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/api/v1/tasks/{upid}/log": {
+      "get": {
+        "summary": "Read paginated or tailed task log lines",
+        "operationId": "getTaskLog",
+        "parameters": [
+          { "name": "upid", "in": "path", "required": true, "schema": { "type": "string" } },
+          { "name": "start", "in": "query", "schema": { "type": "integer", "default": 1, "minimum": 1 } },
+          { "name": "limit", "in": "query", "schema": { "type": "integer", "default": 500, "maximum": 5000 } },
+          { "name": "tail", "in": "query", "schema": { "type": "integer", "maximum": 5000 } }
+        ],
+        "responses": {
+          "200": {
+            "description": "Task log lines",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/TaskLogEnvelope" } } }
+          },
+          "400": { "$ref": "#/components/responses/Error" },
+          "401": { "$ref": "#/components/responses/Error" },
+          "403": { "$ref": "#/components/responses/Error" },
+          "404": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/api/v1/targets": {
+      "get": {
+        "summary": "List configured backup/restore targets",
+        "operationId": "listTargets",
+        "parameters": [
+          { "name": "type", "in": "query", "schema": { "type": "string" } },
+          { "name": "agent_host", "in": "query", "schema": { "type": "string" } },
+          { "name": "status", "in": "query", "schema": { "type": "string", "enum": ["online", "offline"] } },
+          { "name": "live", "in": "query", "schema": { "type": "boolean" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "Target inventory",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/TargetListEnvelope" } } }
+          },
+          "401": { "$ref": "#/components/responses/Error" },
+          "403": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/api/v1/targets/{name}": {
+      "get": {
+        "summary": "Get a single target by name",
+        "operationId": "getTarget",
+        "parameters": [
+          { "name": "name", "in": "path", "required": true, "schema": { "type": "string" } },
+          { "name": "live", "in": "query", "schema": { "type": "boolean" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "Target details",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/TargetEnvelope" } } }
+          },
+          "401": { "$ref": "#/components/responses/Error" },
+          "403": { "$ref": "#/components/responses/Error" },
+          "404": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/api/v1/snapshots": {
+      "get": {
+        "summary": "List compatible PBS snapshots in a datastore",
+        "operationId": "listSnapshots",
+        "parameters": [
+          { "name": "store", "in": "query", "required": true, "schema": { "type": "string" } },
+          { "name": "ns", "in": "query", "schema": { "type": "string" } },
+          { "name": "target", "in": "query", "schema": { "type": "string" } },
+          { "name": "source_target", "in": "query", "schema": { "type": "string" } },
+          { "name": "backup_id", "in": "query", "schema": { "type": "string" } },
+          { "name": "latest", "in": "query", "schema": { "type": "boolean" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "Matching snapshots sorted newest-first",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SnapshotListEnvelope" } } }
+          },
+          "400": { "$ref": "#/components/responses/Error" },
+          "401": { "$ref": "#/components/responses/Error" },
+          "403": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "PBSAPIToken": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "Authorization",
+        "description": "Proxmox Backup Server API token formatted as PBSAPIToken=<user>@<realm>!<token>:<secret>"
+      },
+      "PBSAuthCookie": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "PBSAuthCookie",
+        "description": "Signed Proxmox Backup Server ticket cookie holding Permissions.Modify on /access"
+      }
+    },
+    "responses": {
+      "Error": {
+        "description": "Standard JSON error response",
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/ErrorResponse" }
+          }
+        }
+      }
+    },
+    "schemas": {
+      "ErrorResponse": {
+        "type": "object",
+        "required": ["success", "status", "message"],
+        "properties": {
+          "success": { "type": "boolean", "const": false },
+          "status": { "type": "integer" },
+          "message": { "type": "string" },
+          "errors": {
+            "type": "object",
+            "additionalProperties": { "type": "string" }
+          }
+        }
+      },
+      "PageMeta": {
+        "type": "object",
+        "properties": {
+          "total": { "type": "integer" },
+          "limit": { "type": "integer" },
+          "offset": { "type": "integer" },
+          "has_more": { "type": "boolean" }
+        }
+      },
+      "WaitRunRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "idempotency_key": { "type": "string", "maxLength": 128 },
+          "wait": { "type": "boolean" },
+          "wait_timeout_seconds": { "type": "integer", "minimum": 1, "maximum": 1800 }
+        }
+      },
+      "BackupRunRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "extra_exclusions": { "type": "array", "items": { "type": "string" } },
+          "skip_check": { "type": "boolean", "default": true },
+          "idempotency_key": { "type": "string", "maxLength": 128 },
+          "wait": { "type": "boolean" },
+          "wait_timeout_seconds": { "type": "integer", "minimum": 1, "maximum": 1800 }
+        }
+      },
+      "RestoreRunRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "skip_check": { "type": "boolean", "default": true },
+          "idempotency_key": { "type": "string", "maxLength": 128 },
+          "wait": { "type": "boolean" },
+          "wait_timeout_seconds": { "type": "integer", "minimum": 1, "maximum": 1800 }
+        }
+      },
+      "RestoreTriggerRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["store", "dest_target"],
+        "properties": {
+          "id": { "type": "string" },
+          "store": { "type": "string" },
+          "namespace": { "type": "string" },
+          "snapshot": { "type": "string", "default": "latest" },
+          "source_target": { "type": "string" },
+          "backup_id": { "type": "string" },
+          "src_path": { "type": "string", "default": "/" },
+          "dest_target": { "type": "string" },
+          "dest_subpath": { "type": "string" },
+          "mode": { "type": "integer", "minimum": 0, "maximum": 2 },
+          "source_database": { "type": "string" },
+          "destination_database": { "type": "string" },
+          "replace_existing": { "type": "boolean" },
+          "dovecot_source_username": { "type": "string" },
+          "dovecot_destination_username": { "type": "string" },
+          "dovecot_mailbox": { "type": "string" },
+          "dovecot_destination_mailbox": { "type": "string" },
+          "dovecot_messages": { "type": "string" },
+          "pre_script": { "type": "string" },
+          "post_script": { "type": "string" },
+          "comment": { "type": "string" },
+          "remove_on_success": { "type": "boolean", "default": true },
+          "retry": { "type": "integer", "minimum": 0 },
+          "retry_interval": { "type": "integer", "minimum": 1 },
+          "skip_check": { "type": "boolean", "default": true },
+          "idempotency_key": { "type": "string", "maxLength": 128 },
+          "wait": { "type": "boolean" },
+          "wait_timeout_seconds": { "type": "integer", "minimum": 1, "maximum": 1800 }
+        }
+      },
+      "TaskSummary": {
+        "type": "object",
+        "properties": {
+          "upid": { "type": "string" },
+          "node": { "type": "string" },
+          "worker_type": { "type": "string" },
+          "worker_id": { "type": "string" },
+          "user": { "type": "string" },
+          "status": { "type": "string" },
+          "exit_status": { "type": "string" },
+          "start_time": { "type": "integer" },
+          "end_time": { "type": "integer" },
+          "duration": { "type": "integer" }
+        }
+      },
+      "ExecutionEventView": {
+        "type": "object",
+        "properties": {
+          "sequence": { "type": "integer" },
+          "type": { "type": "string" },
+          "data": {},
+          "created_at": { "type": "string", "format": "date-time" }
+        }
+      },
+      "ExecutionView": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string" },
+          "kind": { "type": "string" },
+          "definition_id": { "type": "string" },
+          "trigger": { "type": "string" },
+          "state": { "type": "string" },
+          "attempt": { "type": "integer" },
+          "max_attempts": { "type": "integer" },
+          "cancel_requested": { "type": "boolean" },
+          "last_error": { "type": "string" },
+          "created_at": { "type": "string", "format": "date-time" },
+          "started_at": { "type": "string", "format": "date-time" },
+          "finished_at": { "type": "string", "format": "date-time" },
+          "upid": { "type": "string" },
+          "task": { "$ref": "#/components/schemas/TaskSummary" },
+          "events": { "type": "array", "items": { "$ref": "#/components/schemas/ExecutionEventView" } }
+        }
+      },
+      "TriggerResponse": {
+        "type": "object",
+        "properties": {
+          "job_id": { "type": "string" },
+          "restore_id": { "type": "string" },
+          "snapshot": { "type": "string" },
+          "replayed": { "type": "boolean" },
+          "timed_out": { "type": "boolean" },
+          "execution": { "$ref": "#/components/schemas/ExecutionView" }
+        }
+      },
+      "StopResponse": {
+        "type": "object",
+        "properties": {
+          "job_id": { "type": "string" },
+          "execution_id": { "type": "string" },
+          "stopped": { "type": "boolean" },
+          "state": { "type": "string" }
+        }
+      },
+      "BackupView": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string" },
+          "store": { "type": "string" },
+          "namespace": { "type": "string" },
+          "target": { "type": "string" },
+          "subpath": { "type": "string" },
+          "mode": { "type": "string" },
+          "source_mode": { "type": "string" },
+          "read_mode": { "type": "string" },
+          "schedule": { "type": "string" },
+          "comment": { "type": "string" },
+          "retry": { "type": "integer" },
+          "retry_interval": { "type": "integer" },
+          "job_status": { "type": "string" },
+          "active_execution_id": { "type": "string" },
+          "last_run_upid": { "type": "string" },
+          "last_run_state": { "type": "string" },
+          "last_run_endtime": { "type": "integer" },
+          "last_successful_upid": { "type": "string" },
+          "last_successful_endtime": { "type": "integer" },
+          "duration": { "type": "integer" },
+          "next_run": { "type": "integer" },
+          "recent_runs": { "type": "array", "items": { "$ref": "#/components/schemas/TaskSummary" } }
+        }
+      },
+      "RestoreView": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string" },
+          "store": { "type": "string" },
+          "namespace": { "type": "string" },
+          "snapshot": { "type": "string" },
+          "src_path": { "type": "string" },
+          "dest_target": { "type": "string" },
+          "dest_subpath": { "type": "string" },
+          "mode": { "type": "integer" },
+          "comment": { "type": "string" },
+          "source_database": { "type": "string" },
+          "destination_database": { "type": "string" },
+          "replace_existing": { "type": "boolean" },
+          "remove_on_success": { "type": "boolean" },
+          "job_status": { "type": "string" },
+          "active_execution_id": { "type": "string" },
+          "last_run_upid": { "type": "string" },
+          "last_run_state": { "type": "string" },
+          "last_run_endtime": { "type": "integer" },
+          "duration": { "type": "integer" },
+          "recent_runs": { "type": "array", "items": { "$ref": "#/components/schemas/TaskSummary" } }
+        }
+      },
+      "VerificationView": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string" },
+          "backup_job_id": { "type": "string" },
+          "store": { "type": "string" },
+          "namespace": { "type": "string" },
+          "mode": { "type": "string" },
+          "target_mode": { "type": "string" },
+          "schedule": { "type": "string" },
+          "comment": { "type": "string" },
+          "retry": { "type": "integer" },
+          "retry_interval": { "type": "integer" },
+          "recursive": { "type": "boolean" },
+          "run_on_backup_complete": { "type": "boolean" },
+          "job_status": { "type": "string" },
+          "active_execution_id": { "type": "string" },
+          "last_run_upid": { "type": "string" },
+          "last_run_state": { "type": "string" },
+          "last_run_endtime": { "type": "integer" },
+          "last_successful_upid": { "type": "string" },
+          "last_successful_endtime": { "type": "integer" },
+          "duration": { "type": "integer" },
+          "next_run": { "type": "integer" }
+        }
+      },
+      "MtfJobView": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string" },
+          "source_kind": { "type": "string" },
+          "source_ref": { "type": "string" },
+          "source_label": { "type": "string" },
+          "datastore": { "type": "string" },
+          "namespace": { "type": "string" },
+          "comment": { "type": "string" },
+          "spanning": { "type": "boolean" },
+          "overwrite_mappings": { "type": "boolean" },
+          "keep_loaded": { "type": "boolean" },
+          "changer": { "type": "string" },
+          "drive": { "type": "string" },
+          "job_status": { "type": "string" },
+          "active_execution_id": { "type": "string" },
+          "last_run_upid": { "type": "string" },
+          "last_run_state": { "type": "string" },
+          "last_run_endtime": { "type": "integer" },
+          "last_successful_upid": { "type": "string" },
+          "last_successful_endtime": { "type": "integer" },
+          "duration": { "type": "integer" },
+          "created_at": { "type": "integer" }
+        }
+      },
+      "TargetView": {
+        "type": "object",
+        "properties": {
+          "name": { "type": "string" },
+          "type": { "type": "string" },
+          "access": { "type": "string" },
+          "path": { "type": "string" },
+          "agent_host": { "type": "string" },
+          "os": { "type": "string" },
+          "volume_id": { "type": "string" },
+          "volume_type": { "type": "string" },
+          "volume_fs": { "type": "string" },
+          "volume_total_bytes": { "type": "integer" },
+          "volume_used_bytes": { "type": "integer" },
+          "volume_free_bytes": { "type": "integer" },
+          "connection_status": { "type": "boolean" },
+          "database_host": { "type": "string" },
+          "database_port": { "type": "integer" },
+          "database_variant": { "type": "string" },
+          "last_checked": { "type": "string", "format": "date-time" }
+        }
+      },
+      "SnapshotView": {
+        "type": "object",
+        "properties": {
+          "value": { "type": "string" },
+          "backup-id": { "type": "string" },
+          "backup-time": { "type": "integer" },
+          "size": { "type": "integer" },
+          "comment": { "type": "string" },
+          "verification": { "type": "string" },
+          "protected": { "type": "boolean" },
+          "source_target": { "type": "string" },
+          "archive": { "type": "string" }
+        }
+      },
+      "TaskLogLine": {
+        "type": "object",
+        "properties": {
+          "line": { "type": "integer" },
+          "text": { "type": "string" }
+        }
+      },
+      "TaskLogView": {
+        "type": "object",
+        "properties": {
+          "upid": { "type": "string" },
+          "start": { "type": "integer" },
+          "limit": { "type": "integer" },
+          "total": { "type": "integer" },
+          "has_more": { "type": "boolean" },
+          "lines": { "type": "array", "items": { "$ref": "#/components/schemas/TaskLogLine" } }
+        }
+      },
+      "JobRunsView": {
+        "type": "object",
+        "properties": {
+          "job_id": { "type": "string" },
+          "tasks": { "type": "array", "items": { "$ref": "#/components/schemas/TaskSummary" } },
+          "executions": { "type": "array", "items": { "$ref": "#/components/schemas/ExecutionView" } }
+        }
+      },
+      "BackupEnvelope": {
+        "type": "object",
+        "properties": {
+          "success": { "type": "boolean" },
+          "status": { "type": "integer" },
+          "data": { "$ref": "#/components/schemas/BackupView" }
+        }
+      },
+      "BackupListEnvelope": {
+        "type": "object",
+        "properties": {
+          "success": { "type": "boolean" },
+          "status": { "type": "integer" },
+          "data": { "type": "array", "items": { "$ref": "#/components/schemas/BackupView" } }
+        }
+      },
+      "RestoreEnvelope": {
+        "type": "object",
+        "properties": {
+          "success": { "type": "boolean" },
+          "status": { "type": "integer" },
+          "data": { "$ref": "#/components/schemas/RestoreView" }
+        }
+      },
+      "RestoreListEnvelope": {
+        "type": "object",
+        "properties": {
+          "success": { "type": "boolean" },
+          "status": { "type": "integer" },
+          "data": { "type": "array", "items": { "$ref": "#/components/schemas/RestoreView" } }
+        }
+      },
+      "VerificationEnvelope": {
+        "type": "object",
+        "properties": {
+          "success": { "type": "boolean" },
+          "status": { "type": "integer" },
+          "data": { "$ref": "#/components/schemas/VerificationView" }
+        }
+      },
+      "VerificationListEnvelope": {
+        "type": "object",
+        "properties": {
+          "success": { "type": "boolean" },
+          "status": { "type": "integer" },
+          "data": { "type": "array", "items": { "$ref": "#/components/schemas/VerificationView" } }
+        }
+      },
+      "MtfJobEnvelope": {
+        "type": "object",
+        "properties": {
+          "success": { "type": "boolean" },
+          "status": { "type": "integer" },
+          "data": { "$ref": "#/components/schemas/MtfJobView" }
+        }
+      },
+      "MtfJobListEnvelope": {
+        "type": "object",
+        "properties": {
+          "success": { "type": "boolean" },
+          "status": { "type": "integer" },
+          "data": { "type": "array", "items": { "$ref": "#/components/schemas/MtfJobView" } }
+        }
+      },
+      "ExecutionEnvelope": {
+        "type": "object",
+        "properties": {
+          "success": { "type": "boolean" },
+          "status": { "type": "integer" },
+          "data": { "$ref": "#/components/schemas/ExecutionView" }
+        }
+      },
+      "ExecutionListEnvelope": {
+        "type": "object",
+        "properties": {
+          "success": { "type": "boolean" },
+          "status": { "type": "integer" },
+          "data": { "type": "array", "items": { "$ref": "#/components/schemas/ExecutionView" } },
+          "meta": { "$ref": "#/components/schemas/PageMeta" }
+        }
+      },
+      "TriggerEnvelope": {
+        "type": "object",
+        "properties": {
+          "success": { "type": "boolean" },
+          "status": { "type": "integer" },
+          "data": { "$ref": "#/components/schemas/TriggerResponse" }
+        }
+      },
+      "StopEnvelope": {
+        "type": "object",
+        "properties": {
+          "success": { "type": "boolean" },
+          "status": { "type": "integer" },
+          "data": { "$ref": "#/components/schemas/StopResponse" }
+        }
+      },
+      "JobRunsEnvelope": {
+        "type": "object",
+        "properties": {
+          "success": { "type": "boolean" },
+          "status": { "type": "integer" },
+          "data": { "$ref": "#/components/schemas/JobRunsView" }
+        }
+      },
+      "TaskEnvelope": {
+        "type": "object",
+        "properties": {
+          "success": { "type": "boolean" },
+          "status": { "type": "integer" },
+          "data": { "$ref": "#/components/schemas/TaskSummary" }
+        }
+      },
+      "TaskLogEnvelope": {
+        "type": "object",
+        "properties": {
+          "success": { "type": "boolean" },
+          "status": { "type": "integer" },
+          "data": { "$ref": "#/components/schemas/TaskLogView" }
+        }
+      },
+      "TargetEnvelope": {
+        "type": "object",
+        "properties": {
+          "success": { "type": "boolean" },
+          "status": { "type": "integer" },
+          "data": { "$ref": "#/components/schemas/TargetView" }
+        }
+      },
+      "TargetListEnvelope": {
+        "type": "object",
+        "properties": {
+          "success": { "type": "boolean" },
+          "status": { "type": "integer" },
+          "data": { "type": "array", "items": { "$ref": "#/components/schemas/TargetView" } }
+        }
+      },
+      "SnapshotListEnvelope": {
+        "type": "object",
+        "properties": {
+          "success": { "type": "boolean" },
+          "status": { "type": "integer" },
+          "data": { "type": "array", "items": { "$ref": "#/components/schemas/SnapshotView" } }
+        }
+      }
+    }
+  }
+}

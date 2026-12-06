@@ -138,6 +138,12 @@ func restoreSnapshots(snapshots []pbsapi.Snapshot, targets []coredb.Target, dest
 	return out
 }
 
+// CompatibleSnapshots filters PBS snapshots to those compatible with dest and
+// sorts them newest-first.
+func CompatibleSnapshots(snapshots []pbsapi.Snapshot, targets []coredb.Target, dest string) []RestoreSnapshot {
+	return restoreSnapshots(snapshots, targets, dest)
+}
+
 func D2DRestoreSnapshotsHandler(app *application.Runtime, client *pbsapi.Client) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {

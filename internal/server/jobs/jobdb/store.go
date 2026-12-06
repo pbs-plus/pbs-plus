@@ -9,9 +9,11 @@ import (
 	"context"
 	"database/sql"
 	"embed"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/pbs-plus/pbs-plus/internal/sqldb"
@@ -196,6 +198,135 @@ func (d *Store) GetExecution(ctx context.Context, id string) (Execution, error) 
 		return Execution{}, fmt.Errorf("getting execution: %w", err)
 	}
 	return executionFromRow(row), nil
+}
+
+type ListExecutionsFilter struct {
+	Kind         string
+	DefinitionID string
+	State        string
+	Trigger      string
+	Limit        int
+	Offset       int
+}
+
+func (d *Store) GetExecutionByDedupeKey(ctx context.Context, dedupeKey string) (Execution, error) {
+	row, err := d.read.GetExecutionByDedupeKey(ctx, dedupeKey)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Execution{}, ErrNotFound
+	}
+	if err != nil {
+		return Execution{}, fmt.Errorf("getting execution by dedupe key: %w", err)
+	}
+	return executionFromRow(row), nil
+}
+
+func (d *Store) ListExecutions(ctx context.Context, filter ListExecutionsFilter) ([]Execution, error) {
+	limit := filter.Limit
+	if limit <= 0 {
+		limit = 50
+	}
+	if limit > 200 {
+		limit = 200
+	}
+	offset := filter.Offset
+	if offset < 0 {
+		offset = 0
+	}
+
+	var clauses []string
+	var args []any
+	if filter.Kind != "" {
+		clauses = append(clauses, "kind = ?")
+		args = append(args, filter.Kind)
+	}
+	if filter.DefinitionID != "" {
+		clauses = append(clauses, "definition_id = ?")
+		args = append(args, filter.DefinitionID)
+	}
+	if filter.State != "" {
+		clauses = append(clauses, "state = ?")
+		args = append(args, filter.State)
+	}
+	if filter.Trigger != "" {
+		clauses = append(clauses, "trigger = ?")
+		args = append(args, filter.Trigger)
+	}
+
+	query := `SELECT id, kind, definition_id, trigger, dedupe_key, payload, state, attempt,
+		max_attempts, retry_initial_seconds, retry_max_seconds, run_at, lease_owner,
+		lease_until, cancel_requested, last_error, parent_execution_id, created_at,
+		started_at, finished_at, workflow_version
+		FROM job_executions`
+	if len(clauses) > 0 {
+		query += " WHERE " + strings.Join(clauses, " AND ")
+	}
+	query += " ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?"
+	args = append(args, limit, offset)
+
+	rows, err := d.Reader().QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("listing executions: %w", err)
+	}
+	defer rows.Close()
+
+	executions := make([]Execution, 0)
+	for rows.Next() {
+		var row jobquery.JobExecution
+		if err := rows.Scan(
+			&row.ID,
+			&row.Kind,
+			&row.DefinitionID,
+			&row.Trigger,
+			&row.DedupeKey,
+			&row.Payload,
+			&row.State,
+			&row.Attempt,
+			&row.MaxAttempts,
+			&row.RetryInitialSeconds,
+			&row.RetryMaxSeconds,
+			&row.RunAt,
+			&row.LeaseOwner,
+			&row.LeaseUntil,
+			&row.CancelRequested,
+			&row.LastError,
+			&row.ParentExecutionID,
+			&row.CreatedAt,
+			&row.StartedAt,
+			&row.FinishedAt,
+			&row.WorkflowVersion,
+		); err != nil {
+			return nil, fmt.Errorf("scanning execution: %w", err)
+		}
+		executions = append(executions, executionFromRow(row))
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating executions: %w", err)
+	}
+	return executions, nil
+}
+
+func (d *Store) ExecutionUPID(ctx context.Context, executionID string) (string, error) {
+	for _, activityName := range []string{"start", "start-task"} {
+		act, err := d.read.GetActivity(ctx, jobquery.GetActivityParams{
+			ExecutionID: executionID,
+			Name:        activityName,
+		})
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return "", fmt.Errorf("getting activity %s: %w", activityName, err)
+		}
+		if act.Result.Valid && act.Result.String != "" {
+			var res struct {
+				UPID string `json:"upid"`
+			}
+			if err := json.Unmarshal([]byte(act.Result.String), &res); err == nil && res.UPID != "" {
+				return res.UPID, nil
+			}
+		}
+	}
+	return "", nil
 }
 
 func (d *Store) ResourceLockHolder(ctx context.Context, resourceKey string) (Execution, error) {

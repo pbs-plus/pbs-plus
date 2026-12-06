@@ -18,6 +18,7 @@ import (
 	"github.com/pbs-plus/pbs-plus/internal/proxmox/pbsapi"
 	"github.com/pbs-plus/pbs-plus/internal/server/application"
 	"github.com/pbs-plus/pbs-plus/internal/server/web/api/respond"
+	"github.com/pbs-plus/pbs-plus/internal/server/web/api/v1api"
 )
 
 // TokenAuthIDHeader carries the verified PBS API token identity to provisioning handlers.
@@ -90,6 +91,29 @@ func verifyPBSAPITokenWith(ctx context.Context, client *pbsapi.Client, token PBS
 	return classifyPBSError(err)
 }
 
+// verifyPBSAPITokenPermissions authenticates a token against PBS and fetches its ACL map; tests replace it.
+var verifyPBSAPITokenPermissions = verifyPBSAPITokenPermissionsViaPBS
+
+func verifyPBSAPITokenPermissionsViaPBS(ctx context.Context, token PBSAPIToken) (map[string]map[string]bool, error) {
+	return verifyPBSAPITokenPermissionsWith(ctx, pbsapi.NewLocal(), token)
+}
+
+func verifyPBSAPITokenPermissionsWith(ctx context.Context, client *pbsapi.Client, token PBSAPIToken) (map[string]map[string]bool, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "/", nil)
+	if err != nil {
+		return nil, err
+	}
+	request.Header.Set("Authorization", pbsAPITokenHeader(token))
+	var permissions map[string]map[string]bool
+	if err := client.Get(ctx, request, accessPermissionsPath, nil, &permissions); err != nil {
+		return nil, classifyPBSError(err)
+	}
+	if permissions == nil {
+		permissions = map[string]map[string]bool{}
+	}
+	return permissions, nil
+}
+
 // classifyPBSError turns a PBS answer into a rejection (401/403) or an outage; nil stays nil.
 func classifyPBSError(err error) error {
 	var apiErr *pbsapi.Error
@@ -120,10 +144,47 @@ func parsePBSAPIToken(r *http.Request) (PBSAPIToken, bool) {
 	return PBSAPIToken{AuthID: authID, Secret: secret}, true
 }
 
+type tokenPermEntry struct {
+	perms  map[string]map[string]bool
+	expiry time.Time
+}
+
 var (
-	tokenCacheMu sync.Mutex
-	tokenCache   = map[string]time.Time{}
+	tokenCacheMu   sync.Mutex
+	tokenCache     = map[string]time.Time{}
+	tokenPermCache = map[string]tokenPermEntry{}
 )
+
+// checkPBSAPITokenPermissions verifies the presented token and returns its effective ACL permissions,
+// caching accepted tokens for a minute so PBS is queried once per token per TTL.
+func checkPBSAPITokenPermissions(ctx context.Context, r *http.Request) (PBSAPIToken, map[string]map[string]bool, error) {
+	token, ok := parsePBSAPIToken(r)
+	if !ok {
+		return PBSAPIToken{}, nil, errors.New("no PBS API token presented")
+	}
+	sum := sha256.Sum256([]byte(token.AuthID + ":" + token.Secret))
+	key := hex.EncodeToString(sum[:])
+	now := time.Now()
+	tokenCacheMu.Lock()
+	if entry, cached := tokenPermCache[key]; cached && now.Before(entry.expiry) {
+		tokenCacheMu.Unlock()
+		return token, entry.perms, nil
+	}
+	for k, entry := range tokenPermCache {
+		if !now.Before(entry.expiry) {
+			delete(tokenPermCache, k)
+		}
+	}
+	tokenCacheMu.Unlock()
+	perms, err := verifyPBSAPITokenPermissions(ctx, token)
+	if err != nil {
+		return PBSAPIToken{}, nil, err
+	}
+	tokenCacheMu.Lock()
+	tokenPermCache[key] = tokenPermEntry{perms: perms, expiry: now.Add(tokenVerifyTTL)}
+	tokenCacheMu.Unlock()
+	return token, perms, nil
+}
 
 // checkPBSAPIToken verifies the presented token, caching accepted tokens for a minute so PBS is asked once per token per TTL.
 func checkPBSAPIToken(ctx context.Context, r *http.Request) (PBSAPIToken, error) {
@@ -286,6 +347,68 @@ func SetPBSAPITokenVerifier(verify func(ctx context.Context, token PBSAPIToken) 
 		verifyPBSAPIToken = previous
 		tokenCacheMu.Lock()
 		tokenCache = map[string]time.Time{}
+		tokenCacheMu.Unlock()
+	}
+}
+
+// ExternalAPIAuth admits a verified PBS API token (attaching a Caller with PBS ACLs),
+// an administrator ticket, or localhost requests for /api/v1/... endpoints.
+func ExternalAPIAuth(app *application.Runtime, next http.Handler) http.HandlerFunc {
+	return CORS(app, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Header.Del(TokenAuthIDHeader)
+		r.Header.Del(TokenUserHeader)
+		if _, presented := parsePBSAPIToken(r); presented {
+			token, perms, err := checkPBSAPITokenPermissions(r.Context(), r)
+			if err != nil {
+				if _, ok := errors.AsType[*PBSUnavailable](err); ok {
+					log.Error(err, "", "hostname", getClientInfo(r), "mode", "external_api")
+					respond.Error(w, http.StatusServiceUnavailable, errors.New("token verification is unavailable"))
+					return
+				}
+				log.Error(err, "", "hostname", getClientInfo(r), "mode", "external_api")
+				respond.Error(w, http.StatusUnauthorized, errors.New("authentication failed - no authentication credentials provided"))
+				return
+			}
+			caller := v1api.Caller{
+				Identity:    token.AuthID,
+				Permissions: perms,
+			}
+			caller.Admin = caller.IsAdmin()
+			if !caller.HasAnyAPIAccess() {
+				respond.Error(w, http.StatusForbidden, errors.New("API token lacks required PBS permissions"))
+				return
+			}
+			r.Header.Set(TokenAuthIDHeader, token.AuthID)
+			next.ServeHTTP(w, r.WithContext(v1api.WithCaller(r.Context(), caller)))
+			return
+		}
+		if IsLocalhost(r) {
+			caller := v1api.Caller{Identity: "localhost", Admin: true}
+			next.ServeHTTP(w, r.WithContext(v1api.WithCaller(r.Context(), caller)))
+			return
+		}
+		if !admitTicketAdmin(w, r) {
+			return
+		}
+		caller := v1api.Caller{
+			Identity: "ticket:" + r.Header.Get(TokenUserHeader),
+			Admin:    true,
+		}
+		next.ServeHTTP(w, r.WithContext(v1api.WithCaller(r.Context(), caller)))
+	}))
+}
+
+// SetPBSAPITokenPermissionsVerifier replaces the permission-fetching token verifier and returns a restore function.
+func SetPBSAPITokenPermissionsVerifier(verify func(ctx context.Context, token PBSAPIToken) (map[string]map[string]bool, error)) func() {
+	previous := verifyPBSAPITokenPermissions
+	verifyPBSAPITokenPermissions = verify
+	tokenCacheMu.Lock()
+	tokenPermCache = map[string]tokenPermEntry{}
+	tokenCacheMu.Unlock()
+	return func() {
+		verifyPBSAPITokenPermissions = previous
+		tokenCacheMu.Lock()
+		tokenPermCache = map[string]tokenPermEntry{}
 		tokenCacheMu.Unlock()
 	}
 }
