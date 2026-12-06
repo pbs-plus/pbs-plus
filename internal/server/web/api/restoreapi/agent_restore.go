@@ -318,7 +318,7 @@ func AgentRestoreCreateHandler(
 
 func AgentRestoreStatusHandler(app *application.Runtime) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet {
+		if r.Method != http.MethodGet && r.Method != http.MethodDelete {
 			respond.MethodNotAllowed(w, r)
 			return
 		}
@@ -332,6 +332,37 @@ func AgentRestoreStatusHandler(app *application.Runtime) http.HandlerFunc {
 		restoreID := strings.TrimSpace(r.PathValue("restore"))
 		if err := validate.ValidateJobId(restoreID); err != nil {
 			respond.Error(w, http.StatusBadRequest, err)
+			return
+		}
+
+		if r.Method == http.MethodDelete {
+			if !strings.HasPrefix(restoreID, "k8s-rr-") {
+				respond.Error(w, http.StatusForbidden, errors.New("only operator-managed restore jobs may be deleted via agent API"))
+				return
+			}
+			restore, err := app.Restore.GetRestore(restoreID)
+			if err != nil {
+				if errors.Is(err, coredb.ErrRestoreNotFound) || errors.Is(err, sql.ErrNoRows) {
+					respondJSONOK(w, map[string]string{"id": restoreID})
+					return
+				}
+				respond.WriteErrorResponse(w, err)
+				return
+			}
+			if !restore.DestTarget.IsAgent() || restore.DestTarget.AgentHost.Name != authHostname {
+				respond.Error(w, http.StatusForbidden, fmt.Errorf("restore job %q does not belong to authenticated agent %q", restoreID, authHostname))
+				return
+			}
+			resp := agentRestoreResponseFromJob(app, r.Context(), restore)
+			if resp.JobStatus == "running" {
+				respond.Error(w, http.StatusConflict, fmt.Errorf("restore job %q is still running", restoreID))
+				return
+			}
+			if err := app.Restore.DeleteRestore(restoreID); err != nil {
+				respond.WriteErrorResponse(w, err)
+				return
+			}
+			respondJSONOK(w, map[string]string{"id": restoreID})
 			return
 		}
 

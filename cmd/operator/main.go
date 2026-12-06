@@ -62,7 +62,7 @@ func main() {
 
 func runWorkerCLI(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("worker", flag.ExitOnError)
-	mode := fs.String("mode", operator.WorkerModePVC, "Worker mode (pvc or database)")
+	mode := fs.String("mode", operator.WorkerModePVC, "Worker mode (pvc, database, pvc-restore, or database-restore)")
 	relayAddr := fs.String("relay-addr", "", "Operator internal TLS relay address (host:port)")
 	relayCAFP := fs.String("relay-ca-fingerprint", "", "Expected SHA-256 hex fingerprint of operator relay certificate")
 	backupID := fs.String("backup-id", "", "PBS Plus backup job ID")

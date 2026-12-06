@@ -236,4 +236,37 @@ func TestAgentRestoreCreateAndStatusEndpoints(t *testing.T) {
 	if rrStatForeign.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 for cross-cluster status GET, got %d", rrStatForeign.Code)
 	}
+
+	// 7. DELETE enforces prefix + cluster ownership, deletes job, and is idempotent.
+	delReq := func(agent, id string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodDelete, "/plus/agent/restore/"+id, nil)
+		req.SetPathValue("restore", id)
+		req.Header.Set("X-PBS-Authenticated-Agent", agent)
+		rec := httptest.NewRecorder()
+		statusH.ServeHTTP(rec, req)
+		return rec
+	}
+
+	if rec := delReq("cluster-a", "manual-job"); rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 deleting non-k8s-rr job, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if rec := delReq("cluster-b", "k8s-rr-same-ns"); rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 deleting foreign cluster job, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if rec := delReq("cluster-a", "k8s-rr-same-ns"); rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 deleting owned k8s-rr job, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	reqAfterDel := httptest.NewRequest(http.MethodGet, "/plus/agent/restore/k8s-rr-same-ns", nil)
+	reqAfterDel.SetPathValue("restore", "k8s-rr-same-ns")
+	reqAfterDel.Header.Set("X-PBS-Authenticated-Agent", "cluster-a")
+	rrAfterDel := httptest.NewRecorder()
+	statusH.ServeHTTP(rrAfterDel, reqAfterDel)
+	if rrAfterDel.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 after DELETE, got %d: %s", rrAfterDel.Code, rrAfterDel.Body.String())
+	}
+
+	if rec := delReq("cluster-a", "k8s-rr-same-ns"); rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on idempotent repeat DELETE, got %d: %s", rec.Code, rec.Body.String())
+	}
 }

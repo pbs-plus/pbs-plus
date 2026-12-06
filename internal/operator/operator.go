@@ -187,6 +187,7 @@ func (o *Operator) runController(ctx context.Context) error {
 		CertSecret:        o.config.CertSecret,
 		Version:           o.config.Version,
 	})
+	defer identity.Close()
 
 	if err := waitUntilIdentityReady(ctx, identity); err != nil {
 		return err
@@ -340,7 +341,7 @@ func (o *Operator) runController(ctx context.Context) error {
 	})
 	if restoreReqCtrl != nil {
 		wg.Go(func() {
-			restoreReqCtrl.Run(ctx, 1)
+			restoreReqCtrl.Run(ctx, 4)
 		})
 	}
 	wg.Go(func() {

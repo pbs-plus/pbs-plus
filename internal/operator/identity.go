@@ -77,13 +77,15 @@ type IdentityConfig struct {
 type IdentityManager struct {
 	cfg IdentityConfig
 
-	mu          sync.RWMutex
-	serverHost  string
-	caPEM       []byte
-	legacyCAPEM []byte
-	certPEM     []byte
-	keyPEM      []byte
-	tlsConfig   *tls.Config
+	mu            sync.RWMutex
+	serverHost    string
+	caPEM         []byte
+	legacyCAPEM   []byte
+	certPEM       []byte
+	keyPEM        []byte
+	tlsConfig     *tls.Config
+	httpClient    *http.Client
+	httpTransport *http.Transport
 }
 
 func NewIdentityManager(cfg IdentityConfig) *IdentityManager {
@@ -127,6 +129,38 @@ func (m *IdentityManager) TLSConfig() (*tls.Config, error) {
 		return nil, errors.New("TLS identity not initialized")
 	}
 	return cfg.Clone(), nil
+}
+
+// Close closes any idle HTTP keep-alive connections held by IdentityManager.
+func (m *IdentityManager) Close() {
+	m.mu.RLock()
+	tr := m.httpTransport
+	m.mu.RUnlock()
+	if tr != nil {
+		tr.CloseIdleConnections()
+	}
+}
+
+func (m *IdentityManager) setTLSConfigLocked(tlsCfg *tls.Config) {
+	if m.httpTransport != nil {
+		m.httpTransport.CloseIdleConnections()
+	}
+	m.tlsConfig = tlsCfg
+	if tlsCfg == nil {
+		m.httpTransport = nil
+		m.httpClient = nil
+		return
+	}
+	tr := &http.Transport{
+		TLSClientConfig: tlsCfg.Clone(),
+		MaxIdleConns:    10,
+		IdleConnTimeout: 60 * time.Second,
+	}
+	m.httpTransport = tr
+	m.httpClient = &http.Client{
+		Timeout:   30 * time.Second,
+		Transport: tr,
+	}
 }
 
 // EnsureReady loads an existing mTLS identity from the cert Secret or bootstraps a new one.
@@ -198,11 +232,13 @@ func (m *IdentityManager) Bootstrap(ctx context.Context) error {
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+token)
 
+	tr := &http.Transport{
+		TLSClientConfig: bootstrapTLSConfig(caFingerprint),
+	}
+	defer tr.CloseIdleConnections()
 	httpClient := &http.Client{
-		Timeout: 30 * time.Second,
-		Transport: &http.Transport{
-			TLSClientConfig: bootstrapTLSConfig(caFingerprint),
-		},
+		Timeout:   30 * time.Second,
+		Transport: tr,
 	}
 
 	resp, err := httpClient.Do(req)
@@ -250,7 +286,7 @@ func (m *IdentityManager) Bootstrap(ctx context.Context) error {
 	m.legacyCAPEM = nil
 	m.certPEM = certPEM
 	m.keyPEM = keyPEM
-	m.tlsConfig = tlsCfg
+	m.setTLSConfigLocked(tlsCfg)
 	m.mu.Unlock()
 
 	log.Info("operator bootstrapped with PBS Plus", "cluster", m.cfg.ClusterName, "server", host)
@@ -260,7 +296,7 @@ func (m *IdentityManager) Bootstrap(ctx context.Context) error {
 // ClearAndRebootstrap deletes the cached cert Secret and re-bootstraps from the bootstrap Secret.
 func (m *IdentityManager) ClearAndRebootstrap(ctx context.Context) error {
 	m.mu.Lock()
-	m.tlsConfig = nil
+	m.setTLSConfigLocked(nil)
 	m.certPEM = nil
 	m.keyPEM = nil
 	m.caPEM = nil
@@ -366,7 +402,7 @@ func (m *IdentityManager) renew(ctx context.Context, drives []fswire.DriveInfo) 
 	m.legacyCAPEM = legacyCA
 	m.certPEM = certPEM
 	m.keyPEM = keyPEM
-	m.tlsConfig = tlsCfg
+	m.setTLSConfigLocked(tlsCfg)
 	m.mu.Unlock()
 
 	log.Info("operator certificate renewed successfully")
@@ -440,15 +476,20 @@ func (m *IdentityManager) GetAgentRestoreStatus(ctx context.Context, restoreID s
 	return resp, nil
 }
 
-func (m *IdentityManager) doAgentHTTP(ctx context.Context, method, path string, body []byte, out any) error {
-	tlsCfg, err := m.TLSConfig()
-	if err != nil {
-		return err
-	}
+// DeleteAgentRestore deletes a finished operator-managed restore job on PBS Plus.
+func (m *IdentityManager) DeleteAgentRestore(ctx context.Context, restoreID string) error {
+	path := "/plus/agent/restore/" + url.PathEscape(restoreID)
+	return m.doAgentHTTP(ctx, http.MethodDelete, path, nil, nil)
+}
 
+func (m *IdentityManager) doAgentHTTP(ctx context.Context, method, path string, body []byte, out any) error {
 	m.mu.RLock()
+	client := m.httpClient
 	host := m.serverHost
 	m.mu.RUnlock()
+	if client == nil {
+		return errors.New("TLS identity not initialized")
+	}
 
 	endpoint := fmt.Sprintf("https://%s%s", joinHostPort(host, m.cfg.AgentAPIPort), path)
 	req, err := http.NewRequestWithContext(ctx, method, endpoint, bytes.NewReader(body))
@@ -458,13 +499,6 @@ func (m *IdentityManager) doAgentHTTP(ctx context.Context, method, path string, 
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-PBS-Agent", m.cfg.ClusterName)
 	req.Header.Set("X-PBS-Plus-Version", m.cfg.Version)
-
-	client := &http.Client{
-		Timeout: 30 * time.Second,
-		Transport: &http.Transport{
-			TLSClientConfig: tlsCfg,
-		},
-	}
 
 	resp, err := client.Do(req)
 	if err != nil {
@@ -557,7 +591,7 @@ func (m *IdentityManager) loadCertSecret(ctx context.Context) (bool, error) {
 	m.legacyCAPEM = legacyCA
 	m.certPEM = certPEM
 	m.keyPEM = keyPEM
-	m.tlsConfig = tlsCfg
+	m.setTLSConfigLocked(tlsCfg)
 	m.mu.Unlock()
 
 	return true, nil

@@ -900,7 +900,13 @@ EOF
 
 wait_for "RestoreRequest cross-ns-denied Failed" 60 rr_phase other-app cross-ns-denied Failed
 kubectl delete namespace other-app --wait=true
-echo "  PASS: GitOps RestoreRequest CRD (RWX PVC, PG DB, and cross-namespace isolation) succeeded"
+
+no_gitops_restore_jobs() {
+	[ -z "$(api_get "/api2/json/d2d/restore" | jq -r '.data[]?.id // empty' | grep '^k8s-rr-' || true)" ]
+}
+wait_for "zero temporary k8s-rr-* restore jobs remain in PBS Plus" 15 no_gitops_restore_jobs
+
+echo "  PASS: GitOps RestoreRequest CRD (RWX PVC, PG DB, cross-namespace isolation, and job auto-cleanup) succeeded"
 assert_no_orphans
 
 log_step "11. Verify operator restarts cleanly from persisted cert Secret without bootstrap Secret"

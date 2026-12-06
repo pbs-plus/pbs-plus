@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/pbs-plus/pbs-plus/internal/log"
@@ -20,7 +21,6 @@ import (
 )
 
 const (
-	RestorePhasePending   = "Pending"
 	RestorePhaseRunning   = "Running"
 	RestorePhaseSucceeded = "Succeeded"
 	RestorePhaseFailed    = "Failed"
@@ -150,17 +150,20 @@ type RestoreRequestClient interface {
 	ClusterName() string
 	TriggerAgentRestore(ctx context.Context, req AgentRestoreRequest) (AgentRestoreResponse, error)
 	GetAgentRestoreStatus(ctx context.Context, restoreID string) (AgentRestoreResponse, error)
+	DeleteAgentRestore(ctx context.Context, restoreID string) error
 }
 
 // RestoreRequestController reconciles GitOps RestoreRequest CRs as strictly one-shot restore operations.
 type RestoreRequestController struct {
-	lister        cache.GenericLister
-	dynamicClient dynamic.Interface
-	targets       *TargetTracker
-	client        RestoreRequestClient
-	isConnected   func() bool
-	queue         workqueue.TypedRateLimitingInterface[string]
-	pollInterval  time.Duration
+	lister          cache.GenericLister
+	dynamicClient   dynamic.Interface
+	targets         *TargetTracker
+	client          RestoreRequestClient
+	isConnected     func() bool
+	queue           workqueue.TypedRateLimitingInterface[string]
+	pollInterval    time.Duration
+	maxPollDuration time.Duration
+	stopOnce        sync.Once
 }
 
 // NewRestoreRequestController constructs a controller for RestoreRequest custom resources.
@@ -172,13 +175,14 @@ func NewRestoreRequestController(
 	isConnected func() bool,
 ) *RestoreRequestController {
 	return &RestoreRequestController{
-		lister:        lister,
-		dynamicClient: dynamicClient,
-		targets:       targets,
-		client:        client,
-		isConnected:   isConnected,
-		queue:         workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[string]()),
-		pollInterval:  3 * time.Second,
+		lister:          lister,
+		dynamicClient:   dynamicClient,
+		targets:         targets,
+		client:          client,
+		isConnected:     isConnected,
+		queue:           workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[string]()),
+		pollInterval:    3 * time.Second,
+		maxPollDuration: 12 * time.Hour,
 	}
 }
 
@@ -216,19 +220,26 @@ func (c *RestoreRequestController) enqueueObj(obj any) {
 	c.queue.Add(key)
 }
 
-// Run processes RestoreRequest events until ctx is canceled.
+// Run processes RestoreRequest events until ctx is canceled and waits for workers to exit.
 func (c *RestoreRequestController) Run(ctx context.Context, workers int) {
-	defer c.queue.ShutDown()
 	if workers <= 0 {
 		workers = 1
 	}
+	defer c.stopOnce.Do(c.queue.ShutDown)
+
+	go func() {
+		<-ctx.Done()
+		c.stopOnce.Do(c.queue.ShutDown)
+	}()
+
+	var wg sync.WaitGroup
 	for range workers {
-		go func() {
+		wg.Go(func() {
 			for c.processNextWorkItem(ctx) {
 			}
-		}()
+		})
 	}
-	<-ctx.Done()
+	wg.Wait()
 }
 
 func (c *RestoreRequestController) processNextWorkItem(ctx context.Context) bool {
@@ -406,10 +417,53 @@ func (c *RestoreRequestController) pollUntilDone(ctx context.Context, info Resto
 	if pollInterval <= 0 {
 		pollInterval = 3 * time.Second
 	}
+	maxDur := c.maxPollDuration
+	if maxDur <= 0 {
+		maxDur = 12 * time.Hour
+	}
+	deadline := time.Now().Add(maxDur)
+	if startTime != "" {
+		if parsed, err := time.Parse(time.RFC3339, startTime); err == nil {
+			deadline = parsed.Add(maxDur)
+		}
+	}
+
+	ticker := time.NewTicker(pollInterval)
+	defer ticker.Stop()
 
 	for {
+		if c.lister != nil && info.Namespace != "" && info.Name != "" {
+			if _, getErr := c.lister.ByNamespace(info.Namespace).Get(info.Name); k8serrors.IsNotFound(getErr) {
+				return nil
+			}
+		}
+
 		resp, err := c.client.GetAgentRestoreStatus(ctx, jobID)
-		if err == nil {
+		if err != nil {
+			errLower := strings.ToLower(err.Error())
+			if strings.Contains(err.Error(), "status 404") || strings.Contains(errLower, "restore job not found") {
+				return c.updateStatus(ctx, info, restoreStatusUpdate{
+					phase:     RestorePhaseFailed,
+					jobID:     jobID,
+					snapshot:  snap,
+					upid:      upid,
+					startTime: startTime,
+					message:   fmt.Sprintf("restore job %s not found on PBS Plus: %s", jobID, err.Error()),
+					done:      true,
+				})
+			}
+			if time.Now().After(deadline) {
+				return c.updateStatus(ctx, info, restoreStatusUpdate{
+					phase:     RestorePhaseFailed,
+					jobID:     jobID,
+					snapshot:  snap,
+					upid:      upid,
+					startTime: startTime,
+					message:   "timed out polling restore job on PBS Plus: " + err.Error(),
+					done:      true,
+				})
+			}
+		} else {
 			if resp.Snapshot != "" {
 				snap = resp.Snapshot
 			}
@@ -422,24 +476,34 @@ func (c *RestoreRequestController) pollUntilDone(ctx context.Context, info Resto
 				strings.HasPrefix(resp.State, "QUEUED:") ||
 				strings.HasPrefix(resp.State, "RUNNING:")
 			if !running {
+				phase := RestorePhaseFailed
+				msg := fmt.Sprintf("restore finished with state: %s", resp.State)
 				if resp.State == "OK" {
-					return c.updateStatus(ctx, info, restoreStatusUpdate{
-						phase:     RestorePhaseSucceeded,
-						jobID:     jobID,
-						snapshot:  snap,
-						upid:      upid,
-						startTime: startTime,
-						message:   "restore completed successfully",
-						done:      true,
-					})
+					phase = RestorePhaseSucceeded
+					msg = "restore completed successfully"
 				}
+				if err := c.updateStatus(ctx, info, restoreStatusUpdate{
+					phase:     phase,
+					jobID:     jobID,
+					snapshot:  snap,
+					upid:      upid,
+					startTime: startTime,
+					message:   msg,
+					done:      true,
+				}); err != nil {
+					return err
+				}
+				c.cleanupAgentRestore(ctx, jobID)
+				return nil
+			}
+			if time.Now().After(deadline) {
 				return c.updateStatus(ctx, info, restoreStatusUpdate{
 					phase:     RestorePhaseFailed,
 					jobID:     jobID,
 					snapshot:  snap,
 					upid:      upid,
 					startTime: startTime,
-					message:   fmt.Sprintf("restore finished with state: %s", resp.State),
+					message:   "timed out waiting for restore job to finish",
 					done:      true,
 				})
 			}
@@ -448,8 +512,23 @@ func (c *RestoreRequestController) pollUntilDone(ctx context.Context, info Resto
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(pollInterval):
+		case <-ticker.C:
 		}
+	}
+}
+
+func (c *RestoreRequestController) cleanupAgentRestore(ctx context.Context, jobID string) {
+	if c.client == nil || jobID == "" {
+		return
+	}
+	baseCtx := ctx
+	if baseCtx.Err() != nil {
+		baseCtx = context.Background()
+	}
+	delCtx, cancel := context.WithTimeout(baseCtx, 15*time.Second)
+	defer cancel()
+	if err := c.client.DeleteAgentRestore(delCtx, jobID); err != nil {
+		log.Warn("failed cleaning up finished GitOps restore job on PBS Plus", "restoreID", jobID, "error", err.Error())
 	}
 }
 

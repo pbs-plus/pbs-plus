@@ -2,6 +2,7 @@ package operator
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"sync"
@@ -18,11 +19,14 @@ import (
 )
 
 type fakeRestoreRequestClient struct {
-	cluster  string
-	mu       sync.Mutex
-	triggers []AgentRestoreRequest
-	statuses []AgentRestoreResponse
-	statusIx int
+	cluster   string
+	mu        sync.Mutex
+	triggers  []AgentRestoreRequest
+	statuses  []AgentRestoreResponse
+	statusErr error
+	deleted   []string
+	statusIx  int
+	statusCnt int
 }
 
 func (f *fakeRestoreRequestClient) ClusterName() string { return f.cluster }
@@ -42,6 +46,10 @@ func (f *fakeRestoreRequestClient) TriggerAgentRestore(_ context.Context, req Ag
 func (f *fakeRestoreRequestClient) GetAgentRestoreStatus(_ context.Context, restoreID string) (AgentRestoreResponse, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.statusCnt++
+	if f.statusErr != nil {
+		return AgentRestoreResponse{}, f.statusErr
+	}
 	if f.statusIx < len(f.statuses) {
 		r := f.statuses[f.statusIx]
 		f.statusIx++
@@ -54,6 +62,13 @@ func (f *fakeRestoreRequestClient) GetAgentRestoreStatus(_ context.Context, rest
 		State:     "OK",
 		JobStatus: "idle",
 	}, nil
+}
+
+func (f *fakeRestoreRequestClient) DeleteAgentRestore(_ context.Context, restoreID string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.deleted = append(f.deleted, restoreID)
+	return nil
 }
 
 func TestParseRestoreRequestAndNamespaceAllowlist(t *testing.T) {
@@ -298,11 +313,182 @@ func TestRestoreRequestControllerLifecycleIsolationAndOneShot(t *testing.T) {
 
 	client.mu.Lock()
 	triggerCount := len(client.triggers)
+	deleted := slices.Clone(client.deleted)
 	client.mu.Unlock()
 	if triggerCount != 1 {
 		t.Fatalf("expected exactly 1 TriggerAgentRestore (ignoring Succeeded & cross-ns denied), got %d", triggerCount)
 	}
+	wantJobID := restoreRequestJobID("uid-ok-1", "app/restore-pvc-ok")
+	if !slices.Contains(deleted, wantJobID) {
+		t.Fatalf("expected finished job %q to be auto-deleted on PBS Plus, deleted=%v", wantJobID, deleted)
+	}
 
 	cancel()
 	<-done
+}
+
+func TestRestoreRequestController404AndDeletedWhileRunning(t *testing.T) {
+	scheme := runtime.NewScheme()
+
+	// Case 1: Resumed Running CR whose restore job is missing (404) on PBS Plus fails immediately without deleting.
+	t.Run("missing_404_fails_fast", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+
+		rrRunning := &unstructured.Unstructured{
+			Object: map[string]any{
+				"apiVersion": "pbs-plus.io/v1alpha1",
+				"kind":       "RestoreRequest",
+				"metadata": map[string]any{
+					"name":      "resumed-missing",
+					"namespace": "app",
+					"uid":       "uid-404",
+				},
+				"spec": map[string]any{
+					"targetRef": map[string]any{"kind": "PersistentVolumeClaim", "name": "data-pvc"},
+					"source":    map[string]any{"store": "test"},
+				},
+				"status": map[string]any{
+					"phase":        RestorePhaseRunning,
+					"restoreJobID": "k8s-rr-missing",
+				},
+			},
+		}
+
+		dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(scheme, map[schema.GroupVersionResource]string{
+			RestoreRequestGVR: "RestoreRequestList",
+		}, rrRunning)
+		client := &fakeRestoreRequestClient{
+			cluster:   "kind-e2e",
+			statusErr: errors.New("server returned status 404 for /plus/agent/restore/k8s-rr-missing: restore job not found"),
+		}
+
+		dynFactory := dynamicinformer.NewFilteredDynamicSharedInformerFactory(dyn, 0, metav1.NamespaceAll, nil)
+		rrInformer := dynFactory.ForResource(RestoreRequestGVR)
+		ctrl := NewRestoreRequestController(rrInformer.Lister(), dyn, NewTargetTracker(nil, nil), client, func() bool { return true })
+		ctrl.pollInterval = 10 * time.Millisecond
+		if _, err := rrInformer.Informer().AddEventHandler(ctrl.EventHandler()); err != nil {
+			t.Fatal(err)
+		}
+
+		dynFactory.Start(ctx.Done())
+		done := make(chan struct{})
+		go func() {
+			ctrl.Run(ctx, 2)
+			close(done)
+		}()
+
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			obj, err := dyn.Resource(RestoreRequestGVR).Namespace("app").Get(ctx, "resumed-missing", metav1.GetOptions{})
+			if err == nil {
+				phase, _, _ := unstructured.NestedString(obj.Object, "status", "phase")
+				if phase == RestorePhaseFailed {
+					client.mu.Lock()
+					delCount := len(client.deleted)
+					client.mu.Unlock()
+					if delCount != 0 {
+						t.Fatalf("did not expect DeleteAgentRestore on 404, got %v", client.deleted)
+					}
+					cancel()
+					<-done
+					return
+				}
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		t.Fatal("timed out waiting for resumed 404 RestoreRequest to transition to Failed")
+	})
+
+	// Case 2: Deleting a Running RestoreRequest exits pollUntilDone and shuts down workers cleanly.
+	t.Run("deleted_cr_stops_polling", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+
+		rrRunning := &unstructured.Unstructured{
+			Object: map[string]any{
+				"apiVersion": "pbs-plus.io/v1alpha1",
+				"kind":       "RestoreRequest",
+				"metadata": map[string]any{
+					"name":      "running-deleted",
+					"namespace": "app",
+					"uid":       "uid-del",
+				},
+				"spec": map[string]any{
+					"targetRef": map[string]any{"kind": "PersistentVolumeClaim", "name": "data-pvc"},
+					"source":    map[string]any{"store": "test"},
+				},
+				"status": map[string]any{
+					"phase":        RestorePhaseRunning,
+					"restoreJobID": "k8s-rr-deleted",
+				},
+			},
+		}
+
+		dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(scheme, map[schema.GroupVersionResource]string{
+			RestoreRequestGVR: "RestoreRequestList",
+		}, rrRunning)
+		// Keep statuses running on every call so only CR deletion can exit pollUntilDone without ctx cancel.
+		client := &fakeRestoreRequestClient{
+			cluster: "kind-e2e",
+			statuses: []AgentRestoreResponse{
+				{ID: "k8s-rr-deleted", JobStatus: "running", State: "RUNNING:UPID"},
+			},
+		}
+
+		// Override statuses slice growth by making statusIx wrap or use statusErr=nil with custom long slice.
+		for range 100 {
+			client.statuses = append(client.statuses, AgentRestoreResponse{ID: "k8s-rr-deleted", JobStatus: "running", State: "RUNNING:UPID"})
+		}
+
+		dynFactory := dynamicinformer.NewFilteredDynamicSharedInformerFactory(dyn, 0, metav1.NamespaceAll, nil)
+		rrInformer := dynFactory.ForResource(RestoreRequestGVR)
+		ctrl := NewRestoreRequestController(rrInformer.Lister(), dyn, NewTargetTracker(nil, nil), client, func() bool { return true })
+		ctrl.pollInterval = 15 * time.Millisecond
+		if _, err := rrInformer.Informer().AddEventHandler(ctrl.EventHandler()); err != nil {
+			t.Fatal(err)
+		}
+
+		dynFactory.Start(ctx.Done())
+		done := make(chan struct{})
+		go func() {
+			ctrl.Run(ctx, 1)
+			close(done)
+		}()
+
+		// Wait until at least one poll occurred, then delete the CR.
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			client.mu.Lock()
+			cnt := client.statusCnt
+			client.mu.Unlock()
+			if cnt >= 1 {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if err := dyn.Resource(RestoreRequestGVR).Namespace("app").Delete(ctx, "running-deleted", metav1.DeleteOptions{}); err != nil {
+			t.Fatal(err)
+		}
+
+		// Wait long enough for informer deletion cache sync + a poll tick, then verify Run exits immediately on cancel.
+		time.Sleep(80 * time.Millisecond)
+		client.mu.Lock()
+		beforeCancel := client.statusCnt
+		client.mu.Unlock()
+		time.Sleep(80 * time.Millisecond)
+		client.mu.Lock()
+		afterWait := client.statusCnt
+		client.mu.Unlock()
+		if afterWait-beforeCancel > 1 {
+			t.Fatalf("expected polling to stop after CR deletion, statusCnt went %d -> %d", beforeCancel, afterWait)
+		}
+
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Fatal("RestoreRequestController.Run did not shut down cleanly")
+		}
+	})
 }
