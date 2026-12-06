@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -28,7 +29,6 @@ import (
 	"github.com/pbs-plus/pbs-plus/internal/pxar"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 const (
@@ -215,7 +215,7 @@ func BuildWorkerPod(cfg WorkerPodConfig, opts WorkerPodOptions) *corev1.Pod {
 		},
 	}
 	if runAsUser == 0 {
-		secCtx.Capabilities.Add = []corev1.Capability{"DAC_READ_SEARCH"}
+		secCtx.Capabilities.Add = []corev1.Capability{"DAC_OVERRIDE"}
 	} else {
 		secCtx.RunAsNonRoot = new(true)
 	}
@@ -230,16 +230,14 @@ func BuildWorkerPod(cfg WorkerPodConfig, opts WorkerPodOptions) *corev1.Pod {
 	}
 
 	return &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      podName,
-			Namespace: opts.Namespace,
-			Labels: map[string]string{
-				ManagedByLabel: ManagedByValue,
-				ComponentLabel: "backup-worker",
-				SessionLabel:   opts.SessionHash,
-			},
-			Annotations: annotations,
+		Name:      podName,
+		Namespace: opts.Namespace,
+		Labels: map[string]string{
+			ManagedByLabel: ManagedByValue,
+			ComponentLabel: "backup-worker",
+			SessionLabel:   opts.SessionHash,
 		},
+		Annotations: annotations,
 		Spec: corev1.PodSpec{
 			AutomountServiceAccountToken: new(false),
 			RestartPolicy:                corev1.RestartPolicyNever,
@@ -287,24 +285,20 @@ func BuildWorkerPod(cfg WorkerPodConfig, opts WorkerPodOptions) *corev1.Pod {
 			Volumes: []corev1.Volume{
 				{
 					Name: "backup-volume",
-					VolumeSource: corev1.VolumeSource{
-						PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
-							ClaimName: opts.PVCName,
-							ReadOnly:  true,
-						},
+					PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
+						ClaimName: opts.PVCName,
+						ReadOnly:  true,
 					},
 				},
 				{
 					Name: "relay-token",
-					VolumeSource: corev1.VolumeSource{
-						Projected: &corev1.ProjectedVolumeSource{
-							Sources: []corev1.VolumeProjection{
-								{
-									ServiceAccountToken: &corev1.ServiceAccountTokenProjection{
-										Audience:          WorkerTokenAudience,
-										ExpirationSeconds: new(int64(3600)),
-										Path:              "token",
-									},
+					Projected: &corev1.ProjectedVolumeSource{
+						Sources: []corev1.VolumeProjection{
+							{
+								ServiceAccountToken: &corev1.ServiceAccountTokenProjection{
+									Audience:          WorkerTokenAudience,
+									ExpirationSeconds: new(int64(3600)),
+									Path:              "token",
 								},
 							},
 						},
@@ -514,19 +508,17 @@ func BuildPVCRestoreWorkerPod(cfg WorkerPodConfig, opts PVCRestoreWorkerPodOptio
 
 	podName := fmt.Sprintf("pbs-rs-%s", opts.SessionHash)
 	return &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      podName,
-			Namespace: opts.Namespace,
-			Labels: map[string]string{
-				ManagedByLabel: ManagedByValue,
-				ComponentLabel: "restore-worker",
-				SessionLabel:   opts.SessionHash,
-			},
-			Annotations: map[string]string{
-				RestoreIDAnnotation:      opts.RestoreID,
-				OriginalPVCAnnotation:    opts.Namespace + "/" + opts.PVCName,
-				SessionCreatedAnnotation: time.Now().UTC().Format(time.RFC3339),
-			},
+		Name:      podName,
+		Namespace: opts.Namespace,
+		Labels: map[string]string{
+			ManagedByLabel: ManagedByValue,
+			ComponentLabel: "restore-worker",
+			SessionLabel:   opts.SessionHash,
+		},
+		Annotations: map[string]string{
+			RestoreIDAnnotation:      opts.RestoreID,
+			OriginalPVCAnnotation:    opts.Namespace + "/" + opts.PVCName,
+			SessionCreatedAnnotation: time.Now().UTC().Format(time.RFC3339),
 		},
 		Spec: corev1.PodSpec{
 			AutomountServiceAccountToken: new(false),
@@ -575,14 +567,12 @@ func BuildPVCRestoreWorkerPod(cfg WorkerPodConfig, opts PVCRestoreWorkerPodOptio
 			Volumes: []corev1.Volume{
 				{
 					Name: "backup-volume",
-					VolumeSource: corev1.VolumeSource{
-						PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
-							ClaimName: opts.PVCName,
-							ReadOnly:  false,
-						},
+					PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
+						ClaimName: opts.PVCName,
+						ReadOnly:  false,
 					},
 				},
-				{Name: "tmp", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
+				{Name: "tmp", EmptyDir: &corev1.EmptyDirVolumeSource{}},
 				relayTokenVolume(),
 			},
 		},
@@ -592,15 +582,13 @@ func BuildPVCRestoreWorkerPod(cfg WorkerPodConfig, opts PVCRestoreWorkerPodOptio
 func relayTokenVolume() corev1.Volume {
 	return corev1.Volume{
 		Name: "relay-token",
-		VolumeSource: corev1.VolumeSource{
-			Projected: &corev1.ProjectedVolumeSource{
-				Sources: []corev1.VolumeProjection{
-					{
-						ServiceAccountToken: &corev1.ServiceAccountTokenProjection{
-							Audience:          WorkerTokenAudience,
-							ExpirationSeconds: new(int64(3600)),
-							Path:              "token",
-						},
+		Projected: &corev1.ProjectedVolumeSource{
+			Sources: []corev1.VolumeProjection{
+				{
+					ServiceAccountToken: &corev1.ServiceAccountTokenProjection{
+						Audience:          WorkerTokenAudience,
+						ExpirationSeconds: new(int64(3600)),
+						Path:              "token",
 					},
 				},
 			},
@@ -756,9 +744,7 @@ func buildDatabasePod(cfg WorkerPodConfig, target DatabaseTargetInfo, spec dbPod
 	}
 
 	labels := make(map[string]string, len(target.PodLabels)+3)
-	for k, v := range target.PodLabels {
-		labels[k] = v
-	}
+	maps.Copy(labels, target.PodLabels)
 	labels[ManagedByLabel] = ManagedByValue
 	labels[ComponentLabel] = spec.Component
 	labels[SessionLabel] = spec.SessionHash
@@ -820,12 +806,10 @@ func buildDatabasePod(cfg WorkerPodConfig, target DatabaseTargetInfo, spec dbPod
 
 	volumes := []corev1.Volume{
 		{Name: "staging", VolumeSource: stagingSource},
-		{Name: "tmp", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
+		{Name: "tmp", EmptyDir: &corev1.EmptyDirVolumeSource{}},
 		{
-			Name: "db-secret",
-			VolumeSource: corev1.VolumeSource{
-				Secret: &corev1.SecretVolumeSource{SecretName: spec.SecretName},
-			},
+			Name:   "db-secret",
+			Secret: &corev1.SecretVolumeSource{SecretName: spec.SecretName},
 		},
 		relayTokenVolume(),
 	}
@@ -837,10 +821,8 @@ func buildDatabasePod(cfg WorkerPodConfig, target DatabaseTargetInfo, spec dbPod
 			ReadOnly:  true,
 		})
 		volumes = append(volumes, corev1.Volume{
-			Name: "db-ca",
-			VolumeSource: corev1.VolumeSource{
-				Secret: &corev1.SecretVolumeSource{SecretName: target.CASecretName},
-			},
+			Name:   "db-ca",
+			Secret: &corev1.SecretVolumeSource{SecretName: target.CASecretName},
 		})
 	}
 
@@ -886,8 +868,8 @@ func buildDatabasePod(cfg WorkerPodConfig, target DatabaseTargetInfo, spec dbPod
 			ReadOnly:  true,
 		})
 		volumes = append(volumes, corev1.Volume{
-			Name:         "pbs-bin",
-			VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}},
+			Name:     "pbs-bin",
+			EmptyDir: &corev1.EmptyDirVolumeSource{},
 		})
 		initContainers = []corev1.Container{
 			{
@@ -904,12 +886,10 @@ func buildDatabasePod(cfg WorkerPodConfig, target DatabaseTargetInfo, spec dbPod
 	}
 
 	return &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:        spec.PodName,
-			Namespace:   target.Namespace,
-			Labels:      labels,
-			Annotations: spec.Annotations,
-		},
+		Name:        spec.PodName,
+		Namespace:   target.Namespace,
+		Labels:      labels,
+		Annotations: spec.Annotations,
 		Spec: corev1.PodSpec{
 			ServiceAccountName:           target.ServiceAccountName,
 			AutomountServiceAccountToken: new(false),

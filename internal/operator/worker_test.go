@@ -49,7 +49,7 @@ func TestBuildWorkerPodBoundsLabelsAndHardensSecurityContext(t *testing.T) {
 	if c.SecurityContext.AllowPrivilegeEscalation == nil || *c.SecurityContext.AllowPrivilegeEscalation {
 		t.Fatal("privilege escalation must be disabled")
 	}
-	if len(c.SecurityContext.Capabilities.Add) != 1 || c.SecurityContext.Capabilities.Add[0] != "DAC_READ_SEARCH" {
+	if len(c.SecurityContext.Capabilities.Add) != 1 || c.SecurityContext.Capabilities.Add[0] != "DAC_OVERRIDE" {
 		t.Fatalf("unexpected added capabilities: %+v", c.SecurityContext.Capabilities.Add)
 	}
 
@@ -60,7 +60,7 @@ func TestBuildWorkerPodBoundsLabelsAndHardensSecurityContext(t *testing.T) {
 		t.Fatal("PVC volume source must be read-only")
 	}
 
-	// Verify non-root PSS override drops CAP_DAC_READ_SEARCH and sets RunAsNonRoot + FSGroup.
+	// Verify non-root PSS override drops CAP_DAC_OVERRIDE and sets RunAsNonRoot + FSGroup.
 	nonRootPod := BuildWorkerPod(WorkerPodConfig{
 		Image:              "ghcr.io/pbs-plus/pbs-plus-operator:v1.0.0",
 		RelayAdvertiseAddr: "pbs-plus-operator.pbs-plus-operator.svc:9443",

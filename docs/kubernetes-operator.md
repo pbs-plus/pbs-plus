@@ -335,7 +335,7 @@ spec:
 | `--pg-worker-image`                | `""` (falls back to `--worker-image`)               | Optional default worker image for PostgreSQL `DatabaseBackupTarget`s        |
 | `--mysql-worker-image`             | `""` (falls back to `--worker-image`)               | Optional default worker image for MySQL `DatabaseBackupTarget`s             |
 | `--mariadb-worker-image`           | `""` (falls back to `--worker-image`)               | Optional default worker image for MariaDB `DatabaseBackupTarget`s           |
-| `--worker-run-as-user`             | `""` (UID 0 with `CAP_DAC_READ_SEARCH` only)        | Set a non-zero UID for `restricted` Pod Security Standard namespaces        |
+| `--worker-run-as-user`             | `""` (UID 0 with `CAP_DAC_OVERRIDE` only)           | Set a non-zero UID for `restricted` Pod Security Standard namespaces        |
 | `--worker-fs-group`                | `""`                                                | Optional `fsGroup` for worker pods                                          |
 | `--worker-active-deadline-seconds` | `43200` (12h)                                       | Safety cap on ephemeral worker pod runtime                                  |
 | `--relay-addr`                     | `:9443`                                             | Listen address for internal worker TLS relay                                |

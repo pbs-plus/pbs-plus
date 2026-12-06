@@ -181,7 +181,7 @@ func runControllerCLI(ctx context.Context, args []string) error {
 	pgWorkerImage := fs.String("pg-worker-image", "", "Optional default container image for PostgreSQL database backup workers")
 	mysqlWorkerImage := fs.String("mysql-worker-image", "", "Optional default container image for MySQL database backup workers")
 	mariadbWorkerImage := fs.String("mariadb-worker-image", "", "Optional default container image for MariaDB database backup workers")
-	workerRunAsUser := fs.String("worker-run-as-user", "", "Optional numeric UID for worker pods (default 0 with CAP_DAC_READ_SEARCH only)")
+	workerRunAsUser := fs.String("worker-run-as-user", "", "Optional numeric UID for worker pods (default 0 with CAP_DAC_OVERRIDE only, allowed by the baseline Pod Security Standard)")
 	workerFSGroup := fs.String("worker-fs-group", "", "Optional numeric fsGroup for worker pods")
 	workerDeadline := fs.Int64("worker-active-deadline-seconds", 12*3600, "Maximum lifetime in seconds for an ephemeral backup worker pod")
 	relayAddr := fs.String("relay-addr", ":9443", "Bind address for internal worker TLS relay")
