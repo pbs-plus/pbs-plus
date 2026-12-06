@@ -65,6 +65,7 @@ func Run(appCtx, serveCtx context.Context, app *application.Runtime) (*Services,
 	if err != nil {
 		return nil, fmt.Errorf("failed to generate local CA and server cert: %w", err)
 	}
+	go watchCARotation(serveCtx, app)
 
 	// Initialize token manager
 	tokenManager, err := crypto.NewTokenManager(crypto.TokenConfig{
@@ -173,6 +174,22 @@ func Run(appCtx, serveCtx context.Context, app *application.Runtime) (*Services,
 		Engine:    engine,
 		MountDone: mountDone,
 	}, nil
+}
+
+// watchCARotation re-runs CA validation so rotation starts inside the grace window without a restart.
+func watchCARotation(ctx context.Context, app *application.Runtime) {
+	ticker := time.NewTicker(6 * time.Hour)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if err := app.CertManager.Validate(); err != nil {
+				log.Error(err, "periodic CA validation failed")
+			}
+		}
+	}
 }
 
 func registerWorkflows(engine *jobs.Engine, app *application.Runtime) error {

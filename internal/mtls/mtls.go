@@ -27,8 +27,18 @@ var currentTLSCAs = atomic.Pointer[x509.CertPool]{}
 var lastTLSTimestamp atomic.Int64
 
 func updateServerCurrentCerts(serverCertFile, serverKeyFile, caFile, prevCaFile string) error {
-	if err := mustExist(serverCertFile, serverKeyFile, caFile); err != nil {
+	cert, pool, err := loadServerCerts(serverCertFile, serverKeyFile, caFile, prevCaFile)
+	if err != nil {
 		return err
+	}
+	currentTLSCert.Store(cert)
+	currentTLSCAs.Store(pool)
+	return nil
+}
+
+func loadServerCerts(serverCertFile, serverKeyFile, caFile, prevCaFile string) (*tls.Certificate, *x509.CertPool, error) {
+	if err := mustExist(serverCertFile, serverKeyFile, caFile); err != nil {
+		return nil, nil, err
 	}
 
 	invalidPrevCA := false
@@ -39,24 +49,25 @@ func updateServerCurrentCerts(serverCertFile, serverKeyFile, caFile, prevCaFile 
 	}
 	cert, err := tls.LoadX509KeyPair(serverCertFile, serverKeyFile)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 
 	activeCA, err := os.ReadFile(caFile)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 
 	caBlock, _ := pem.Decode(activeCA)
 	if caBlock != nil {
 		cert.Certificate = append(cert.Certificate, caBlock.Bytes)
 	}
-
-	currentTLSCert.Store(&cert)
+	if !invalidPrevCA {
+		cert.Certificate = append(cert.Certificate, rotationChain(CrossCAPath(caFile), prevCaFile)...)
+	}
 
 	pool := x509.NewCertPool()
 	if !pool.AppendCertsFromPEM(activeCA) {
-		return fmt.Errorf("certs failed to append")
+		return nil, nil, fmt.Errorf("certs failed to append")
 	}
 	if !invalidPrevCA {
 		prev, err := os.ReadFile(prevCaFile)
@@ -65,9 +76,27 @@ func updateServerCurrentCerts(serverCertFile, serverKeyFile, caFile, prevCaFile 
 		}
 	}
 
-	currentTLSCAs.Store(pool)
+	return &cert, pool, nil
+}
 
-	return nil
+func rotationChain(crossFile, prevCaFile string) [][]byte {
+	var chain [][]byte
+	for _, p := range []string{crossFile, prevCaFile} {
+		data, err := os.ReadFile(p)
+		if err != nil {
+			continue
+		}
+		block, _ := pem.Decode(data)
+		if block == nil || block.Type != "CERTIFICATE" {
+			continue
+		}
+		parsed, err := x509.ParseCertificate(block.Bytes)
+		if err != nil || time.Now().After(parsed.NotAfter) {
+			continue
+		}
+		chain = append(chain, block.Bytes)
+	}
+	return chain
 }
 
 func getCurrentServerTLSCerts(serverCertFile, serverKeyFile, caFile, prevCaFile string) (*tls.Certificate, *x509.CertPool) {
@@ -304,37 +333,121 @@ func EnsureLocalCA(outDir, org, caCN string, keySize, validDays int) (caCertPath
 
 	caCertPath = filepath.Join(outDir, filepath.Base(conf.AgentTLSCACertFile))
 	caKeyPath = filepath.Join(outDir, filepath.Base(conf.AgentTLSCAKeyFile))
-	prevCACert := filepath.Join(outDir, filepath.Base(conf.AgentTLSPrevCAKeyFile))
+	prevCertPath := filepath.Join(outDir, filepath.Base(conf.AgentTLSPrevCACertFile))
+	prevKeyPath := filepath.Join(outDir, filepath.Base(conf.AgentTLSPrevCAKeyFile))
+	crossPath := CrossCAPath(caCertPath)
 
-	if fileExists(caCertPath) && fileExists(caKeyPath) {
-		caPEM, rErr := os.ReadFile(caCertPath)
-		keyPEM, kErr := os.ReadFile(caKeyPath)
-		if rErr == nil && kErr == nil {
-			caCert, _, vErr := parseCACreds(caPEM, keyPEM)
-			if vErr == nil {
-				timeUntilExpiry := time.Until(caCert.NotAfter)
-				if timeUntilExpiry <= conf.TLSCARotationGraceDays*24*time.Hour {
-					if err := os.Rename(caCertPath, prevCACert); err != nil {
-						return "", "", fmt.Errorf("rotate: move current CA to previous: %w", err)
-					}
-				}
-				return caCertPath, caKeyPath, nil
-			}
-		}
+	if err := migrateMisnamedPrevCA(prevCertPath, prevKeyPath); err != nil {
+		return "", "", err
 	}
 
-	caDER, caPriv, _, err := genCA(org, caCN, validDays, keySize)
+	var signer *x509.Certificate
+	var signerKey *rsa.PrivateKey
+	if caCert, caKey, lErr := loadCAPair(caCertPath, caKeyPath); lErr == nil {
+		if time.Until(caCert.NotAfter) > conf.TLSCARotationGraceDays*24*time.Hour {
+			return caCertPath, caKeyPath, nil
+		}
+		if err := writePEM(prevCertPath, "CERTIFICATE", caCert.Raw, 0o644); err != nil {
+			return "", "", fmt.Errorf("rotate: save previous CA cert: %w", err)
+		}
+		if err := writePEM(prevKeyPath, "RSA PRIVATE KEY", x509.MarshalPKCS1PrivateKey(caKey), 0o600); err != nil {
+			return "", "", fmt.Errorf("rotate: save previous CA key: %w", err)
+		}
+		signer, signerKey = caCert, caKey
+	} else if prevCert, prevKey, pErr := loadCAPair(prevCertPath, prevKeyPath); pErr == nil && time.Now().Before(prevCert.NotAfter) {
+		signer, signerKey = prevCert, prevKey
+	}
+
+	caDER, caPriv, caCert, err := genCA(org, caCN, validDays, keySize)
 	if err != nil {
+		return "", "", err
+	}
+
+	if signer != nil {
+		crossDER, err := crossSignCA(caCert, &caPriv.PublicKey, signer, signerKey)
+		if err != nil {
+			return "", "", fmt.Errorf("rotate: cross-sign new CA: %w", err)
+		}
+		if err := writePEM(crossPath, "CERTIFICATE", crossDER, 0o644); err != nil {
+			return "", "", fmt.Errorf("rotate: write cross-signed CA: %w", err)
+		}
+	} else if err := os.Remove(crossPath); err != nil && !os.IsNotExist(err) {
+		return "", "", fmt.Errorf("remove stale cross-signed CA: %w", err)
+	}
+
+	if err = writePEM(caKeyPath, "RSA PRIVATE KEY", x509.MarshalPKCS1PrivateKey(caPriv), 0o600); err != nil {
 		return "", "", err
 	}
 	if err = writePEM(caCertPath, "CERTIFICATE", caDER, 0o644); err != nil {
 		return "", "", err
 	}
-	if err = writePEM(caKeyPath, "RSA PRIVATE KEY", x509.MarshalPKCS1PrivateKey(caPriv), 0o600); err != nil {
-		return "", "", err
-	}
 
 	return caCertPath, caKeyPath, nil
+}
+
+func CrossCAPath(caCertPath string) string {
+	return filepath.Join(filepath.Dir(caCertPath), "ca-cross.crt")
+}
+
+func loadCAPair(certPath, keyPath string) (*x509.Certificate, *rsa.PrivateKey, error) {
+	certPEM, err := os.ReadFile(certPath)
+	if err != nil {
+		return nil, nil, err
+	}
+	keyPEM, err := os.ReadFile(keyPath)
+	if err != nil {
+		return nil, nil, err
+	}
+	cert, key, err := parseCACreds(certPEM, keyPEM)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !key.PublicKey.Equal(cert.PublicKey) {
+		return nil, nil, errors.New("CA key does not match CA certificate")
+	}
+	return cert, key, nil
+}
+
+func migrateMisnamedPrevCA(prevCertPath, prevKeyPath string) error {
+	data, err := os.ReadFile(prevKeyPath)
+	if err != nil {
+		return nil
+	}
+	block, _ := pem.Decode(data)
+	if block == nil || block.Type != "CERTIFICATE" {
+		return nil
+	}
+	if fileExists(prevCertPath) {
+		return os.Remove(prevKeyPath)
+	}
+	if err := os.Rename(prevKeyPath, prevCertPath); err != nil {
+		return fmt.Errorf("migrate previous CA cert: %w", err)
+	}
+	return nil
+}
+
+func crossSignCA(newCA *x509.Certificate, newPub *rsa.PublicKey, prev *x509.Certificate, prevKey *rsa.PrivateKey) ([]byte, error) {
+	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 62))
+	if err != nil {
+		return nil, fmt.Errorf("serial: %w", err)
+	}
+	notAfter := newCA.NotAfter
+	if prev.NotAfter.Before(notAfter) {
+		notAfter = prev.NotAfter
+	}
+	tpl := &x509.Certificate{
+		SerialNumber:          serial,
+		Subject:               newCA.Subject,
+		SubjectKeyId:          newCA.SubjectKeyId,
+		NotBefore:             newCA.NotBefore,
+		NotAfter:              notAfter,
+		IsCA:                  true,
+		KeyUsage:              newCA.KeyUsage,
+		BasicConstraintsValid: true,
+		MaxPathLen:            newCA.MaxPathLen,
+		MaxPathLenZero:        newCA.MaxPathLenZero,
+	}
+	return x509.CreateCertificate(rand.Reader, tpl, prev, newPub, prevKey)
 }
 
 func EnsureServerCertUsingExistingCA(outDir, org string, keySize, validDays int, caCertPath, caKeyPath string) (serverCertPath, serverKeyPath string, err error) {
@@ -521,7 +634,17 @@ func signLeaf(ca *x509.Certificate, caKey *rsa.PrivateKey, pub any, subj pkix.Na
 
 func writePEM(path, typ string, der []byte, mode os.FileMode) error {
 	b := pem.EncodeToMemory(&pem.Block{Type: typ, Bytes: der})
-	return os.WriteFile(path, b, mode)
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, b, mode); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmp, mode); err != nil {
+		return errors.Join(err, os.Remove(tmp))
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		return errors.Join(err, os.Remove(tmp))
+	}
+	return nil
 }
 
 func mustExist(paths ...string) error {
