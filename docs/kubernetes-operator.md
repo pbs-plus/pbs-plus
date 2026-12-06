@@ -91,6 +91,125 @@ Removing `pbs-plus.io/backup` stops future backups (PBS Plus status checks will 
 kubectl annotate pvc my-pvc -n my-namespace pbs-plus.io/backup-
 ```
 
+## Database Backups (`DatabaseBackupTarget` CRD)
+
+The operator supports logical backups for **PostgreSQL**, **MySQL**, and **MariaDB** via the namespaced `DatabaseBackupTarget` (`dbtarget` / `dbtargets`) CRD in `pbs-plus.io/v1alpha1`. Database restore via the operator is not yet implemented (backup-only scope).
+
+### Installation & Security Model
+
+- The CRD is embedded at the top of `deploy/kubernetes/operator.yaml` (and provided standalone at `deploy/kubernetes/crds/pbs-plus.io_databasebackuptargets.yaml`).
+- Database credentials (`spec.credentials.secretName`) and optional TLS CAs (`spec.connection.caSecretRef`) are mounted read-only **only inside the ephemeral worker pod in the target namespace** — the operator controller never reads database Secrets across namespaces.
+- Targets register in PBS Plus under `<cluster-name> - db/<namespace>/<name>`.
+
+### Engine & Version Compatibility
+
+Different database server versions require compatible client tools (`pg_dump` / `pg_dumpall`, `mysqldump`, `mariadb-dump`):
+
+- **Bundled clients (default worker image):** `Dockerfile.operator` ships `postgresql17-client`, `postgresql18-client`, and `mariadb-client`. When multiple PostgreSQL client versions are bundled, the worker inspects the server version first and selects the closest matching major client version.
+- **Custom or version-pinned worker images (`spec.client.image`):** Specify any database image containing the exact client binaries you need (for example `postgres:16-alpine`, `mysql:8.4`, or your operator's image). The operator automatically injects an `initContainer` (`copy-binary`) that copies the static `pbs-plus-operator` binary into `/pbs-bin/pbs-plus-operator` inside the custom image. Cluster-wide defaults can also be set via `--pg-worker-image`, `--mysql-worker-image`, and `--mariadb-worker-image`.
+- **Version policy (`spec.client.versionPolicy`):**
+  - `bestEffort` *(default)*: logs warnings on major-version or MySQL/MariaDB family mismatches and proceeds.
+  - `strict`: fails the backup cleanly if the PostgreSQL client major version does not match the server major version, or if a MySQL server is backed up with a MariaDB client (or vice versa).
+
+### Staging Storage (`spec.staging`)
+
+Logical dumps are staged before streaming to PBS Plus. By default, the worker mounts an `emptyDir` volume at `/tmp` (configurable via `spec.staging.sizeLimit`). For large databases that exceed node ephemeral storage, set `spec.staging.storageClassName` and `spec.staging.size` to provision a temporary PVC for the duration of the backup job and automatically delete it upon completion or failure.
+
+### Examples
+
+#### CloudNativePG (PostgreSQL, server scope)
+
+```yaml
+apiVersion: pbs-plus.io/v1alpha1
+kind: DatabaseBackupTarget
+metadata:
+  name: prod-pg
+  namespace: databases
+spec:
+  engine: postgresql
+  connection:
+    host: prod-pg-rw.databases.svc.cluster.local
+    port: 5432
+    tlsMode: verify-ca
+    caSecretRef:
+      name: prod-pg-ca
+      key: ca.crt
+  credentials:
+    secretName: prod-pg-app
+    usernameKey: username
+    passwordKey: password
+  backup:
+    scope: server
+```
+
+#### MariaDB Operator (password-only Secret with literal username)
+
+```yaml
+apiVersion: pbs-plus.io/v1alpha1
+kind: DatabaseBackupTarget
+metadata:
+  name: app-mariadb
+  namespace: databases
+spec:
+  engine: mariadb
+  connection:
+    host: app-mariadb.databases.svc.cluster.local
+    port: 3306
+    tlsMode: require
+  credentials:
+    secretName: app-mariadb-root
+    username: root
+    passwordKey: password
+  backup:
+    scope: server
+```
+
+#### MySQL 8.4 (pinned client image + strict version check)
+
+```yaml
+apiVersion: pbs-plus.io/v1alpha1
+kind: DatabaseBackupTarget
+metadata:
+  name: analytics-mysql
+  namespace: analytics
+spec:
+  engine: mysql
+  connection:
+    host: analytics-mysql.analytics.svc.cluster.local
+    port: 3306
+    tlsMode: require
+  credentials:
+    secretName: analytics-mysql-creds
+  client:
+    image: mysql:8.4
+    versionPolicy: strict
+  backup:
+    scope: database
+    database: warehouse
+```
+
+#### Large PostgreSQL Server with Temporary Staging PVC
+
+```yaml
+apiVersion: pbs-plus.io/v1alpha1
+kind: DatabaseBackupTarget
+metadata:
+  name: warehouse-pg
+  namespace: warehouse
+spec:
+  engine: postgresql
+  connection:
+    host: warehouse-pg-rw.warehouse.svc.cluster.local
+  credentials:
+    secretName: warehouse-pg-creds
+  backup:
+    scope: server
+    timeoutSeconds: 28800
+  staging:
+    storageClassName: fast-csi
+    size: 200Gi
+```
+
 ## Configuration
 
 ### PVC Annotations
@@ -120,6 +239,9 @@ kubectl annotate pvc my-pvc -n my-namespace pbs-plus.io/backup-
 | `--bootstrap-secret`               | `pbs-plus-bootstrap`                                | Bootstrap credential secret name in operator namespace                      |
 | `--cert-secret`                    | `pbs-plus-operator-certs`                           | Secret name in operator namespace where mTLS certs are persisted            |
 | `--worker-image`                   | `ghcr.io/pbs-plus/pbs-plus-operator:latest`         | Image used for ephemeral backup worker pods                                 |
+| `--pg-worker-image`                | `""` (falls back to `--worker-image`)               | Optional default worker image for PostgreSQL `DatabaseBackupTarget`s        |
+| `--mysql-worker-image`             | `""` (falls back to `--worker-image`)               | Optional default worker image for MySQL `DatabaseBackupTarget`s             |
+| `--mariadb-worker-image`           | `""` (falls back to `--worker-image`)               | Optional default worker image for MariaDB `DatabaseBackupTarget`s           |
 | `--worker-run-as-user`             | `""` (UID 0 with `CAP_DAC_READ_SEARCH` only)        | Set a non-zero UID for `restricted` Pod Security Standard namespaces        |
 | `--worker-fs-group`                | `""`                                                | Optional `fsGroup` for worker pods                                          |
 | `--worker-active-deadline-seconds` | `43200` (12h)                                       | Safety cap on ephemeral worker pod runtime                                  |

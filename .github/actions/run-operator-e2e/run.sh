@@ -181,6 +181,7 @@ EOF
 
 log_step "4. Deploy pbs-plus-operator"
 kubectl apply -f deploy/kubernetes/operator.yaml
+kubectl wait --for=condition=Established crd/databasebackuptargets.pbs-plus.io --timeout=60s
 
 kubectl create secret generic pbs-plus-bootstrap \
 	--from-literal=server-url="https://pbs-plus-test:8008" \
@@ -387,7 +388,220 @@ grep -F '"pvc":"test-app/rwx-data"' <<<"$OP_LOGS_SNAP" | grep -Fq '"useSnapshot"
 echo "  PASS: RWX opt-in snapshot backup (${RWX_SNAP_2}) ran with useSnapshot=true and captured rwx-snap.txt"
 assert_no_orphans
 
-log_step "9. Verify operator restarts cleanly from persisted cert Secret without bootstrap Secret"
+log_step "9. Database backups via DatabaseBackupTarget CRD"
+kubectl -n test-app create secret generic pg-creds \
+	--from-literal=username=postgres \
+	--from-literal=password=pgpass123
+kubectl -n test-app create secret generic mariadb-creds \
+	--from-literal=root-password=mdbpass123
+
+cat <<'EOF' | kubectl apply -f -
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: pg-test
+  namespace: test-app
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: pg-test
+  template:
+    metadata:
+      labels:
+        app: pg-test
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:16-alpine
+          env:
+            - name: POSTGRES_USER
+              valueFrom:
+                secretKeyRef:
+                  name: pg-creds
+                  key: username
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: pg-creds
+                  key: password
+            - name: POSTGRES_DB
+              value: appdb
+          ports:
+            - containerPort: 5432
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: pg-test
+  namespace: test-app
+spec:
+  selector:
+    app: pg-test
+  ports:
+    - port: 5432
+      targetPort: 5432
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mariadb-test
+  namespace: test-app
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: mariadb-test
+  template:
+    metadata:
+      labels:
+        app: mariadb-test
+    spec:
+      containers:
+        - name: mariadb
+          image: mariadb:11.4
+          env:
+            - name: MARIADB_ROOT_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: mariadb-creds
+                  key: root-password
+            - name: MARIADB_DATABASE
+              value: appdb
+          ports:
+            - containerPort: 3306
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mariadb-test
+  namespace: test-app
+spec:
+  selector:
+    app: mariadb-test
+  ports:
+    - port: 3306
+      targetPort: 3306
+EOF
+
+kubectl -n test-app rollout status deployment/pg-test --timeout=180s
+kubectl -n test-app rollout status deployment/mariadb-test --timeout=180s
+
+pg_ready() {
+	kubectl -n test-app exec deployment/pg-test -- pg_isready -U postgres -d appdb >/dev/null 2>&1
+}
+mariadb_ready() {
+	kubectl -n test-app exec deployment/mariadb-test -- mariadb -uroot -pmdbpass123 -e "SELECT 1" appdb >/dev/null 2>&1
+}
+wait_for "pg-test database ready" 90 pg_ready
+wait_for "mariadb-test database ready" 90 mariadb_ready
+
+kubectl -n test-app exec deployment/pg-test -- psql -U postgres -d appdb -c \
+	"CREATE TABLE IF NOT EXISTS items(id INT PRIMARY KEY, val TEXT); INSERT INTO items VALUES (1, 'pg-e2e-ok') ON CONFLICT DO NOTHING;"
+kubectl -n test-app exec deployment/mariadb-test -- mariadb -uroot -pmdbpass123 appdb -e \
+	"CREATE TABLE IF NOT EXISTS items(id INT PRIMARY KEY, val VARCHAR(64)); INSERT IGNORE INTO items VALUES (1, 'mariadb-e2e-ok');"
+
+cat <<'EOF' | kubectl apply -f -
+apiVersion: pbs-plus.io/v1alpha1
+kind: DatabaseBackupTarget
+metadata:
+  name: pg-server
+  namespace: test-app
+spec:
+  engine: postgresql
+  connection:
+    host: pg-test.test-app.svc.cluster.local
+    port: 5432
+    tlsMode: disable
+  credentials:
+    secretName: pg-creds
+  backup:
+    scope: server
+---
+apiVersion: pbs-plus.io/v1alpha1
+kind: DatabaseBackupTarget
+metadata:
+  name: pg-strict
+  namespace: test-app
+spec:
+  engine: postgresql
+  connection:
+    host: pg-test.test-app.svc.cluster.local
+    port: 5432
+    tlsMode: disable
+  credentials:
+    secretName: pg-creds
+  client:
+    image: postgres:16-alpine
+    versionPolicy: strict
+  backup:
+    scope: database
+    database: appdb
+---
+apiVersion: pbs-plus.io/v1alpha1
+kind: DatabaseBackupTarget
+metadata:
+  name: mariadb-server
+  namespace: test-app
+spec:
+  engine: mariadb
+  connection:
+    host: mariadb-test.test-app.svc.cluster.local
+    port: 3306
+    tlsMode: disable
+  credentials:
+    secretName: mariadb-creds
+    username: root
+    passwordKey: root-password
+  backup:
+    scope: server
+EOF
+
+PG_SERVER_TARGET="kind-e2e - db/test-app/pg-server"
+PG_STRICT_TARGET="kind-e2e - db/test-app/pg-strict"
+MDB_SERVER_TARGET="kind-e2e - db/test-app/mariadb-server"
+
+wait_for "database target '${PG_SERVER_TARGET}' registered in PBS Plus" 60 target_ready "$PG_SERVER_TARGET"
+wait_for "database target '${PG_STRICT_TARGET}' registered in PBS Plus" 60 target_ready "$PG_STRICT_TARGET"
+wait_for "database target '${MDB_SERVER_TARGET}' registered in PBS Plus" 60 target_ready "$MDB_SERVER_TARGET"
+
+PG_SERVER_JOB="k8s-db-pg-server"
+PG_STRICT_JOB="k8s-db-pg-strict"
+MDB_SERVER_JOB="k8s-db-mariadb-server"
+
+create_backup_job "$PG_SERVER_JOB" "$PG_SERVER_TARGET"
+create_backup_job "$PG_STRICT_JOB" "$PG_STRICT_TARGET"
+create_backup_job "$MDB_SERVER_JOB" "$MDB_SERVER_TARGET"
+
+run_and_wait_backup "$PG_SERVER_JOB"
+PG_SERVER_SNAP=$(snapshot_dirs "$PG_SERVER_JOB" | tail -1)
+[ -n "$PG_SERVER_SNAP" ] || die "expected snapshot for $PG_SERVER_JOB"
+PG_SERVER_CAT=$(dump_catalog "$PG_SERVER_JOB" "$PG_SERVER_SNAP")
+grep -q "manifest.json" <<<"$PG_SERVER_CAT" || die "pg-server catalog missing manifest.json"
+grep -q "databases/appdb.sql" <<<"$PG_SERVER_CAT" || die "pg-server catalog missing databases/appdb.sql"
+
+run_and_wait_backup "$PG_STRICT_JOB"
+PG_STRICT_SNAP=$(snapshot_dirs "$PG_STRICT_JOB" | tail -1)
+[ -n "$PG_STRICT_SNAP" ] || die "expected snapshot for $PG_STRICT_JOB"
+PG_STRICT_CAT=$(dump_catalog "$PG_STRICT_JOB" "$PG_STRICT_SNAP")
+grep -q "manifest.json" <<<"$PG_STRICT_CAT" || die "pg-strict catalog missing manifest.json"
+grep -q "dump.sql" <<<"$PG_STRICT_CAT" || die "pg-strict catalog missing dump.sql"
+
+run_and_wait_backup "$MDB_SERVER_JOB"
+MDB_SERVER_SNAP=$(snapshot_dirs "$MDB_SERVER_JOB" | tail -1)
+[ -n "$MDB_SERVER_SNAP" ] || die "expected snapshot for $MDB_SERVER_JOB"
+MDB_SERVER_CAT=$(dump_catalog "$MDB_SERVER_JOB" "$MDB_SERVER_SNAP")
+grep -q "manifest.json" <<<"$MDB_SERVER_CAT" || die "mariadb-server catalog missing manifest.json"
+grep -q "databases/appdb.sql" <<<"$MDB_SERVER_CAT" || die "mariadb-server catalog missing databases/appdb.sql"
+
+for cr in pg-server pg-strict mariadb-server; do
+	status_val=$(kubectl -n test-app get dbtarget "$cr" -o jsonpath='{.status.ready}:{.status.lastBackupStatus}')
+	[ "$status_val" = "true:Succeeded" ] || die "expected dbtarget $cr status true:Succeeded, got $status_val"
+done
+echo "  PASS: PostgreSQL (bundled + custom strict image) and MariaDB database backups succeeded"
+assert_no_orphans
+
+log_step "10. Verify operator restarts cleanly from persisted cert Secret without bootstrap Secret"
 kubectl -n pbs-plus-operator delete secret pbs-plus-bootstrap
 kubectl -n pbs-plus-operator rollout restart deployment/pbs-plus-operator
 kubectl -n pbs-plus-operator rollout status deployment/pbs-plus-operator --timeout=120s

@@ -21,6 +21,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/dynamic/dynamicinformer"
 	"k8s.io/client-go/informers"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/cache"
@@ -37,6 +38,9 @@ type Config struct {
 	BootstrapSecret         string
 	CertSecret              string
 	WorkerImage             string
+	PGWorkerImage           string
+	MySQLWorkerImage        string
+	MariaDBWorkerImage      string
 	WorkerRunAsUser         *int64
 	WorkerFSGroup           *int64
 	WorkerActiveDeadlineSec int64
@@ -202,6 +206,9 @@ func (o *Operator) runController(ctx context.Context) error {
 		}
 		return WorkerPodConfig{
 			Image:                 o.config.WorkerImage,
+			PGWorkerImage:         o.config.PGWorkerImage,
+			MySQLWorkerImage:      o.config.MySQLWorkerImage,
+			MariaDBWorkerImage:    o.config.MariaDBWorkerImage,
 			RelayAdvertiseAddr:    o.config.RelayAdvertiseAddr,
 			RelayCAFingerprint:    fp,
 			RunAsUser:             o.config.WorkerRunAsUser,
@@ -247,9 +254,42 @@ func (o *Operator) runController(ctx context.Context) error {
 		return err
 	}
 
+	updateDBStatus := func(statusCtx context.Context, d DatabaseTargetInfo, lastStatus, msg string) {
+		var lastTime *time.Time
+		if lastStatus == "Succeeded" || lastStatus == "Failed" {
+			now := time.Now().UTC()
+			lastTime = &now
+		}
+		if sErr := UpdateDatabaseTargetStatus(statusCtx, o.config.DynamicClient, d, o.config.ClusterName, lastStatus, lastTime, msg); sErr != nil {
+			log.Warn("failed updating DatabaseBackupTarget status", "target", d.Key(), "error", sErr.Error())
+		}
+	}
+	sessions.ConfigureDatabase(targets.GetDatabaseTarget, func(statusCtx context.Context, d DatabaseTargetInfo, status, msg string) {
+		updateDBStatus(statusCtx, d, status, msg)
+	})
+
+	synced := []cache.InformerSynced{pvcInformer.Informer().HasSynced}
+	var dynFactory dynamicinformer.DynamicSharedInformerFactory
+	if o.databaseCRDInstalled() {
+		dynFactory = dynamicinformer.NewFilteredDynamicSharedInformerFactory(o.config.DynamicClient, 5*time.Minute, watchNS, nil)
+		dbInformer := dynFactory.ForResource(DatabaseBackupTargetGVR)
+		targets.ConfigureDatabaseTargets(dbInformer.Lister(), func(statusCtx context.Context, d DatabaseTargetInfo) {
+			updateDBStatus(statusCtx, d, "", "")
+		})
+		if _, err := dbInformer.Informer().AddEventHandler(targets.DatabaseTargetEventHandler()); err != nil {
+			return err
+		}
+		synced = append(synced, dbInformer.Informer().HasSynced)
+	} else {
+		log.Info("DatabaseBackupTarget CRD not installed, watching PVCs only")
+	}
+
 	factory.Start(ctx.Done())
-	log.Info("waiting for PVC informer cache sync")
-	if !cache.WaitForCacheSync(ctx.Done(), pvcInformer.Informer().HasSynced) {
+	if dynFactory != nil {
+		dynFactory.Start(ctx.Done())
+	}
+	log.Info("waiting for informer caches to sync")
+	if !cache.WaitForCacheSync(ctx.Done(), synced...) {
 		return ctx.Err()
 	}
 
@@ -503,11 +543,18 @@ func buildOperatorRouter(
 		if err := cbor.Unmarshal(req.Payload, &backupReq); err != nil {
 			return arpc.Response{}, arpc.WrapError(err)
 		}
-		callCtx, cancel := context.WithTimeout(opCtx, 4*time.Minute+45*time.Second)
+		timeout := 4*time.Minute + 45*time.Second
+		if strings.HasPrefix(backupReq.Drive, "db/") {
+			timeout = time.Duration(defaultDBTimeoutSeconds) * time.Second
+			if dbTarget, ok := targets.GetDatabaseTarget(backupReq.Drive); ok && dbTarget.TimeoutSeconds > 0 {
+				timeout = time.Duration(dbTarget.TimeoutSeconds) * time.Second
+			}
+		}
+		callCtx, cancel := context.WithTimeout(opCtx, timeout)
 		defer cancel()
 		mode, err := sessions.StartBackup(callCtx, backupReq)
 		if err != nil {
-			log.Error(err, "failed starting PVC backup session", "backupID", backupReq.BackupID, "drive", backupReq.Drive)
+			log.Error(err, "failed starting backup session", "backupID", backupReq.BackupID, "drive", backupReq.Drive)
 			return arpc.Response{}, arpc.WrapError(err)
 		}
 		return arpc.Response{Status: 200, Message: mode}, nil
@@ -536,6 +583,19 @@ func buildOperatorRouter(
 	})
 
 	return router
+}
+
+func (o *Operator) databaseCRDInstalled() bool {
+	resList, err := o.config.Clientset.Discovery().ServerResourcesForGroupVersion(DatabaseBackupTargetGVR.GroupVersion().String())
+	if err != nil || resList == nil {
+		return false
+	}
+	for _, r := range resList.APIResources {
+		if r.Name == DatabaseBackupTargetGVR.Resource {
+			return true
+		}
+	}
+	return false
 }
 
 func isCertOrAuthError(err error) bool {

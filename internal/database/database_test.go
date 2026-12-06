@@ -16,7 +16,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-
 )
 
 func TestDiscoverClientBundles(t *testing.T) {
@@ -81,7 +80,7 @@ func TestStagePostgreSQLDump(t *testing.T) {
 		t.Fatal(err)
 	}
 	target := Target{
-		Engine:             EnginePostgreSQL,
+		Engine:   EnginePostgreSQL,
 		Host:     "postgres.example",
 		Port:     5432,
 		Username: "backup",
@@ -130,7 +129,7 @@ func TestMySQLPasswordUsesPrivateOptionFile(t *testing.T) {
 	bundle := discoverClientBundles(context.Background(), []string{dir}, []string{dir})[0]
 	secretsDir := t.TempDir()
 	target := Target{
-		Engine:                  EngineMySQL,
+		Engine:        EngineMySQL,
 		Host:          "mysql.example",
 		Port:          3306,
 		Username:      "backup",
@@ -181,7 +180,7 @@ esac
 	t.Setenv("DATABASE_RESTORE_INPUT", inputPath)
 
 	target := Target{
-		Engine:             EnginePostgreSQL,
+		Engine:   EnginePostgreSQL,
 		Host:     "postgres.example",
 		Port:     5432,
 		Username: "backup",
@@ -254,7 +253,7 @@ esac
 	t.Setenv("DATABASE_TEST_LOG", logPath)
 	t.Setenv("DATABASE_RESTORE_INPUT", inputPath)
 	target := Target{
-		Engine:             EngineMySQL,
+		Engine:   EngineMySQL,
 		Host:     "mysql.example",
 		Port:     3306,
 		Username: "backup",
@@ -295,7 +294,7 @@ func TestRestoreDumpRejectsEngineMismatch(t *testing.T) {
 	dir := t.TempDir()
 	writeTestProgram(t, dir, "pg_dump", "#!/bin/sh\nprintf 'SELECT 1;\\n'\n")
 	target := Target{
-		Engine:             EnginePostgreSQL,
+		Engine:   EnginePostgreSQL,
 		Host:     "postgres.example",
 		Port:     5432,
 		Username: "backup",
@@ -348,7 +347,7 @@ esac
 		t.Fatal(err)
 	}
 	target := Target{
-		Engine:             EnginePostgreSQL,
+		Engine:   EnginePostgreSQL,
 		Host:     "postgres.example",
 		Port:     5432,
 		Username: "backup",
@@ -423,7 +422,7 @@ esac
 `)
 	bundle := discoverClientBundles(context.Background(), []string{dir}, []string{dir})[0]
 	target := Target{
-		Engine:             EngineMySQL,
+		Engine:   EngineMySQL,
 		Host:     "mysql.example",
 		Port:     3306,
 		Username: "backup",
@@ -495,7 +494,7 @@ esac
 		t.Fatal(err)
 	}
 	target := Target{
-		Engine:             EnginePostgreSQL,
+		Engine:   EnginePostgreSQL,
 		Host:     "postgres.example",
 		Port:     5432,
 		Username: "backup",
@@ -558,7 +557,7 @@ esac
 
 	bundle := discoverClientBundles(context.Background(), []string{dir}, []string{dir})[0]
 	target := Target{
-		Engine:             EngineMySQL,
+		Engine:   EngineMySQL,
 		Host:     "mysql.example",
 		Port:     3306,
 		Username: "backup",
@@ -649,7 +648,7 @@ esac
 	t.Setenv("DATABASE_TEST_LOG", logPath)
 	t.Setenv("DATABASE_RESTORE_INPUT", inputPath)
 	target := Target{
-		Engine:             EngineMySQL,
+		Engine:   EngineMySQL,
 		Host:     "mysql.example",
 		Port:     3306,
 		Username: "backup",
@@ -807,12 +806,12 @@ func writeTestProgram(t *testing.T, dir, name, contents string) {
 
 func TestLdapDumpCommand(t *testing.T) {
 	target := Target{
-		Engine:             EngineLDAP,
-		Host:     "ad.example",
-		Port:     636,
-		Username: "cn=backup,dc=example,dc=com",
-		TLSMode:  "ldaps",
-		LdapBaseDN:       "dc=example,dc=com",
+		Engine:     EngineLDAP,
+		Host:       "ad.example",
+		Port:       636,
+		Username:   "cn=backup,dc=example,dc=com",
+		TLSMode:    "ldaps",
+		LdapBaseDN: "dc=example,dc=com",
 	}
 	bundle := ClientBundle{Engine: EngineLDAP, Family: FamilyLDAP, DumpProgram: "/usr/bin/ldapsearch", RestoreProgram: "/usr/bin/ldapmodify"}
 	secrets := t.TempDir()
@@ -876,12 +875,12 @@ func TestStageAndRestoreLdapDump(t *testing.T) {
 	t.Setenv("LDAP_RESTORE_INPUT", inputPath)
 
 	target := Target{
-		Engine:             EngineLDAP,
-		Host:     "ldap.example",
-		Port:     389,
-		Username: "cn=backup,dc=example,dc=com",
-		TLSMode:  "starttls",
-		LdapBaseDN:       "dc=example,dc=com",
+		Engine:     EngineLDAP,
+		Host:       "ldap.example",
+		Port:       389,
+		Username:   "cn=backup,dc=example,dc=com",
+		TLSMode:    "starttls",
+		LdapBaseDN: "dc=example,dc=com",
 	}
 	bundle := ClientBundle{
 		Engine:            EngineLDAP,

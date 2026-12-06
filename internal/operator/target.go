@@ -13,6 +13,7 @@ import (
 	"github.com/pbs-plus/pbs-plus/internal/log"
 	corev1 "k8s.io/api/core/v1"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	corelisters "k8s.io/client-go/listers/core/v1"
 	"k8s.io/client-go/tools/cache"
 	"k8s.io/client-go/util/workqueue"
@@ -30,6 +31,7 @@ const (
 
 	BackupIDAnnotation       = "pbs-plus.io/backup-id"
 	OriginalPVCAnnotation    = "pbs-plus.io/original-pvc"
+	DatabaseTargetAnnotation = "pbs-plus.io/database-target"
 	RestoredPVCAnnotation    = "pbs-plus.io/restored-pvc"
 	VolumeSnapshotAnnotation = "pbs-plus.io/volume-snapshot"
 	SessionCreatedAnnotation = "pbs-plus.io/session-created-at"
@@ -53,18 +55,22 @@ func (p PVCInfo) Key() string {
 	return p.Namespace + "/" + p.Name
 }
 
-// TargetTracker watches PVCs via a workqueue and keeps the tracked set in sync with PBS Plus.
+// TargetTracker watches PVCs and DatabaseBackupTarget CRs via a workqueue and keeps
+// the tracked target set in sync with PBS Plus.
 type TargetTracker struct {
-	lister corelisters.PersistentVolumeClaimLister
-	queue  workqueue.TypedRateLimitingInterface[string]
-	onSync func(context.Context, []fswire.DriveInfo) error
+	lister     corelisters.PersistentVolumeClaimLister
+	dbLister   cache.GenericLister
+	queue      workqueue.TypedRateLimitingInterface[string]
+	onSync     func(context.Context, []fswire.DriveInfo) error
+	onDBStatus func(context.Context, DatabaseTargetInfo)
 
 	debounceDelay time.Duration
 
-	mu       sync.RWMutex
-	pvcs     map[string]PVCInfo
-	dirtyCh  chan struct{}
-	stopOnce sync.Once
+	mu        sync.RWMutex
+	pvcs      map[string]PVCInfo
+	dbTargets map[string]DatabaseTargetInfo
+	dirtyCh   chan struct{}
+	stopOnce  sync.Once
 }
 
 func NewTargetTracker(
@@ -80,8 +86,15 @@ func NewTargetTracker(
 		onSync:        onSync,
 		debounceDelay: 2 * time.Second,
 		pvcs:          make(map[string]PVCInfo),
+		dbTargets:     make(map[string]DatabaseTargetInfo),
 		dirtyCh:       make(chan struct{}, 1),
 	}
+}
+
+// ConfigureDatabaseTargets attaches the dynamic DatabaseBackupTarget lister and status callback.
+func (t *TargetTracker) ConfigureDatabaseTargets(lister cache.GenericLister, onStatus func(context.Context, DatabaseTargetInfo)) {
+	t.dbLister = lister
+	t.onDBStatus = onStatus
 }
 
 // EventHandler returns informer callbacks that enqueue PVC keys without blocking the informer loop.
@@ -93,16 +106,33 @@ func (t *TargetTracker) EventHandler() cache.ResourceEventHandler {
 	}
 }
 
+// DatabaseTargetEventHandler returns informer callbacks that enqueue DatabaseBackupTarget keys.
+func (t *TargetTracker) DatabaseTargetEventHandler() cache.ResourceEventHandler {
+	return cache.ResourceEventHandlerFuncs{
+		AddFunc:    t.enqueueDBObj,
+		UpdateFunc: func(_, newObj any) { t.enqueueDBObj(newObj) },
+		DeleteFunc: t.enqueueDBObj,
+	}
+}
+
 func (t *TargetTracker) enqueueObj(obj any) {
+	t.enqueuePrefixedObj("pvc:", obj)
+}
+
+func (t *TargetTracker) enqueueDBObj(obj any) {
+	t.enqueuePrefixedObj("db:", obj)
+}
+
+func (t *TargetTracker) enqueuePrefixedObj(prefix string, obj any) {
 	if d, ok := obj.(cache.DeletedFinalStateUnknown); ok {
 		obj = d.Obj
 	}
 	key, err := cache.MetaNamespaceKeyFunc(obj)
 	if err != nil {
-		log.Error(err, "failed to extract key from PVC event")
+		log.Error(err, "failed to extract key from target event")
 		return
 	}
-	t.queue.Add(key)
+	t.queue.Add(prefix + key)
 }
 
 // Run processes queued PVC events and debounces target synchronization calls to PBS Plus.
@@ -139,8 +169,8 @@ func (t *TargetTracker) processNext(ctx context.Context) bool {
 	}
 	defer t.queue.Done(key)
 
-	if err := t.reconcileKey(key); err != nil {
-		log.Error(err, "failed to reconcile PVC", "pvc", key)
+	if err := t.reconcileKey(ctx, key); err != nil {
+		log.Error(err, "failed to reconcile target", "key", key)
 		t.queue.AddRateLimited(key)
 		return true
 	}
@@ -148,7 +178,15 @@ func (t *TargetTracker) processNext(ctx context.Context) bool {
 	return true
 }
 
-func (t *TargetTracker) reconcileKey(key string) error {
+func (t *TargetTracker) reconcileKey(ctx context.Context, key string) error {
+	if dbKey, ok := strings.CutPrefix(key, "db:"); ok {
+		return t.reconcileDBKey(ctx, dbKey)
+	}
+	pvcKey := strings.TrimPrefix(key, "pvc:")
+	return t.reconcilePVCKey(pvcKey)
+}
+
+func (t *TargetTracker) reconcilePVCKey(key string) error {
 	namespace, name, err := cache.SplitMetaNamespaceKey(key)
 	if err != nil {
 		return nil
@@ -179,6 +217,41 @@ func (t *TargetTracker) reconcileKey(key string) error {
 	return nil
 }
 
+func (t *TargetTracker) reconcileDBKey(ctx context.Context, key string) error {
+	if t.dbLister == nil {
+		return nil
+	}
+	namespace, name, err := cache.SplitMetaNamespaceKey(key)
+	if err != nil {
+		return nil
+	}
+	driveKey := "db/" + namespace + "/" + name
+
+	rawObj, err := t.dbLister.ByNamespace(namespace).Get(name)
+	if err != nil {
+		if k8serrors.IsNotFound(err) {
+			t.removeDB(driveKey)
+			return nil
+		}
+		return err
+	}
+	u, ok := rawObj.(*unstructured.Unstructured)
+	if !ok {
+		return fmt.Errorf("unexpected DatabaseBackupTarget object type %T", rawObj)
+	}
+	if u.GetDeletionTimestamp() != nil {
+		t.removeDB(driveKey)
+		return nil
+	}
+
+	info := ParseDatabaseTarget(u)
+	changed := t.upsertDB(info.Key(), info)
+	if changed && t.onDBStatus != nil {
+		t.onDBStatus(ctx, info)
+	}
+	return nil
+}
+
 func (t *TargetTracker) upsert(key string, info PVCInfo) {
 	t.mu.Lock()
 	prev, exists := t.pvcs[key]
@@ -196,6 +269,33 @@ func (t *TargetTracker) remove(key string) {
 	_, existed := t.pvcs[key]
 	if existed {
 		delete(t.pvcs, key)
+	}
+	t.mu.Unlock()
+
+	if existed {
+		t.markDirty()
+	}
+}
+
+func (t *TargetTracker) upsertDB(key string, info DatabaseTargetInfo) bool {
+	t.mu.Lock()
+	prev, exists := t.dbTargets[key]
+	changed := !exists || !databaseTargetEqual(prev, info)
+	validChanged := changed && ((exists && prev.ValidationErr == "") != (info.ValidationErr == "") || info.ValidationErr == "")
+	t.dbTargets[key] = info
+	t.mu.Unlock()
+
+	if validChanged {
+		t.markDirty()
+	}
+	return changed
+}
+
+func (t *TargetTracker) removeDB(key string) {
+	t.mu.Lock()
+	_, existed := t.dbTargets[key]
+	if existed {
+		delete(t.dbTargets, key)
 	}
 	t.mu.Unlock()
 
@@ -265,20 +365,37 @@ func (t *TargetTracker) Get(key string) (PVCInfo, bool) {
 	return info, ok
 }
 
-// ListDrives converts all tracked PVCs into PBS Plus DriveInfo entries sorted by key.
+// GetDatabaseTarget returns the tracked DatabaseTargetInfo for a "db/<namespace>/<name>" key.
+func (t *TargetTracker) GetDatabaseTarget(key string) (DatabaseTargetInfo, bool) {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	info, ok := t.dbTargets[key]
+	return info, ok
+}
+
+// ListDrives converts all tracked PVCs and valid DatabaseBackupTargets into sorted PBS Plus DriveInfo entries.
 func (t *TargetTracker) ListDrives() []fswire.DriveInfo {
 	t.mu.RLock()
 	items := make([]PVCInfo, 0, len(t.pvcs))
 	for _, info := range t.pvcs {
 		items = append(items, info)
 	}
+	dbItems := make([]DatabaseTargetInfo, 0, len(t.dbTargets))
+	for _, dbInfo := range t.dbTargets {
+		if dbInfo.ValidationErr == "" {
+			dbItems = append(dbItems, dbInfo)
+		}
+	}
 	t.mu.RUnlock()
 
 	sort.Slice(items, func(i, j int) bool {
 		return items[i].Key() < items[j].Key()
 	})
+	sort.Slice(dbItems, func(i, j int) bool {
+		return dbItems[i].Key() < dbItems[j].Key()
+	})
 
-	drives := make([]fswire.DriveInfo, 0, len(items))
+	drives := make([]fswire.DriveInfo, 0, len(items)+len(dbItems))
 	for _, info := range items {
 		fsName := info.StorageClass
 		if fsName == "" {
@@ -293,11 +410,34 @@ func (t *TargetTracker) ListDrives() []fswire.DriveInfo {
 			Total:      fswire.HumanizeBytes(info.CapacityBytes),
 		})
 	}
+	for _, dbInfo := range dbItems {
+		drives = append(drives, DatabaseTargetDrive(dbInfo))
+	}
 	return drives
 }
 
-// CheckStatus evaluates whether a "<namespace>/<name>" PVC is ready to be backed up.
+// CheckStatus evaluates whether a PVC or DatabaseBackupTarget drive is ready to be backed up.
 func (t *TargetTracker) CheckStatus(drive string) fswire.TargetDriveStatus {
+	if strings.HasPrefix(drive, "db/") {
+		dbInfo, ok := t.GetDatabaseTarget(drive)
+		if !ok {
+			return fswire.TargetDriveStatus{
+				Reachable: new(false),
+				Message:   "database backup target not found",
+			}
+		}
+		if dbInfo.ValidationErr != "" {
+			return fswire.TargetDriveStatus{
+				Reachable: new(false),
+				Message:   dbInfo.ValidationErr,
+			}
+		}
+		return fswire.TargetDriveStatus{
+			Reachable: new(true),
+			Message:   "reachable",
+		}
+	}
+
 	info, ok := t.Get(drive)
 	if !ok {
 		return fswire.TargetDriveStatus{

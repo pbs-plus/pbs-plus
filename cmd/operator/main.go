@@ -34,6 +34,18 @@ func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
 
+	if len(os.Args) > 1 && os.Args[1] == "copy-binary" {
+		if len(os.Args) != 3 {
+			log.Error(fmt.Errorf("expected destination path argument"), "copy-binary failed")
+			os.Exit(1)
+		}
+		if err := operator.CopyBinary(os.Args[2]); err != nil {
+			log.Error(err, "copy-binary failed")
+			os.Exit(1)
+		}
+		return
+	}
+
 	if len(os.Args) > 1 && os.Args[1] == "worker" {
 		if err := runWorkerCLI(ctx, os.Args[2:]); err != nil {
 			log.Error(err, "worker exited with error")
@@ -50,18 +62,34 @@ func main() {
 
 func runWorkerCLI(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("worker", flag.ExitOnError)
+	mode := fs.String("mode", operator.WorkerModePVC, "Worker mode (pvc or database)")
 	relayAddr := fs.String("relay-addr", "", "Operator internal TLS relay address (host:port)")
 	relayCAFP := fs.String("relay-ca-fingerprint", "", "Expected SHA-256 hex fingerprint of operator relay certificate")
 	backupID := fs.String("backup-id", "", "PBS Plus backup job ID")
 	readMode := fs.String("read-mode", "standard", "File read mode (standard or mmap)")
 	root := fs.String("root", operator.WorkerMountPath, "Mounted backup directory root")
 	tokenFile := fs.String("token-file", operator.WorkerTokenFile, "Path to projected ServiceAccount token")
+
+	stagingDir := fs.String("staging-dir", operator.WorkerStagingPath, "Database staging directory")
+	dbEngine := fs.String("db-engine", "", "Database engine (postgresql, mysql, or mariadb)")
+	dbHost := fs.String("db-host", "", "Database server hostname")
+	dbPort := fs.Int("db-port", 0, "Database server port")
+	dbTLSMode := fs.String("db-tls-mode", "", "Database TLS mode")
+	dbScope := fs.String("db-scope", "server", "Database backup scope (server or database)")
+	dbName := fs.String("db-name", "", "Database name when --db-scope=database")
+	dbSecretDir := fs.String("db-secret-dir", operator.WorkerDBSecretDir, "Directory containing mounted database credential Secret")
+	dbUsername := fs.String("db-username", "", "Literal database username")
+	dbUsernameKey := fs.String("db-username-key", "username", "Secret key containing database username")
+	dbPasswordKey := fs.String("db-password-key", "password", "Secret key containing database password")
+	dbCAFile := fs.String("db-ca-file", "", "Optional path to mounted CA certificate")
+	dbClientDir := fs.String("db-client-dir", "", "Optional explicit database client binary directory")
+	dbVersionPolicy := fs.String("db-version-policy", "bestEffort", "Client/server version policy (bestEffort or strict)")
+
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 
-	log.Info("starting PBS Plus Kubernetes backup worker", "version", Version, "backupID", *backupID)
-	return operator.RunWorker(ctx, operator.WorkerRuntimeConfig{
+	baseCfg := operator.WorkerRuntimeConfig{
 		RelayAddr:          *relayAddr,
 		RelayCAFingerprint: *relayCAFP,
 		BackupID:           *backupID,
@@ -69,7 +97,31 @@ func runWorkerCLI(ctx context.Context, args []string) error {
 		Root:               *root,
 		TokenFile:          *tokenFile,
 		Version:            Version,
-	})
+	}
+
+	if *mode == operator.WorkerModeDatabase {
+		log.Info("starting PBS Plus Kubernetes database backup worker", "version", Version, "backupID", *backupID, "engine", *dbEngine)
+		return operator.RunDatabaseWorker(ctx, operator.DatabaseWorkerRuntimeConfig{
+			WorkerRuntimeConfig: baseCfg,
+			StagingDir:          *stagingDir,
+			Engine:              *dbEngine,
+			Host:                *dbHost,
+			Port:                *dbPort,
+			TLSMode:             *dbTLSMode,
+			Scope:               *dbScope,
+			Database:            *dbName,
+			SecretDir:           *dbSecretDir,
+			Username:            *dbUsername,
+			UsernameKey:         *dbUsernameKey,
+			PasswordKey:         *dbPasswordKey,
+			CAFile:              *dbCAFile,
+			ClientDir:           *dbClientDir,
+			VersionPolicy:       *dbVersionPolicy,
+		})
+	}
+
+	log.Info("starting PBS Plus Kubernetes backup worker", "version", Version, "backupID", *backupID)
+	return operator.RunWorker(ctx, baseCfg)
 }
 
 func runControllerCLI(ctx context.Context, args []string) error {
@@ -81,6 +133,9 @@ func runControllerCLI(ctx context.Context, args []string) error {
 	bootstrapSecret := fs.String("bootstrap-secret", "pbs-plus-bootstrap", "Secret in operator namespace containing bootstrap credentials")
 	certSecret := fs.String("cert-secret", "pbs-plus-operator-certs", "Secret in operator namespace used to persist mTLS certificates")
 	workerImage := fs.String("worker-image", "ghcr.io/pbs-plus/pbs-plus-operator:latest", "Container image used for ephemeral backup worker pods")
+	pgWorkerImage := fs.String("pg-worker-image", "", "Optional default container image for PostgreSQL database backup workers")
+	mysqlWorkerImage := fs.String("mysql-worker-image", "", "Optional default container image for MySQL database backup workers")
+	mariadbWorkerImage := fs.String("mariadb-worker-image", "", "Optional default container image for MariaDB database backup workers")
 	workerRunAsUser := fs.String("worker-run-as-user", "", "Optional numeric UID for worker pods (default 0 with CAP_DAC_READ_SEARCH only)")
 	workerFSGroup := fs.String("worker-fs-group", "", "Optional numeric fsGroup for worker pods")
 	workerDeadline := fs.Int64("worker-active-deadline-seconds", 12*3600, "Maximum lifetime in seconds for an ephemeral backup worker pod")
@@ -131,6 +186,9 @@ func runControllerCLI(ctx context.Context, args []string) error {
 		BootstrapSecret:         strings.TrimSpace(*bootstrapSecret),
 		CertSecret:              strings.TrimSpace(*certSecret),
 		WorkerImage:             strings.TrimSpace(*workerImage),
+		PGWorkerImage:           strings.TrimSpace(*pgWorkerImage),
+		MySQLWorkerImage:        strings.TrimSpace(*mysqlWorkerImage),
+		MariaDBWorkerImage:      strings.TrimSpace(*mariadbWorkerImage),
 		WorkerRunAsUser:         runAsPtr,
 		WorkerFSGroup:           fsGroupPtr,
 		WorkerActiveDeadlineSec: *workerDeadline,
