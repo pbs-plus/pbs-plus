@@ -9,6 +9,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/pbs-plus/pbs-plus/internal/log"
@@ -24,9 +25,15 @@ type TaskWriter interface {
 	WriteString(string)
 }
 
+// NewPxarReaderFromFS wraps an already-opened pxar filesystem, primarily for in-process restores and tests.
+func NewPxarReaderFromFS(ofs *vfs.LocalFS, task TaskWriter) *PxarReader {
+	return &PxarReader{ofs: ofs, task: task, startTime: time.Now()}
+}
+
 type PxarReader struct {
 	ofs *vfs.LocalFS
 
+	readMu    sync.Mutex
 	task      TaskWriter
 	closed    bool
 	startTime time.Time
@@ -171,6 +178,8 @@ func (r *PxarReader) GetAttr(ctx context.Context, entryStart, entryEnd uint64) (
 }
 
 func (r *PxarReader) ReadFileContentReader(ctx context.Context, contentStart, contentEnd uint64) (io.ReadCloser, error) {
+	r.readMu.Lock()
+	defer r.readMu.Unlock()
 	return r.ofs.ReadContentReader(contentStart, contentEnd)
 }
 

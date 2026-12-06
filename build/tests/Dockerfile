@@ -1,22 +1,34 @@
-FROM golang:1.27 AS builder
+# syntax=docker/dockerfile:1
+ARG BUILD_SOURCE=source
+
+FROM golang:1.27 AS source
 
 WORKDIR /build
 
 COPY go.mod go.sum ./
-RUN go mod download
+RUN --mount=type=cache,target=/go/pkg/mod \
+    go mod download
 
 COPY . .
 
-RUN GOFIPS140=latest go build -o pbs-plus ./cmd/pbs-plus && \
-    GOFIPS140=latest go build -o pxar-mount ./cmd/pxar-mount
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 GOFIPS140=latest go build -o /out/pbs-plus ./cmd/pbs-plus && \
+    CGO_ENABLED=0 GOFIPS140=latest go build -o /out/pxar-mount ./cmd/pxar-mount
+
+FROM scratch AS prebuilt
+COPY dist-e2e/pbs-plus /out/pbs-plus
+COPY dist-e2e/pxar-mount /out/pxar-mount
+
+FROM ${BUILD_SOURCE} AS artifact
 
 FROM ghcr.io/pbs-plus/proxmox-backup-docker:latest
 
 RUN rm -f /etc/apt/sources.list.d/*enterprise*.list /etc/apt/sources.list.d/*enterprise*.sources && \
-    apt-get update && apt-get install -y --no-install-recommends cifs-utils dbus dovecot-core jq ldap-utils mariadb-client nfs-common postgresql-client rpcbind samba smbclient sqlite3 && rm -rf /var/lib/apt/lists/*
+    apt-get update && apt-get install -y --no-install-recommends cifs-utils dbus dovecot-core jq ldap-utils mariadb-client nfs-common postgresql-client rpcbind samba smbclient sqlite3 tcpdump && rm -rf /var/lib/apt/lists/*
 
-COPY --from=builder /build/pbs-plus /usr/bin/pbs-plus
-COPY --from=builder /build/pxar-mount /usr/bin/pxar-mount
+COPY --from=artifact /out/pbs-plus /usr/bin/pbs-plus
+COPY --from=artifact /out/pxar-mount /usr/bin/pxar-mount
 
 RUN chmod 0755 /usr/bin/pbs-plus
 

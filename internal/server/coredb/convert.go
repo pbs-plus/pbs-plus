@@ -9,7 +9,7 @@ import (
 )
 
 func GetAgentTargetName(hostname string, volumeId string, os string) string {
-	if os == "windows" {
+	if os == "windows" || os == "kubernetes" {
 		return hostname + " - " + volumeId
 	}
 	return hostname + " - Root"

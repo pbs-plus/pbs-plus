@@ -8,8 +8,9 @@ import (
 	"os"
 	"strings"
 
+	"github.com/pbs-plus/pbs-plus/internal/database"
 	"github.com/pbs-plus/pbs-plus/internal/pxar"
-	"github.com/pbs-plus/pbs-plus/internal/server/database"
+	"github.com/pbs-plus/pbs-plus/internal/server/coredb"
 	"github.com/pbs-plus/pbs-plus/internal/server/staging"
 )
 
@@ -37,11 +38,12 @@ func (b *restoreJob) databaseExecute(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("get database password: %w", err)
 	}
-	bundle, err := database.SelectClientBundle(ctx, b.job.DestTarget, password, taskLineWriter{task: b.task})
+	destTarget := databaseTargetFromCore(b.job.DestTarget)
+	bundle, err := database.SelectClientBundle(ctx, destTarget, password, taskLineWriter{task: b.task})
 	if err != nil {
 		return err
 	}
-	if err := database.RestoreDump(ctx, stagingDir, b.job.DestTarget, password, database.RestoreOptions{
+	if err := database.RestoreDump(ctx, stagingDir, destTarget, password, database.RestoreOptions{
 		SourceDatabase:      b.job.SourceDatabase,
 		DestinationDatabase: b.job.DestinationDatabase,
 		ReplaceExisting:     b.job.ReplaceExisting,
@@ -73,4 +75,18 @@ func (b *restoreJob) restoreArchiveSources(ctx context.Context, pattern string, 
 		return "", err
 	}
 	return stagingDir, nil
+}
+
+func databaseTargetFromCore(target coredb.Target) database.Target {
+	return database.Target{
+		Engine:           string(target.Type),
+		Host:             target.DatabaseHost,
+		Port:             target.DatabasePort,
+		Username:         target.DatabaseUsername,
+		TLSMode:          target.DatabaseTLSMode,
+		CACertificate:    target.DatabaseCACertificate,
+		DefaultClientDir: target.DatabaseDefaultClientDir,
+		ClientFamily:     target.DatabaseClientFamily,
+		LdapBaseDN:       target.LdapBaseDN,
+	}
 }

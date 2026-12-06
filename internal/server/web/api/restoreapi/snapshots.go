@@ -71,6 +71,20 @@ func restoreSnapshots(snapshots []pbsapi.Snapshot, targets []coredb.Target, dest
 		}
 	}
 
+	targetStructuredKind := func(t *coredb.Target) string {
+		if t == nil {
+			return ""
+		}
+		if engine := t.EffectiveDatabaseEngine(); engine != "" {
+			return engine
+		}
+		if t.IsDovecot() {
+			return string(t.Type)
+		}
+		return ""
+	}
+
+	destKind := targetStructuredKind(destTarget)
 	compatible := func(archives []string) bool {
 		if destTarget == nil {
 			return true
@@ -80,14 +94,18 @@ func restoreSnapshots(snapshots []pbsapi.Snapshot, targets []coredb.Target, dest
 			if !ok {
 				continue
 			}
-			if destTarget.IsStructured() && owner.Type == destTarget.Type {
-				return true
+			ownerKind := targetStructuredKind(owner)
+			if destKind != "" {
+				if ownerKind == destKind {
+					return true
+				}
+				continue
 			}
-			if !destTarget.IsStructured() && owner.IsStructured() {
+			if ownerKind != "" {
 				return false
 			}
 		}
-		return !destTarget.IsStructured()
+		return destKind == ""
 	}
 
 	out := make([]RestoreSnapshot, 0, len(snapshots))

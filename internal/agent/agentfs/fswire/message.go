@@ -53,16 +53,23 @@ type (
 	}
 
 	RestoreReq struct {
-		RestoreID      string `cbor:"job_id"`
-		SrcPath        string `cbor:"src_path"`
-		DestPath       string `cbor:"dest_path"`
-		Mode           int    `cbor:"mode"`
-		IdempotencyKey string `cbor:"idempotency_key,omitempty"`
-		Extras         string `cbor:"extras,omitempty"`
+		RestoreID           string `cbor:"job_id"`
+		SrcPath             string `cbor:"src_path"`
+		DestPath            string `cbor:"dest_path"`
+		Mode                int    `cbor:"mode"`
+		IdempotencyKey      string `cbor:"idempotency_key,omitempty"`
+		Extras              string `cbor:"extras,omitempty"`
+		Drive               string `cbor:"drive,omitempty"`
+		Subpath             string `cbor:"subpath,omitempty"`
+		SourceDatabase      string `cbor:"source_database,omitempty"`
+		DestinationDatabase string `cbor:"destination_database,omitempty"`
+		ReplaceExisting     bool   `cbor:"replace_existing,omitempty"`
 	}
 
 	RestoreCloseReq struct {
 		RestoreID string `cbor:"job_id"`
+		Failed    bool   `cbor:"failed,omitempty"`
+		Error     string `cbor:"error,omitempty"`
 	}
 
 	FileTreeReq struct {
@@ -93,6 +100,7 @@ type (
 	TargetStatusReq struct {
 		Drive   string `cbor:"drive"`
 		Subpath string `cbor:"subpath,omitempty"`
+		Restore bool   `cbor:"restore,omitempty"`
 	}
 
 	TargetStatusBatchReq struct {

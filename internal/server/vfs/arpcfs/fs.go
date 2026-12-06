@@ -72,6 +72,12 @@ func (fs *ARPCFS) logOnce(path string, err error, op string) {
 		return
 	}
 	fs.loggedPathCount.Add(1)
+	if fs.errLog != nil {
+		fs.errLog.Error(err,
+			"FUSE "+op+" failed",
+			"path", path)
+		return
+	}
 	log.Error(err,
 		"FUSE "+op+" failed",
 		"path", path)
@@ -646,6 +652,7 @@ type ARPCFS struct {
 	loggedPaths     sync.Map
 	loggedPathCount atomic.Int64
 	jobLog          *log.Logger
+	errLog          *log.Logger
 	ForwardBytes    atomic.Int64
 	skippedPaths    sync.Map
 	skippedCount    atomic.Int64

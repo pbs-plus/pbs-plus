@@ -141,6 +141,15 @@ func (l *Logger) core() *Logger {
 	return l
 }
 
+// NewDiscard returns a disabled Logger that drops all log entries, for tests.
+func NewDiscard() *Logger {
+	return &Logger{
+		mu:       &sync.RWMutex{},
+		zlog:     slog.New(slog.DiscardHandler),
+		disabled: true,
+	}
+}
+
 func (l *Logger) SetServiceLogger() error { return setServiceLogger(l) }
 
 func (l *Logger) WithScope(s Scope) *Logger {

@@ -74,9 +74,16 @@ func FindClientBundle(bundles []ClientBundle, engine, family, directory string) 
 }
 
 func candidateDirectories() ([]string, error) {
-	dirs := []string{"/usr/local/mysql/bin", "/usr/local/mariadb/bin"}
+	dirs := []string{
+		"/usr/local/mysql/bin",
+		"/usr/local/mariadb/bin",
+		"/opt/bitnami/postgresql/bin",
+		"/opt/bitnami/mariadb/bin",
+		"/opt/bitnami/mysql/bin",
+	}
 	for _, pattern := range []string{
 		filepath.Join("/usr/lib/postgresql", "*", "bin"),
+		"/usr/libexec/postgresql*",
 		"/usr/pgsql-*/bin",
 		filepath.Join("/opt/mysql", "*", "bin"),
 		filepath.Join("/opt/mariadb", "*", "bin"),

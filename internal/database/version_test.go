@@ -98,3 +98,18 @@ func TestPickClientBundlePrefersServerFamily(t *testing.T) {
 		t.Fatalf("family fallback = %q warning = %q", bundle.Family, warning)
 	}
 }
+
+func TestValidateStrictMatch(t *testing.T) {
+	pg16 := ClientBundle{Family: FamilyPostgreSQL, Version: "pg_dump (PostgreSQL) 16.4"}
+	if err := validateStrictMatch(pg16, ServerVersion{Major: 16, Minor: 2, Family: FamilyPostgreSQL}); err != nil {
+		t.Fatalf("matching PG major rejected: %v", err)
+	}
+	if err := validateStrictMatch(pg16, ServerVersion{Major: 17, Minor: 0, Family: FamilyPostgreSQL}); err == nil {
+		t.Fatal("mismatched PG major accepted by strict policy")
+	}
+
+	maria := ClientBundle{Family: FamilyMariaDB, Version: "mariadb-dump from 11.4.4-MariaDB"}
+	if err := validateStrictMatch(maria, ServerVersion{Major: 8, Minor: 4, Family: FamilyMySQL}); err == nil {
+		t.Fatal("mismatched family accepted by strict policy")
+	}
+}

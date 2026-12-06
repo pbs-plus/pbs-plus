@@ -13,13 +13,12 @@ runs:
     - name: Create archive test data
       shell: bash
       run: |
-        if ! command -v zip >/dev/null 2>&1; then
+        PKGS=""
+        command -v zip >/dev/null 2>&1 || PKGS="$PKGS zip"
+        command -v 7z >/dev/null 2>&1 || PKGS="$PKGS p7zip-full"
+        if [ -n "$PKGS" ]; then
           sudo apt-get update -qq
-          sudo apt-get install -y -qq zip
-        fi
-        if ! command -v 7z >/dev/null 2>&1; then
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq p7zip-full
+          sudo apt-get install -y -qq $PKGS
         fi
 
         ARCH_DIR="$(pwd)/test-agent/e2e-archives"

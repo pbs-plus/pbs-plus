@@ -72,3 +72,66 @@ func TestRestoreSnapshots(t *testing.T) {
 		t.Errorf("orphan snapshot = %#v", all[0])
 	}
 }
+
+func TestRestoreSnapshotsKubernetesTargets(t *testing.T) {
+	targets := []coredb.Target{
+		{
+			Name:       "kind - test-app/rwo-data",
+			Type:       coredb.TargetTypeFilesystem,
+			Access:     coredb.FilesystemAccessAgent,
+			AgentHost:  coredb.AgentHost{Name: "kind"},
+			VolumeID:   "test-app/rwo-data",
+			VolumeType: "Kubernetes PVC",
+		},
+		{
+			Name:       "kind - db/test-app/pg-prod",
+			Type:       coredb.TargetTypeFilesystem,
+			Access:     coredb.FilesystemAccessAgent,
+			AgentHost:  coredb.AgentHost{Name: "kind"},
+			VolumeID:   "db/test-app/pg-prod",
+			VolumeType: "Kubernetes PostgreSQL",
+		},
+		{
+			Name:       "kind - db/test-app/mdb-prod",
+			Type:       coredb.TargetTypeFilesystem,
+			Access:     coredb.FilesystemAccessAgent,
+			AgentHost:  coredb.AgentHost{Name: "kind"},
+			VolumeID:   "db/test-app/mdb-prod",
+			VolumeType: "Kubernetes MariaDB",
+		},
+		{
+			Name: "native-pg",
+			Type: coredb.TargetTypePostgreSQL,
+		},
+	}
+
+	snapshots := []pbsapi.Snapshot{
+		snapshot("k8s-pvc", 1, "kind---test-app-rwo-data.mpxar.didx"),
+		snapshot("k8s-pg", 2, "kind---db-test-app-pg-prod.pxar.didx"),
+		snapshot("k8s-mdb", 3, "kind---db-test-app-mdb-prod.pxar.didx"),
+		snapshot("native-pg-job", 4, "native-pg.pxar.didx"),
+	}
+
+	ids := func(list []RestoreSnapshot) []string {
+		out := make([]string, len(list))
+		for i, s := range list {
+			out[i] = s.BackupID
+		}
+		return out
+	}
+
+	pvcGot := ids(restoreSnapshots(snapshots, targets, "kind - test-app/rwo-data"))
+	if len(pvcGot) != 1 || pvcGot[0] != "k8s-pvc" {
+		t.Fatalf("pvc snapshots = %v, want [k8s-pvc]", pvcGot)
+	}
+
+	pgGot := ids(restoreSnapshots(snapshots, targets, "kind - db/test-app/pg-prod"))
+	if len(pgGot) != 2 || pgGot[0] != "native-pg-job" || pgGot[1] != "k8s-pg" {
+		t.Fatalf("k8s pg snapshots = %v, want [native-pg-job k8s-pg]", pgGot)
+	}
+
+	mdbGot := ids(restoreSnapshots(snapshots, targets, "kind - db/test-app/mdb-prod"))
+	if len(mdbGot) != 1 || mdbGot[0] != "k8s-mdb" {
+		t.Fatalf("k8s mariadb snapshots = %v, want [k8s-mdb]", mdbGot)
+	}
+}

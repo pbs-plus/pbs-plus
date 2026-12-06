@@ -5,8 +5,10 @@ package pxar
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -30,6 +32,8 @@ type RemoteServer struct {
 	DoneCh         chan struct{}
 	errCh          chan error
 	closed         atomic.Bool
+	fatalMu        sync.Mutex
+	fatalErr       error
 	handleCounter  uint64
 	contentHandles *safemap.Map[uint64, *contentHandle]
 }
@@ -79,6 +83,7 @@ func (s *RemoteServer) registerHandlers() {
 	s.router.Handle("pxar.ReadLink", s.handleReadLink)
 	s.router.Handle("pxar.ListXAttrs", s.handleListXAttrs)
 	s.router.Handle("pxar.Done", s.handleDone)
+	s.router.Handle("pxar.Fail", s.handleFail)
 	s.router.Handle("pxar.Error", s.handleError)
 }
 
@@ -100,7 +105,36 @@ func (s *RemoteServer) handleError(req *arpc.Request) (arpc.Response, error) {
 	return arpc.Response{Status: 200}, nil
 }
 
+// FatalErr returns the fatal restore error reported by the remote client, if any.
+func (s *RemoteServer) FatalErr() error {
+	s.fatalMu.Lock()
+	defer s.fatalMu.Unlock()
+	return s.fatalErr
+}
+
 func (s *RemoteServer) handleDone(req *arpc.Request) (arpc.Response, error) {
+	if !s.isDone.Swap(true) {
+		close(s.DoneCh)
+	}
+	return arpc.Response{Status: 200}, nil
+}
+
+func (s *RemoteServer) handleFail(req *arpc.Request) (arpc.Response, error) {
+	var params errorReq
+	if err := cbor.Unmarshal(req.Payload, &params); err != nil {
+		return arpc.Response{}, err
+	}
+	msg := strings.TrimSpace(params.Error)
+	if msg == "" {
+		msg = "restore failed"
+	}
+	err := errors.New(msg)
+	s.fatalMu.Lock()
+	if s.fatalErr == nil {
+		s.fatalErr = err
+	}
+	s.fatalMu.Unlock()
+	log.Error(err, "remote restore reported fatal error")
 	if !s.isDone.Swap(true) {
 		close(s.DoneCh)
 	}

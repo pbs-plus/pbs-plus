@@ -191,3 +191,41 @@ func TestRemoteReadContentHandleStored(t *testing.T) {
 		t.Fatalf("restored content mismatch: got %d bytes, want %d", got.Len(), len(payload))
 	}
 }
+
+func TestRemoteHandleFailSetsFatalErrAndClosesDone(t *testing.T) {
+	payload := []byte("hello")
+	ar := buildLargeFileArchive(t, payload)
+	defer ar.Close()
+
+	fs := vfs.NewLocalFS(ar)
+	defer fs.Close()
+
+	server, _ := NewRemoteServer(&PxarReader{
+		ofs:       fs,
+		task:      staticTaskWriter{},
+		startTime: time.Now(),
+	})
+	defer server.Close()
+
+	reqPayload, err := cbor.Marshal(errorReq{Error: "database restore failed"})
+	if err != nil {
+		t.Fatalf("marshal errorReq: %v", err)
+	}
+	resp, herr := server.handleFail(&arpc.Request{Context: context.Background(), Payload: reqPayload})
+	if herr != nil {
+		t.Fatalf("handleFail: %v", herr)
+	}
+	if resp.Status != 200 {
+		t.Fatalf("status = %d, want 200", resp.Status)
+	}
+
+	select {
+	case <-server.DoneCh:
+	default:
+		t.Fatal("expected DoneCh to close on handleFail")
+	}
+
+	if got := server.FatalErr(); got == nil || got.Error() != "database restore failed" {
+		t.Fatalf("FatalErr() = %v, want %q", got, "database restore failed")
+	}
+}

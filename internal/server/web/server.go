@@ -156,6 +156,8 @@ func NewServer(app *application.Runtime, version string) (*Server, error) {
 
 	agentMux.HandleFunc("/plus/agent/bootstrap", targetapi.AgentBootstrapHandler(app))
 	agentMux.HandleFunc("/plus/agent/renew", AgentOnly(app, targetapi.AgentRenewHandler(app)))
+	agentMux.HandleFunc("/plus/agent/restore", AgentOnly(app, restoreapi.AgentRestoreCreateHandler(app, pbsapi.NewLocal(), nil)))
+	agentMux.HandleFunc("/plus/agent/restore/{restore}", AgentOnly(app, restoreapi.AgentRestoreStatusHandler(app)))
 
 	apiMux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)

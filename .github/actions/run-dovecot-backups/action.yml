@@ -275,7 +275,7 @@ runs:
               echo "Waiting for $job_id... (${SECONDS}s elapsed)"
             fi
 
-            sleep 5
+            sleep 2
           done
 
           echo "Backup job $job_id timed out after ${timeout}s"
@@ -423,7 +423,7 @@ runs:
               docker logs --tail=100 pbs-plus-test 2>&1
               return 1
             fi
-            sleep 5
+            sleep 2
           done
           echo "Restore job $job_id timed out after ${timeout}s"
           echo "--- destination container log ---"

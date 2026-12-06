@@ -107,7 +107,7 @@ func prepareBackupCommand(ctx context.Context, backup coredb.Backup, app *applic
 }
 
 func backupCommandPolicy(backup coredb.Backup) (string, bool) {
-	if backup.Target.IsDatabase() || backup.Target.IsDovecot() {
+	if backup.Target.IsDatabase() || backup.Target.IsDovecot() || strings.HasPrefix(backup.Target.VolumeID, "db/") {
 		return "--change-detection-mode=metadata", false
 	}
 	switch backup.Mode {

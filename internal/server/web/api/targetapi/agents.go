@@ -89,7 +89,7 @@ func AgentBootstrapHandler(app *application.Runtime) http.HandlerFunc {
 			return
 		}
 
-		if len(reqParsed.Drives) == 0 {
+		if len(reqParsed.Drives) == 0 && reqParsed.OperatingSystem != "kubernetes" {
 			w.WriteHeader(http.StatusBadRequest)
 			respond.WriteErrorResponse(w, fmt.Errorf("no drives provided"))
 			log.Error(fmt.Errorf("no drives provided"), "")
@@ -277,7 +277,7 @@ func AgentRenewHandler(app *application.Runtime) http.HandlerFunc {
 			return
 		}
 
-		if len(reqParsed.Drives) == 0 {
+		if len(reqParsed.Drives) == 0 && reqParsed.OperatingSystem != "kubernetes" {
 			w.WriteHeader(http.StatusBadRequest)
 			respond.WriteErrorResponse(w, fmt.Errorf("no drives provided"))
 			log.Error(fmt.Errorf("no drives provided"), "")

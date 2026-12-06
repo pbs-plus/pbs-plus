@@ -11,8 +11,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/pbs-plus/pbs-plus/internal/database"
 	"github.com/pbs-plus/pbs-plus/internal/server/coredb"
-	"github.com/pbs-plus/pbs-plus/internal/server/database"
 	"github.com/pbs-plus/pbs-plus/internal/server/dovecot"
 	"github.com/pbs-plus/pbs-plus/internal/server/jobs"
 	"github.com/pbs-plus/pbs-plus/internal/server/rpc/mountrpc"
@@ -120,7 +120,8 @@ func (b *backupJob) mountSource(ctx context.Context, target coredb.Target) (stri
 		if _, err := fmt.Fprintf(databaseLog, "--- %s log starts here ---\n", databaseLogLabel(target)); err != nil {
 			return "", fmt.Errorf("write database log marker: %w", err)
 		}
-		bundle, err := database.SelectClientBundle(ctx, target, password, databaseLog)
+		dbTarget := databaseTargetFromCore(target)
+		bundle, err := database.SelectClientBundle(ctx, dbTarget, password, databaseLog)
 		if err != nil {
 			return "", err
 		}
@@ -128,7 +129,7 @@ func (b *backupJob) mountSource(ctx context.Context, target coredb.Target) (stri
 		if scope == "" && target.Type == coredb.TargetTypeLDAP {
 			scope = "server"
 		}
-		stagedDump, err := database.StageDump(ctx, staging.Root(job.Store), target, password, database.DumpOptions{
+		stagedDump, err := database.StageDump(ctx, staging.Root(job.Store), dbTarget, password, database.DumpOptions{
 			Scope:     scope,
 			Database:  job.DatabaseName,
 			LogWriter: databaseLog,
@@ -179,7 +180,11 @@ func (b *backupJob) mountSource(ctx context.Context, target coredb.Target) (stri
 			b.logger.Warn("Dovecot backup skipped failed users", "users", stagedBackup.Manifest.Failed)
 		}
 	} else if target.IsAgent() {
-		timedCtx, timedCtxCancel := context.WithTimeout(ctx, 5*time.Minute)
+		mountTimeout := 5 * time.Minute
+		if strings.HasPrefix(target.VolumeID, "db/") {
+			mountTimeout = 4 * time.Hour
+		}
+		timedCtx, timedCtxCancel := context.WithTimeout(ctx, mountTimeout)
 		defer timedCtxCancel()
 
 		b.logger.Info("mounting agent source",
@@ -262,4 +267,18 @@ func (b *backupJob) mountSource(ctx context.Context, target coredb.Target) (stri
 	}
 
 	return srcPath, nil
+}
+
+func databaseTargetFromCore(target coredb.Target) database.Target {
+	return database.Target{
+		Engine:           string(target.Type),
+		Host:             target.DatabaseHost,
+		Port:             target.DatabasePort,
+		Username:         target.DatabaseUsername,
+		TLSMode:          target.DatabaseTLSMode,
+		CACertificate:    target.DatabaseCACertificate,
+		DefaultClientDir: target.DatabaseDefaultClientDir,
+		ClientFamily:     target.DatabaseClientFamily,
+		LdapBaseDN:       target.LdapBaseDN,
+	}
 }

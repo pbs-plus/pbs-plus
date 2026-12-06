@@ -16,8 +16,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/pbs-plus/pbs-plus/internal/server/coredb"
 )
 
 func TestDiscoverClientBundles(t *testing.T) {
@@ -43,7 +41,7 @@ func TestDiscoverClientBundles(t *testing.T) {
 }
 
 func TestDumpCommandsDoNotLockTarget(t *testing.T) {
-	postgres := coredb.Target{Type: coredb.TargetTypePostgreSQL, DatabaseHost: "postgres.example", DatabasePort: 5432, DatabaseUsername: "backup", DatabaseTLSMode: "require"}
+	postgres := Target{Engine: EnginePostgreSQL, Host: "postgres.example", Port: 5432, Username: "backup", TLSMode: "require"}
 	bundle := ClientBundle{Engine: EnginePostgreSQL, Family: FamilyPostgreSQL, DumpProgram: "/usr/bin/pg_dump", ServerDumpProgram: "/usr/bin/pg_dumpall"}
 	secrets := t.TempDir()
 	cmd, err := postgreSQLGlobalsDumpCommand(context.Background(), postgres, "secret", bundle, secrets, "--roles-only")
@@ -57,7 +55,7 @@ func TestDumpCommandsDoNotLockTarget(t *testing.T) {
 		t.Errorf("server dump does not bound its lock wait: %v", cmd.Args)
 	}
 
-	mysql := coredb.Target{Type: coredb.TargetTypeMySQL, DatabaseHost: "mysql.example", DatabasePort: 3306, DatabaseUsername: "backup", DatabaseTLSMode: "disabled"}
+	mysql := Target{Engine: EngineMySQL, Host: "mysql.example", Port: 3306, Username: "backup", TLSMode: "disabled"}
 	mysqlBundle := ClientBundle{Engine: EngineMySQL, Family: FamilyMySQL, DumpProgram: "/usr/bin/mysqldump", ServerDumpProgram: "/usr/bin/mysqldump", RestoreProgram: "/usr/bin/mysql"}
 	cmd, err = mySQLDumpCommand(context.Background(), mysql, "secret", DumpOptions{Scope: "database", Database: "inventory"}, mysqlBundle, secrets)
 	if err != nil {
@@ -81,12 +79,12 @@ func TestStagePostgreSQLDump(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	target := coredb.Target{
-		Type:             coredb.TargetTypePostgreSQL,
-		DatabaseHost:     "postgres.example",
-		DatabasePort:     5432,
-		DatabaseUsername: "backup",
-		DatabaseTLSMode:  "require",
+	target := Target{
+		Engine:   EnginePostgreSQL,
+		Host:     "postgres.example",
+		Port:     5432,
+		Username: "backup",
+		TLSMode:  "require",
 	}
 	var databaseLog bytes.Buffer
 	staged, err := StageDump(context.Background(), t.TempDir(), target, "super-secret", DumpOptions{Scope: "database", Database: "inventory", LogWriter: &databaseLog}, bundle)
@@ -130,13 +128,13 @@ func TestMySQLPasswordUsesPrivateOptionFile(t *testing.T) {
 	}
 	bundle := discoverClientBundles(context.Background(), []string{dir}, []string{dir})[0]
 	secretsDir := t.TempDir()
-	target := coredb.Target{
-		Type:                  coredb.TargetTypeMySQL,
-		DatabaseHost:          "mysql.example",
-		DatabasePort:          3306,
-		DatabaseUsername:      "backup",
-		DatabaseTLSMode:       "verify-identity",
-		DatabaseCACertificate: "/etc/ssl/mysql-ca.pem",
+	target := Target{
+		Engine:        EngineMySQL,
+		Host:          "mysql.example",
+		Port:          3306,
+		Username:      "backup",
+		TLSMode:       "verify-identity",
+		CACertificate: "/etc/ssl/mysql-ca.pem",
 	}
 	cmd, err := mySQLDumpCommand(context.Background(), target, "line one\nline two", DumpOptions{Scope: "database", Database: "inventory"}, bundle, secretsDir)
 	if err != nil {
@@ -181,12 +179,12 @@ esac
 	t.Setenv("DATABASE_TEST_LOG", logPath)
 	t.Setenv("DATABASE_RESTORE_INPUT", inputPath)
 
-	target := coredb.Target{
-		Type:             coredb.TargetTypePostgreSQL,
-		DatabaseHost:     "postgres.example",
-		DatabasePort:     5432,
-		DatabaseUsername: "backup",
-		DatabaseTLSMode:  "require",
+	target := Target{
+		Engine:   EnginePostgreSQL,
+		Host:     "postgres.example",
+		Port:     5432,
+		Username: "backup",
+		TLSMode:  "require",
 	}
 	bundle := ClientBundle{
 		Engine:            EnginePostgreSQL,
@@ -254,12 +252,12 @@ esac
 	inputPath := filepath.Join(dir, "restore.sql")
 	t.Setenv("DATABASE_TEST_LOG", logPath)
 	t.Setenv("DATABASE_RESTORE_INPUT", inputPath)
-	target := coredb.Target{
-		Type:             coredb.TargetTypeMySQL,
-		DatabaseHost:     "mysql.example",
-		DatabasePort:     3306,
-		DatabaseUsername: "backup",
-		DatabaseTLSMode:  "disabled",
+	target := Target{
+		Engine:   EngineMySQL,
+		Host:     "mysql.example",
+		Port:     3306,
+		Username: "backup",
+		TLSMode:  "disabled",
 	}
 	bundle := ClientBundle{
 		Engine:            EngineMySQL,
@@ -295,11 +293,11 @@ esac
 func TestRestoreDumpRejectsEngineMismatch(t *testing.T) {
 	dir := t.TempDir()
 	writeTestProgram(t, dir, "pg_dump", "#!/bin/sh\nprintf 'SELECT 1;\\n'\n")
-	target := coredb.Target{
-		Type:             coredb.TargetTypePostgreSQL,
-		DatabaseHost:     "postgres.example",
-		DatabasePort:     5432,
-		DatabaseUsername: "backup",
+	target := Target{
+		Engine:   EnginePostgreSQL,
+		Host:     "postgres.example",
+		Port:     5432,
+		Username: "backup",
 	}
 	bundle := ClientBundle{
 		Engine:            EnginePostgreSQL,
@@ -313,7 +311,7 @@ func TestRestoreDumpRejectsEngineMismatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer staged.Cleanup()
-	target.Type = coredb.TargetTypeMySQL
+	target.Engine = EngineMySQL
 	if err := RestoreDump(context.Background(), staged.ArchiveDir, target, "secret", RestoreOptions{DestinationDatabase: "inventory"}, bundle); err == nil {
 		t.Fatal("restored PostgreSQL dump to MySQL target")
 	}
@@ -348,12 +346,12 @@ esac
 	if err != nil {
 		t.Fatal(err)
 	}
-	target := coredb.Target{
-		Type:             coredb.TargetTypePostgreSQL,
-		DatabaseHost:     "postgres.example",
-		DatabasePort:     5432,
-		DatabaseUsername: "backup",
-		DatabaseTLSMode:  "require",
+	target := Target{
+		Engine:   EnginePostgreSQL,
+		Host:     "postgres.example",
+		Port:     5432,
+		Username: "backup",
+		TLSMode:  "require",
 	}
 	var databaseLog bytes.Buffer
 	staged, err := StageDump(context.Background(), t.TempDir(), target, "super-secret", DumpOptions{Scope: "server", LogWriter: &databaseLog}, bundle)
@@ -423,12 +421,12 @@ case "$*" in
 esac
 `)
 	bundle := discoverClientBundles(context.Background(), []string{dir}, []string{dir})[0]
-	target := coredb.Target{
-		Type:             coredb.TargetTypeMySQL,
-		DatabaseHost:     "mysql.example",
-		DatabasePort:     3306,
-		DatabaseUsername: "backup",
-		DatabaseTLSMode:  "disabled",
+	target := Target{
+		Engine:   EngineMySQL,
+		Host:     "mysql.example",
+		Port:     3306,
+		Username: "backup",
+		TLSMode:  "disabled",
 	}
 	var databaseLog bytes.Buffer
 	staged, err := StageDump(context.Background(), t.TempDir(), target, "super-secret", DumpOptions{Scope: "server", LogWriter: &databaseLog}, bundle)
@@ -495,12 +493,12 @@ esac
 	if err != nil {
 		t.Fatal(err)
 	}
-	target := coredb.Target{
-		Type:             coredb.TargetTypePostgreSQL,
-		DatabaseHost:     "postgres.example",
-		DatabasePort:     5432,
-		DatabaseUsername: "backup",
-		DatabaseTLSMode:  "require",
+	target := Target{
+		Engine:   EnginePostgreSQL,
+		Host:     "postgres.example",
+		Port:     5432,
+		Username: "backup",
+		TLSMode:  "require",
 	}
 	staged, err := StageDump(context.Background(), t.TempDir(), target, "secret", DumpOptions{Scope: "server"}, bundle)
 	if err != nil {
@@ -558,12 +556,12 @@ esac
 	t.Setenv("DATABASE_RESTORE_INPUT", inputPath)
 
 	bundle := discoverClientBundles(context.Background(), []string{dir}, []string{dir})[0]
-	target := coredb.Target{
-		Type:             coredb.TargetTypeMySQL,
-		DatabaseHost:     "mysql.example",
-		DatabasePort:     3306,
-		DatabaseUsername: "backup",
-		DatabaseTLSMode:  "disabled",
+	target := Target{
+		Engine:   EngineMySQL,
+		Host:     "mysql.example",
+		Port:     3306,
+		Username: "backup",
+		TLSMode:  "disabled",
 	}
 	staged, err := StageDump(context.Background(), t.TempDir(), target, "secret", DumpOptions{Scope: "server"}, bundle)
 	if err != nil {
@@ -649,12 +647,12 @@ esac
 	inputPath := filepath.Join(dir, "restore.sql")
 	t.Setenv("DATABASE_TEST_LOG", logPath)
 	t.Setenv("DATABASE_RESTORE_INPUT", inputPath)
-	target := coredb.Target{
-		Type:             coredb.TargetTypeMySQL,
-		DatabaseHost:     "mysql.example",
-		DatabasePort:     3306,
-		DatabaseUsername: "backup",
-		DatabaseTLSMode:  "disabled",
+	target := Target{
+		Engine:   EngineMySQL,
+		Host:     "mysql.example",
+		Port:     3306,
+		Username: "backup",
+		TLSMode:  "disabled",
 	}
 	bundle := ClientBundle{
 		Engine:            EngineMySQL,
@@ -807,13 +805,13 @@ func writeTestProgram(t *testing.T, dir, name, contents string) {
 }
 
 func TestLdapDumpCommand(t *testing.T) {
-	target := coredb.Target{
-		Type:             coredb.TargetTypeLDAP,
-		DatabaseHost:     "ad.example",
-		DatabasePort:     636,
-		DatabaseUsername: "cn=backup,dc=example,dc=com",
-		DatabaseTLSMode:  "ldaps",
-		LdapBaseDN:       "dc=example,dc=com",
+	target := Target{
+		Engine:     EngineLDAP,
+		Host:       "ad.example",
+		Port:       636,
+		Username:   "cn=backup,dc=example,dc=com",
+		TLSMode:    "ldaps",
+		LdapBaseDN: "dc=example,dc=com",
 	}
 	bundle := ClientBundle{Engine: EngineLDAP, Family: FamilyLDAP, DumpProgram: "/usr/bin/ldapsearch", RestoreProgram: "/usr/bin/ldapmodify"}
 	secrets := t.TempDir()
@@ -833,8 +831,8 @@ func TestLdapDumpCommand(t *testing.T) {
 		t.Errorf("password leaked into argv: %s", joined)
 	}
 
-	target.DatabaseTLSMode = "starttls"
-	target.DatabasePort = 389
+	target.TLSMode = "starttls"
+	target.Port = 389
 	t.Setenv("LDAPTLS_REQCERT", "never")
 	t.Setenv("LDAPTLS_CACERT", "/tmp/untrusted.pem")
 	cmd, err = ldapDumpCommand(context.Background(), target, "secret", DumpOptions{Scope: "database", Database: "ou=people,dc=example,dc=com"}, bundle, secrets)
@@ -876,13 +874,13 @@ func TestStageAndRestoreLdapDump(t *testing.T) {
 	t.Setenv("LDAP_TEST_LOG", logPath)
 	t.Setenv("LDAP_RESTORE_INPUT", inputPath)
 
-	target := coredb.Target{
-		Type:             coredb.TargetTypeLDAP,
-		DatabaseHost:     "ldap.example",
-		DatabasePort:     389,
-		DatabaseUsername: "cn=backup,dc=example,dc=com",
-		DatabaseTLSMode:  "starttls",
-		LdapBaseDN:       "dc=example,dc=com",
+	target := Target{
+		Engine:     EngineLDAP,
+		Host:       "ldap.example",
+		Port:       389,
+		Username:   "cn=backup,dc=example,dc=com",
+		TLSMode:    "starttls",
+		LdapBaseDN: "dc=example,dc=com",
 	}
 	bundle := ClientBundle{
 		Engine:            EngineLDAP,

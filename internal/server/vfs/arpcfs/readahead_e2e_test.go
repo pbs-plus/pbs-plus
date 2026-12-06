@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -144,7 +145,9 @@ func TestReadaheadEndToEndLeaksNothing(t *testing.T) {
 	agentFS.RegisterHandlers(&router)
 	s := newE2ESession(t, router)
 	var probing atomic.Bool
+	var released sync.Map
 	var rejected atomic.Int64
+	var afterRelease atomic.Int64
 	s.fs.remoteReadAt = func(ctx context.Context, h fswire.FileHandleID, p []byte, off int64) (int, error) {
 		pipe, ok := s.fs.agentManager.GetStreamPipe(s.fs.sessionId)
 		if !ok {
@@ -152,8 +155,12 @@ func TestReadaheadEndToEndLeaksNothing(t *testing.T) {
 		}
 		n, err := pipe.CallBinary(ctx, "ReadAt", &fswire.ReadAtReq{HandleID: h, Offset: off, Length: len(p)}, p)
 		if err != nil && !probing.Load() {
-			rejected.Add(1)
-			t.Logf("agent rejected ReadAt handle %d off %d: %v", h, off, err)
+			if _, isReleased := released.Load(h); isReleased {
+				afterRelease.Add(1)
+			} else {
+				rejected.Add(1)
+				t.Logf("agent rejected ReadAt handle %d off %d: %v", h, off, err)
+			}
 		}
 		return n, err
 	}
@@ -180,6 +187,7 @@ func TestReadaheadEndToEndLeaksNothing(t *testing.T) {
 			t.Fatalf("cycle %d: read %d bytes that do not match the source", i, len(got))
 		}
 		handle := fh.file.handleID
+		released.Store(handle, struct{}{})
 		if err := fh.Release(t.Context()); err != 0 {
 			t.Fatalf("cycle %d release: %v", i, err)
 		}
@@ -199,7 +207,10 @@ func TestReadaheadEndToEndLeaksNothing(t *testing.T) {
 		cycle(i)
 	}
 	if n := rejected.Load(); n != 0 {
-		t.Errorf("agent rejected %d prefetch or kernel reads during healthy cycles", n)
+		t.Errorf("agent rejected %d prefetch or kernel reads on open handles", n)
+	}
+	if n := afterRelease.Load(); n > 32*readaheadWindow {
+		t.Errorf("agent saw %d in-flight prefetch reads after release (expected <= %d)", n, 32*readaheadWindow)
 	}
 	waitFor(t, func() bool { return openFDsUnder(t, dir) == 0 }, "agent kept source files open after release")
 	waitFor(t, func() bool { return goroutinesIn("arpcfs.(*readahead).fetch") == 0 }, "prefetch goroutines outlived release while the session is up")

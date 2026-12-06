@@ -18,8 +18,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-
-	"github.com/pbs-plus/pbs-plus/internal/server/coredb"
 )
 
 type RestoreOptions struct {
@@ -39,18 +37,18 @@ func (o RestoreOptions) names() (source, destination string) {
 	return source, destination
 }
 
-func RestoreDump(ctx context.Context, archiveDir string, target coredb.Target, password string, options RestoreOptions, bundle ClientBundle) error {
+func RestoreDump(ctx context.Context, archiveDir string, target Target, password string, options RestoreOptions, bundle ClientBundle) error {
 	manifest, err := LoadManifest(archiveDir)
 	if err != nil {
 		return err
 	}
-	if !target.IsDatabase() || manifest.Engine != string(target.Type) {
+	if !target.IsDatabase() || manifest.Engine != target.Engine {
 		return errors.New("database dump engine does not match destination target")
 	}
 	if bundle.Engine != manifest.Engine || bundle.RestoreProgram == "" {
 		return errors.New("database restore client does not match dump engine")
 	}
-	if target.Type == coredb.TargetTypeLDAP {
+	if target.Engine == EngineLDAP {
 		return restoreLDAP(ctx, archiveDir, target, password, options, manifest, bundle)
 	}
 	source, destination := options.names()
@@ -74,7 +72,7 @@ func RestoreDump(ctx context.Context, archiveDir string, target coredb.Target, p
 		return restorePerDatabaseDump(ctx, archiveDir, target, password, options, manifest, bundle, secretsDir)
 	}
 	dumpPath := filepath.Join(archiveDir, manifest.DumpFile)
-	if target.Type == coredb.TargetTypePostgreSQL {
+	if target.Engine == EnginePostgreSQL {
 		return restorePostgreSQL(ctx, dumpPath, target, password, options, manifest.Scope, bundle, secretsDir)
 	}
 	return restoreMySQL(ctx, dumpPath, target, password, options, manifest.Scope, bundle, secretsDir)
@@ -82,7 +80,7 @@ func RestoreDump(ctx context.Context, archiveDir string, target coredb.Target, p
 
 // restorePerDatabaseDump restores v2 archives: one database from its own
 // file, or the whole server by replaying companions then every file.
-func restorePerDatabaseDump(ctx context.Context, archiveDir string, target coredb.Target, password string, options RestoreOptions, manifest Manifest, bundle ClientBundle, secretsDir string) error {
+func restorePerDatabaseDump(ctx context.Context, archiveDir string, target Target, password string, options RestoreOptions, manifest Manifest, bundle ClientBundle, secretsDir string) error {
 	source, destination := options.names()
 	if destination != "" {
 		entry, err := manifest.findDatabase(source)
@@ -93,12 +91,12 @@ func restorePerDatabaseDump(ctx context.Context, archiveDir string, target cored
 		if err != nil {
 			return err
 		}
-		if target.Type == coredb.TargetTypePostgreSQL {
+		if target.Engine == EnginePostgreSQL {
 			return restorePostgreSQL(ctx, dumpPath, target, password, options, "database", bundle, secretsDir)
 		}
 		return restoreMySQL(ctx, dumpPath, target, password, options, "database", bundle, secretsDir)
 	}
-	if target.Type == coredb.TargetTypePostgreSQL {
+	if target.Engine == EnginePostgreSQL {
 		return restorePostgreSQLServer(ctx, archiveDir, target, password, options, manifest, bundle, secretsDir)
 	}
 	return restoreMySQLServer(ctx, archiveDir, target, password, options, manifest, bundle, secretsDir)
@@ -141,13 +139,13 @@ func restoreManifestFiles(archiveDir string, entries []ManifestFile, restore fun
 }
 
 // restoreManifestDatabase restores one database file into a database of the same name.
-func restoreManifestDatabase(ctx context.Context, archiveDir string, entry ManifestFile, target coredb.Target, password string, options RestoreOptions, bundle ClientBundle, secretsDir string) error {
+func restoreManifestDatabase(ctx context.Context, archiveDir string, entry ManifestFile, target Target, password string, options RestoreOptions, bundle ClientBundle, secretsDir string) error {
 	dumpPath, err := manifestFilePath(archiveDir, entry.File)
 	if err != nil {
 		return err
 	}
 	databaseOptions := RestoreOptions{SourceDatabase: entry.Name, DestinationDatabase: entry.Name, ReplaceExisting: options.ReplaceExisting}
-	if target.Type == coredb.TargetTypePostgreSQL {
+	if target.Engine == EnginePostgreSQL {
 		if err := restorePostgreSQL(ctx, dumpPath, target, password, databaseOptions, "database", bundle, secretsDir); err != nil {
 			return fmt.Errorf("restore database %q: %w", entry.Name, err)
 		}
@@ -160,7 +158,7 @@ func restoreManifestDatabase(ctx context.Context, archiveDir string, entry Manif
 }
 
 // restorePostgreSQLServer replays roles and tablespaces, then every database file.
-func restorePostgreSQLServer(ctx context.Context, archiveDir string, target coredb.Target, password string, options RestoreOptions, manifest Manifest, bundle ClientBundle, secretsDir string) error {
+func restorePostgreSQLServer(ctx context.Context, archiveDir string, target Target, password string, options RestoreOptions, manifest Manifest, bundle ClientBundle, secretsDir string) error {
 	run, err := newPostgreSQLRunner(ctx, target, password, bundle, secretsDir)
 	if err != nil {
 		return err
@@ -180,7 +178,7 @@ func restorePostgreSQLServer(ctx context.Context, archiveDir string, target core
 }
 
 // restoreMySQLServer replays the grants companion, then every database file.
-func restoreMySQLServer(ctx context.Context, archiveDir string, target coredb.Target, password string, options RestoreOptions, manifest Manifest, bundle ClientBundle, secretsDir string) error {
+func restoreMySQLServer(ctx context.Context, archiveDir string, target Target, password string, options RestoreOptions, manifest Manifest, bundle ClientBundle, secretsDir string) error {
 	run, err := newMySQLRunner(ctx, target, password, bundle, secretsDir)
 	if err != nil {
 		return err
@@ -199,20 +197,20 @@ func restoreMySQLServer(ctx context.Context, archiveDir string, target coredb.Ta
 	return nil
 }
 
-func newPostgreSQLRunner(ctx context.Context, target coredb.Target, password string, bundle ClientBundle, secretsDir string) (func(io.Reader, ...string) ([]byte, error), error) {
+func newPostgreSQLRunner(ctx context.Context, target Target, password string, bundle ClientBundle, secretsDir string) (func(io.Reader, ...string) ([]byte, error), error) {
 	passfile, err := writePostgreSQLPassfile(secretsDir, target, password)
 	if err != nil {
 		return nil, err
 	}
 	baseArgs := []string{
-		"--host", target.DatabaseHost,
-		"--port", strconv.Itoa(target.DatabasePort),
-		"--username", target.DatabaseUsername,
+		"--host", target.Host,
+		"--port", strconv.Itoa(target.Port),
+		"--username", target.Username,
 		"--no-password",
 		"--set=ON_ERROR_STOP=1",
 	}
-	env := append(os.Environ(), "PGPASSFILE="+passfile, "PGSSLMODE="+target.DatabaseTLSMode)
-	if ca := ResolveCACertificate(target.DatabaseCACertificate); ca != "" {
+	env := append(os.Environ(), "PGPASSFILE="+passfile, "PGSSLMODE="+target.TLSMode)
+	if ca := ResolveCACertificate(target.CACertificate); ca != "" {
 		env = append(env, "PGSSLROOTCERT="+ca)
 	}
 	return func(stdin io.Reader, args ...string) ([]byte, error) {
@@ -223,12 +221,12 @@ func newPostgreSQLRunner(ctx context.Context, target coredb.Target, password str
 	}, nil
 }
 
-func newMySQLRunner(ctx context.Context, target coredb.Target, password string, bundle ClientBundle, secretsDir string) (func(io.Reader, ...string) ([]byte, error), error) {
+func newMySQLRunner(ctx context.Context, target Target, password string, bundle ClientBundle, secretsDir string) (func(io.Reader, ...string) ([]byte, error), error) {
 	defaultsFile, err := writeMySQLDefaultsFile(secretsDir, password)
 	if err != nil {
 		return nil, err
 	}
-	baseArgs := append(mySQLBaseArgs(target, defaultsFile), mySQLTLSArgs(target.DatabaseTLSMode, target.DatabaseCACertificate, bundle.Family)...)
+	baseArgs := append(mySQLBaseArgs(target, defaultsFile), mySQLTLSArgs(target.TLSMode, target.CACertificate, bundle.Family)...)
 	return func(stdin io.Reader, args ...string) ([]byte, error) {
 		cmd := exec.CommandContext(ctx, bundle.RestoreProgram, append(baseArgs, args...)...)
 		cmd.Stdin = stdin
@@ -236,7 +234,7 @@ func newMySQLRunner(ctx context.Context, target coredb.Target, password string, 
 	}, nil
 }
 
-func restorePostgreSQL(ctx context.Context, dumpPath string, target coredb.Target, password string, options RestoreOptions, scope string, bundle ClientBundle, secretsDir string) error {
+func restorePostgreSQL(ctx context.Context, dumpPath string, target Target, password string, options RestoreOptions, scope string, bundle ClientBundle, secretsDir string) error {
 	run, err := newPostgreSQLRunner(ctx, target, password, bundle, secretsDir)
 	if err != nil {
 		return err
@@ -282,7 +280,7 @@ func restorePostgreSQL(ctx context.Context, dumpPath string, target coredb.Targe
 	return nil
 }
 
-func restoreMySQL(ctx context.Context, dumpPath string, target coredb.Target, password string, options RestoreOptions, scope string, bundle ClientBundle, secretsDir string) error {
+func restoreMySQL(ctx context.Context, dumpPath string, target Target, password string, options RestoreOptions, scope string, bundle ClientBundle, secretsDir string) error {
 	run, err := newMySQLRunner(ctx, target, password, bundle, secretsDir)
 	if err != nil {
 		return err
@@ -438,7 +436,7 @@ func postgreSQLLiteral(value string) string {
 	return "'" + strings.ReplaceAll(value, "'", "''") + "'"
 }
 
-func restoreLDAP(ctx context.Context, archiveDir string, target coredb.Target, password string, options RestoreOptions, manifest Manifest, bundle ClientBundle) error {
+func restoreLDAP(ctx context.Context, archiveDir string, target Target, password string, options RestoreOptions, manifest Manifest, bundle ClientBundle) error {
 	secretsDir, err := os.MkdirTemp("", ".pbs-plus-database-secrets-")
 	if err != nil {
 		return fmt.Errorf("create database restore secrets directory: %w", err)
@@ -495,7 +493,7 @@ func restoreLDAP(ctx context.Context, archiveDir string, target coredb.Target, p
 	return nil
 }
 
-func ldapDeleteSubtree(ctx context.Context, target coredb.Target, password, dn string, bundle ClientBundle, secretsDir string) error {
+func ldapDeleteSubtree(ctx context.Context, target Target, password, dn string, bundle ClientBundle, secretsDir string) error {
 	if bundle.DeleteProgram == "" {
 		return errors.New("LDAP client bundle cannot delete entries (ldapdelete is unavailable)")
 	}

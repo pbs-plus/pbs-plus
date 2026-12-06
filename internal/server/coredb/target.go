@@ -950,6 +950,34 @@ func (t *Target) IsDatabase() bool {
 	return t.Type == TargetTypePostgreSQL || t.Type == TargetTypeMySQL || t.Type == TargetTypeLDAP
 }
 
+// IsAgentDatabase reports whether the target is a remote Kubernetes database registered via an agent.
+func (t *Target) IsAgentDatabase() bool {
+	return t.IsAgent() && strings.HasPrefix(t.VolumeID, "db/")
+}
+
+// EffectiveDatabaseEngine returns the underlying database engine ("postgresql", "mysql", or "ldap")
+// for both native database targets and Kubernetes agent database targets.
+func (t *Target) EffectiveDatabaseEngine() string {
+	switch t.Type {
+	case TargetTypePostgreSQL:
+		return "postgresql"
+	case TargetTypeMySQL:
+		return "mysql"
+	case TargetTypeLDAP:
+		return "ldap"
+	}
+	if t.IsAgentDatabase() {
+		vt := strings.ToLower(strings.TrimSpace(t.VolumeType))
+		switch {
+		case strings.Contains(vt, "postgres"):
+			return "postgresql"
+		case strings.Contains(vt, "mysql"), strings.Contains(vt, "mariadb"):
+			return "mysql"
+		}
+	}
+	return ""
+}
+
 func (t *Target) IsStructured() bool {
 	return t.IsDatabase() || t.IsDovecot()
 }

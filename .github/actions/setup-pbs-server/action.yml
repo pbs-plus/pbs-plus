@@ -41,11 +41,17 @@ runs:
           elapsed=$((elapsed + 1))
           echo "Still waiting... (${elapsed}s)"
         done
-        sleep 5
-
         if [ $elapsed -ge $timeout ]; then
           echo "✗ Timeout reached after ${timeout}s"
           exit 1
         fi
+
+        for _ in $(seq 1 30); do
+          if curl -skf https://localhost:8017/readyz >/dev/null 2>&1; then
+            echo "✓ PBS Plus /readyz is healthy"
+            break
+          fi
+          sleep 1
+        done
 
         docker ps | grep pbs-plus-test

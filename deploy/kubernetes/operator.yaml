@@ -1,3 +1,419 @@
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: databasebackuptargets.pbs-plus.io
+  labels:
+    app.kubernetes.io/name: pbs-plus-operator
+    app.kubernetes.io/component: operator
+spec:
+  group: pbs-plus.io
+  scope: Namespaced
+  names:
+    plural: databasebackuptargets
+    singular: databasebackuptarget
+    kind: DatabaseBackupTarget
+    shortNames:
+      - dbtarget
+      - dbtargets
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      subresources:
+        status: {}
+      additionalPrinterColumns:
+        - name: Engine
+          type: string
+          jsonPath: .spec.engine
+        - name: Host
+          type: string
+          jsonPath: .spec.connection.host
+        - name: Scope
+          type: string
+          jsonPath: .spec.backup.scope
+        - name: Target
+          type: string
+          jsonPath: .status.targetName
+        - name: Ready
+          type: boolean
+          jsonPath: .status.ready
+        - name: LastBackup
+          type: string
+          jsonPath: .status.lastBackupStatus
+        - name: Age
+          type: date
+          jsonPath: .metadata.creationTimestamp
+      schema:
+        openAPIV3Schema:
+          type: object
+          required:
+            - spec
+          properties:
+            spec:
+              type: object
+              required:
+                - engine
+                - connection
+                - credentials
+              properties:
+                engine:
+                  type: string
+                  enum:
+                    - postgresql
+                    - mysql
+                    - mariadb
+                connection:
+                  type: object
+                  required:
+                    - host
+                  properties:
+                    host:
+                      type: string
+                      minLength: 1
+                    port:
+                      type: integer
+                      minimum: 1
+                      maximum: 65535
+                    tlsMode:
+                      type: string
+                    caSecretRef:
+                      type: object
+                      required:
+                        - name
+                      properties:
+                        name:
+                          type: string
+                          minLength: 1
+                        key:
+                          type: string
+                credentials:
+                  type: object
+                  required:
+                    - secretName
+                  properties:
+                    secretName:
+                      type: string
+                      minLength: 1
+                    username:
+                      type: string
+                    usernameKey:
+                      type: string
+                    passwordKey:
+                      type: string
+                backup:
+                  type: object
+                  x-kubernetes-validations:
+                    - rule: "!has(self.scope) || self.scope != 'database' || (has(self.database) && size(self.database) > 0)"
+                      message: "spec.backup.database is required when spec.backup.scope is database"
+                  properties:
+                    scope:
+                      type: string
+                      enum:
+                        - server
+                        - database
+                      default: server
+                    database:
+                      type: string
+                    timeoutSeconds:
+                      type: integer
+                      minimum: 60
+                      maximum: 86400
+                    allowRestoreToNamespaces:
+                      type: array
+                      items:
+                        type: string
+                client:
+                  type: object
+                  properties:
+                    image:
+                      type: string
+                    dir:
+                      type: string
+                    versionPolicy:
+                      type: string
+                      enum:
+                        - bestEffort
+                        - strict
+                      default: bestEffort
+                staging:
+                  type: object
+                  x-kubernetes-validations:
+                    - rule: "!has(self.storageClassName) || size(self.storageClassName) == 0 || (has(self.size) && size(self.size) > 0)"
+                      message: "spec.staging.size is required when spec.staging.storageClassName is set"
+                  properties:
+                    sizeLimit:
+                      type: string
+                    storageClassName:
+                      type: string
+                    size:
+                      type: string
+                worker:
+                  type: object
+                  properties:
+                    serviceAccountName:
+                      type: string
+                    podLabels:
+                      type: object
+                      additionalProperties:
+                        type: string
+                    runAsUser:
+                      type: integer
+                      format: int64
+                      minimum: 1
+                    fsGroup:
+                      type: integer
+                      format: int64
+                      minimum: 1
+                    resources:
+                      type: object
+                      properties:
+                        requests:
+                          type: object
+                          additionalProperties:
+                            anyOf:
+                              - type: integer
+                              - type: string
+                            x-kubernetes-int-or-string: true
+                        limits:
+                          type: object
+                          additionalProperties:
+                            anyOf:
+                              - type: integer
+                              - type: string
+                            x-kubernetes-int-or-string: true
+                restore:
+                  type: object
+                  properties:
+                    enabled:
+                      type: boolean
+                      default: true
+                    credentials:
+                      type: object
+                      required:
+                        - secretName
+                      properties:
+                        secretName:
+                          type: string
+                          minLength: 1
+                        username:
+                          type: string
+                        usernameKey:
+                          type: string
+                        passwordKey:
+                          type: string
+                    timeoutSeconds:
+                      type: integer
+                      minimum: 60
+                      maximum: 86400
+                    allowRestoreToNamespaces:
+                      type: array
+                      items:
+                        type: string
+            status:
+              type: object
+              properties:
+                observedGeneration:
+                  type: integer
+                  format: int64
+                ready:
+                  type: boolean
+                targetName:
+                  type: string
+                message:
+                  type: string
+                lastBackupTime:
+                  type: string
+                  format: date-time
+                lastBackupStatus:
+                  type: string
+                lastRestoreTime:
+                  type: string
+                  format: date-time
+                lastRestoreStatus:
+                  type: string
+                lastClientVersion:
+                  type: string
+                lastServerVersion:
+                  type: string
+                conditions:
+                  type: array
+                  items:
+                    type: object
+                    required:
+                      - type
+                      - status
+                    properties:
+                      type:
+                        type: string
+                      status:
+                        type: string
+                      reason:
+                        type: string
+                      message:
+                        type: string
+                      lastTransitionTime:
+                        type: string
+                        format: date-time
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: restorerequests.pbs-plus.io
+spec:
+  group: pbs-plus.io
+  names:
+    kind: RestoreRequest
+    listKind: RestoreRequestList
+    plural: restorerequests
+    singular: restorerequest
+    shortNames:
+      - pbsrestore
+      - pbsrestores
+  scope: Namespaced
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      subresources:
+        status: {}
+      additionalPrinterColumns:
+        - name: TargetKind
+          type: string
+          jsonPath: .spec.targetRef.kind
+        - name: Target
+          type: string
+          jsonPath: .spec.targetRef.name
+        - name: Phase
+          type: string
+          jsonPath: .status.phase
+        - name: Snapshot
+          type: string
+          jsonPath: .status.snapshot
+        - name: Age
+          type: date
+          jsonPath: .metadata.creationTimestamp
+      schema:
+        openAPIV3Schema:
+          type: object
+          required:
+            - spec
+          properties:
+            spec:
+              type: object
+              required:
+                - targetRef
+                - source
+              properties:
+                targetRef:
+                  type: object
+                  required:
+                    - kind
+                    - name
+                  properties:
+                    kind:
+                      type: string
+                      enum:
+                        - PersistentVolumeClaim
+                        - DatabaseBackupTarget
+                    name:
+                      type: string
+                      minLength: 1
+                source:
+                  type: object
+                  required:
+                    - store
+                  properties:
+                    store:
+                      type: string
+                      minLength: 1
+                    namespace:
+                      type: string
+                    backupJob:
+                      type: string
+                    snapshot:
+                      type: string
+                      default: latest
+                    sourceTargetRef:
+                      type: object
+                      required:
+                        - name
+                      properties:
+                        name:
+                          type: string
+                          minLength: 1
+                        namespace:
+                          type: string
+                    path:
+                      type: string
+                      default: /
+                pvc:
+                  type: object
+                  properties:
+                    destSubpath:
+                      type: string
+                    mode:
+                      type: string
+                      enum:
+                        - normal
+                        - zip
+                        - noAttr
+                      default: normal
+                database:
+                  type: object
+                  properties:
+                    sourceDatabase:
+                      type: string
+                    destinationDatabase:
+                      type: string
+                    replaceExisting:
+                      type: boolean
+            status:
+              type: object
+              properties:
+                observedGeneration:
+                  type: integer
+                  format: int64
+                phase:
+                  type: string
+                  enum:
+                    - Pending
+                    - Running
+                    - Succeeded
+                    - Failed
+                restoreJobID:
+                  type: string
+                snapshot:
+                  type: string
+                upid:
+                  type: string
+                message:
+                  type: string
+                startTime:
+                  type: string
+                  format: date-time
+                completionTime:
+                  type: string
+                  format: date-time
+                conditions:
+                  type: array
+                  items:
+                    type: object
+                    required:
+                      - type
+                      - status
+                    properties:
+                      type:
+                        type: string
+                      status:
+                        type: string
+                      reason:
+                        type: string
+                      message:
+                        type: string
+                      lastTransitionTime:
+                        type: string
+                        format: date-time
+---
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -30,14 +446,26 @@ rules:
     resources: ["pods"]
     verbs: ["get", "list", "watch", "create", "delete"]
   - apiGroups: [""]
-    resources: ["secrets"]
-    verbs: ["get", "list", "watch"]
+    resources: ["events"]
+    verbs: ["get", "list"]
   - apiGroups: ["snapshot.storage.k8s.io"]
     resources: ["volumesnapshots"]
     verbs: ["get", "list", "watch", "create", "delete"]
-  - apiGroups: ["snapshot.storage.k8s.io"]
-    resources: ["volumesnapshotclasses"]
+  - apiGroups: ["authentication.k8s.io"]
+    resources: ["tokenreviews"]
+    verbs: ["create"]
+  - apiGroups: ["pbs-plus.io"]
+    resources: ["databasebackuptargets"]
     verbs: ["get", "list", "watch"]
+  - apiGroups: ["pbs-plus.io"]
+    resources: ["databasebackuptargets/status"]
+    verbs: ["update", "patch"]
+  - apiGroups: ["pbs-plus.io"]
+    resources: ["restorerequests"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["pbs-plus.io"]
+    resources: ["restorerequests/status"]
+    verbs: ["update", "patch"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -55,6 +483,43 @@ subjects:
     name: pbs-plus-operator
     namespace: pbs-plus-operator
 ---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: pbs-plus-operator
+  namespace: pbs-plus-operator
+  labels:
+    app.kubernetes.io/name: pbs-plus-operator
+    app.kubernetes.io/component: operator
+rules:
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: ["pbs-plus-bootstrap", "pbs-plus-operator-certs"]
+    verbs: ["get", "update", "patch", "delete"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["create"]
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: pbs-plus-operator
+  namespace: pbs-plus-operator
+  labels:
+    app.kubernetes.io/name: pbs-plus-operator
+    app.kubernetes.io/component: operator
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: pbs-plus-operator
+subjects:
+  - kind: ServiceAccount
+    name: pbs-plus-operator
+    namespace: pbs-plus-operator
+---
 apiVersion: v1
 kind: Secret
 metadata:
@@ -66,6 +531,28 @@ metadata:
 stringData:
   server-url: "https://pbs-server.example.com:8008"
   bootstrap-token: "your-bootstrap-token-here"
+  ca-fingerprint: ""
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: pbs-plus-operator
+  namespace: pbs-plus-operator
+  labels:
+    app.kubernetes.io/name: pbs-plus-operator
+    app.kubernetes.io/component: operator
+spec:
+  selector:
+    app.kubernetes.io/name: pbs-plus-operator
+  ports:
+    - name: relay
+      port: 9443
+      targetPort: relay
+      protocol: TCP
+    - name: metrics
+      port: 8080
+      targetPort: metrics
+      protocol: TCP
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -77,6 +564,10 @@ metadata:
     app.kubernetes.io/component: operator
 spec:
   replicas: 1
+  # /readyz is leader-gated so the relay Service only routes workers to the active leader.
+  # Recreate ensures the previous leader releases its Lease before its replacement starts.
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app.kubernetes.io/name: pbs-plus-operator
@@ -86,25 +577,59 @@ spec:
         app.kubernetes.io/name: pbs-plus-operator
     spec:
       serviceAccountName: pbs-plus-operator
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1999
+        runAsGroup: 1999
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: operator
           image: ghcr.io/pbs-plus/pbs-plus-operator:latest
           imagePullPolicy: IfNotPresent
           args:
-            - "--server-url=$(PBS_PLUS_SERVER_URL)"
-            - "--bootstrap-token-secret=pbs-plus-bootstrap"
-            - "--agent-image=ghcr.io/pbs-plus/pbs-plus-agent:latest"
+            - "--cluster-name=k8s-cluster"
+            - "--bootstrap-secret=pbs-plus-bootstrap"
+            - "--cert-secret=pbs-plus-operator-certs"
+            - "--worker-image=ghcr.io/pbs-plus/pbs-plus-operator:latest"
+            - "--relay-addr=:9443"
+            - "--relay-advertise-addr=pbs-plus-operator.pbs-plus-operator.svc:9443"
+            - "--metrics-addr=:8080"
+            - "--enable-leader-election=true"
           env:
-            - name: PBS_PLUS_SERVER_URL
+            - name: POD_NAMESPACE
               valueFrom:
-                secretKeyRef:
-                  name: pbs-plus-bootstrap
-                  key: server-url
+                fieldRef:
+                  fieldPath: metadata.namespace
+          ports:
+            - name: relay
+              containerPort: 9443
+              protocol: TCP
+            - name: metrics
+              containerPort: 8080
+              protocol: TCP
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: metrics
+            initialDelaySeconds: 10
+            periodSeconds: 15
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: metrics
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
           resources:
             requests:
               cpu: 50m
               memory: 64Mi
             limits:
-              cpu: 200m
+              cpu: 500m
               memory: 256Mi
       restartPolicy: Always

@@ -93,7 +93,7 @@ var restoreJobEdit = js.EditWindow{
 			"targetChange": js.Func("field, value", `
 				let record = field.getStore().findRecord("name", value, 0, false, true, true);
 				let kind = record ? (record.get("kind") || record.get("target_type")) : "filesystem";
-				let database = ["postgresql", "mysql", "ldap"].includes(kind);
+				let database = ["postgresql", "mysql", "ldap"].includes(kind) || !!(record && (record.get("volume_id") || "").startsWith("db/"));
 				let ldap = kind === "ldap";
 				let dovecot = kind === "dovecot";
 				let structured = database || dovecot;

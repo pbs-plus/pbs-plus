@@ -175,7 +175,7 @@ runs:
               echo "Waiting for $job_id... (${SECONDS}s elapsed)"
             fi
 
-            sleep 5
+            sleep 2
           done
 
           echo "Backup job $job_id timed out after ${timeout}s"
@@ -343,7 +343,7 @@ runs:
               echo "Restore job $job_id completed with warnings: $task_status"
               return 0
             fi
-            sleep 5
+            sleep 2
           done
           echo "Restore job $job_id timed out after ${timeout}s"
           return 1

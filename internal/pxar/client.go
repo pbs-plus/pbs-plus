@@ -2,8 +2,10 @@ package pxar
 
 import (
 	"context"
+	"errors"
 	"io"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/fxamacker/cbor/v2"
@@ -25,6 +27,8 @@ type Client struct {
 	errCh      chan error
 	errFwd     chan error
 	errFwdDone chan struct{}
+	errFwdOnce sync.Once
+	closed     atomic.Bool
 	name       string
 }
 
@@ -145,25 +149,57 @@ func (c *Client) ListXAttrs(ctx context.Context, entryStart, entryEnd uint64) (m
 	return info, nil
 }
 
-func (c *Client) Close() error {
-	if c.pipe != nil {
-		close(c.errFwd)
+func (c *Client) closeErrFwd() {
+	c.errFwdOnce.Do(func() {
+		if c.errFwd != nil {
+			close(c.errFwd)
+		}
 		if c.errFwdDone != nil {
 			select {
 			case <-c.errFwdDone:
 			case <-time.After(5 * time.Second):
 			}
 		}
-		if err := c.pipe.Call(context.Background(), "pxar.Done", nil, nil); err != nil {
-			return err
-		}
-		if c.pipe != nil {
-			c.pipe.Close()
-		}
+	})
+}
+
+// Fail notifies a remote restore server of a fatal restore failure before closing.
+func (c *Client) Fail(err error) error {
+	if c.closed.Swap(true) {
 		return nil
 	}
+	if err == nil {
+		err = errors.New("restore failed")
+	}
+	if c.pipe != nil {
+		c.closeErrFwd()
+		callErr := c.pipe.Call(context.Background(), "pxar.Fail", errorReq{Error: err.Error()}, nil)
+		c.pipe.Close()
+		return callErr
+	}
+	if c.pr != nil {
+		return c.pr.Close()
+	}
+	return nil
+}
 
-	return c.pr.Close()
+func (c *Client) Close() error {
+	if c.closed.Swap(true) {
+		return nil
+	}
+	if c.pipe != nil {
+		c.closeErrFwd()
+		if err := c.pipe.Call(context.Background(), "pxar.Done", nil, nil); err != nil {
+			c.pipe.Close()
+			return err
+		}
+		c.pipe.Close()
+		return nil
+	}
+	if c.pr != nil {
+		return c.pr.Close()
+	}
+	return nil
 }
 
 func (c *Client) ReadFileContentReader(ctx context.Context, contentStart, contentEnd, fileSize uint64) (io.ReadCloser, error) {

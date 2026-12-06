@@ -159,7 +159,11 @@ func (s *Service) Backup(args *BackupArgs, reply *BackupReply) error {
 		reply.Message = "unable to reach target"
 		return errors.New(reply.Message)
 	}
-	ctx, cancel := context.WithTimeout(backupCtx, 5*time.Minute)
+	backupTimeout := 5 * time.Minute
+	if strings.HasPrefix(args.Drive, "db/") {
+		backupTimeout = 4 * time.Hour
+	}
+	ctx, cancel := context.WithTimeout(backupCtx, backupTimeout)
 	defer cancel()
 	s.Store.Agents.Expect(streamID)
 	respMsg, err := caller.CallMessage(ctx, "backup", &fswire.BackupReq{

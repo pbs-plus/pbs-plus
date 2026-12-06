@@ -20,8 +20,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/pbs-plus/pbs-plus/internal/server/coredb"
 )
 
 const (
@@ -76,7 +74,7 @@ func (s *StagedDump) Cleanup() error {
 	return err
 }
 
-func StageDump(ctx context.Context, parent string, target coredb.Target, password string, options DumpOptions, bundle ClientBundle) (_ *StagedDump, err error) {
+func StageDump(ctx context.Context, parent string, target Target, password string, options DumpOptions, bundle ClientBundle) (_ *StagedDump, err error) {
 	if err := validateDumpRequest(target, options, bundle); err != nil {
 		return nil, err
 	}
@@ -103,7 +101,7 @@ func StageDump(ctx context.Context, parent string, target coredb.Target, passwor
 	}
 
 	var manifest Manifest
-	if target.Type == coredb.TargetTypeLDAP {
+	if target.Engine == EngineLDAP {
 		manifest, err = stageLdapDump(ctx, archiveDir, target, password, options, bundle, secretsDir)
 	} else if options.Scope == "server" {
 		manifest, err = stageServerDump(ctx, archiveDir, target, password, bundle, secretsDir, options.LogWriter)
@@ -128,7 +126,7 @@ func StageDump(ctx context.Context, parent string, target coredb.Target, passwor
 }
 
 // stageDatabaseDump keeps the single-file v1 layout for database scope.
-func stageDatabaseDump(ctx context.Context, archiveDir string, target coredb.Target, password string, options DumpOptions, bundle ClientBundle, secretsDir string) (Manifest, error) {
+func stageDatabaseDump(ctx context.Context, archiveDir string, target Target, password string, options DumpOptions, bundle ClientBundle, secretsDir string) (Manifest, error) {
 	cmd, err := dumpCommand(ctx, target, password, options, bundle, secretsDir)
 	if err != nil {
 		return Manifest{}, err
@@ -143,7 +141,7 @@ func stageDatabaseDump(ctx context.Context, archiveDir string, target coredb.Tar
 	}
 	return Manifest{
 		Version:    ManifestVersionV1,
-		Engine:     string(target.Type),
+		Engine:     target.Engine,
 		Scope:      options.Scope,
 		Database:   options.Database,
 		DumpFile:   dumpName,
@@ -152,11 +150,11 @@ func stageDatabaseDump(ctx context.Context, archiveDir string, target coredb.Tar
 }
 
 // stageServerDump writes one dump file per database plus engine companions, skipping and recording databases that fail.
-func stageServerDump(ctx context.Context, archiveDir string, target coredb.Target, password string, bundle ClientBundle, secretsDir string, logWriter io.Writer) (Manifest, error) {
+func stageServerDump(ctx context.Context, archiveDir string, target Target, password string, bundle ClientBundle, secretsDir string, logWriter io.Writer) (Manifest, error) {
 	build := func(database string) (*exec.Cmd, error) {
 		return dumpCommand(ctx, target, password, DumpOptions{Scope: "database", Database: database}, bundle, secretsDir)
 	}
-	if target.Type != coredb.TargetTypePostgreSQL {
+	if target.Engine != EnginePostgreSQL {
 		databases, err := listMySQLDatabases(ctx, target, password, bundle, secretsDir, logWriter)
 		if err != nil {
 			return Manifest{}, err
@@ -165,7 +163,7 @@ func stageServerDump(ctx context.Context, archiveDir string, target coredb.Targe
 		if err != nil {
 			return Manifest{}, err
 		}
-		manifest := Manifest{Version: ManifestVersionV2, Engine: string(target.Type), Scope: "server", Globals: []ManifestFile{grants}}
+		manifest := Manifest{Version: ManifestVersionV2, Engine: target.Engine, Scope: "server", Globals: []ManifestFile{grants}}
 		manifest.Databases, manifest.Failed, err = dumpDatabases(ctx, archiveDir, databases, password, build, logWriter)
 		if err != nil {
 			return Manifest{}, err
@@ -181,7 +179,7 @@ func stageServerDump(ctx context.Context, archiveDir string, target coredb.Targe
 	if err != nil {
 		return Manifest{}, err
 	}
-	manifest := Manifest{Version: ManifestVersionV2, Engine: string(target.Type), Scope: "server", Globals: globals}
+	manifest := Manifest{Version: ManifestVersionV2, Engine: target.Engine, Scope: "server", Globals: globals}
 	manifest.Databases, manifest.Failed, err = dumpDatabases(ctx, archiveDir, databases, password, build, logWriter)
 	if err != nil {
 		return Manifest{}, err
@@ -287,11 +285,11 @@ func verifyDumpChecksum(path, digest string) error {
 	return nil
 }
 
-func validateDumpRequest(target coredb.Target, options DumpOptions, bundle ClientBundle) error {
+func validateDumpRequest(target Target, options DumpOptions, bundle ClientBundle) error {
 	if !target.IsDatabase() {
 		return errors.New("target is not a database target")
 	}
-	if bundle.Engine != string(target.Type) {
+	if bundle.Engine != target.Engine {
 		return errors.New("database client bundle does not match target engine")
 	}
 	if options.Scope != "database" && options.Scope != "server" {
@@ -312,27 +310,27 @@ func validateDumpRequest(target coredb.Target, options DumpOptions, bundle Clien
 	return nil
 }
 
-func dumpCommand(ctx context.Context, target coredb.Target, password string, options DumpOptions, bundle ClientBundle, secretsDir string) (*exec.Cmd, error) {
-	if target.Type == coredb.TargetTypePostgreSQL {
+func dumpCommand(ctx context.Context, target Target, password string, options DumpOptions, bundle ClientBundle, secretsDir string) (*exec.Cmd, error) {
+	if target.Engine == EnginePostgreSQL {
 		return postgreSQLDumpCommand(ctx, target, password, options, bundle, secretsDir)
 	}
 	return mySQLDumpCommand(ctx, target, password, options, bundle, secretsDir)
 }
 
-func postgreSQLBaseArgs(target coredb.Target) []string {
-	return []string{"--host", target.DatabaseHost, "--port", strconv.Itoa(target.DatabasePort), "--username", target.DatabaseUsername, "--no-password"}
+func postgreSQLBaseArgs(target Target) []string {
+	return []string{"--host", target.Host, "--port", strconv.Itoa(target.Port), "--username", target.Username, "--no-password"}
 }
 
-func mySQLBaseArgs(target coredb.Target, defaultsFile string) []string {
+func mySQLBaseArgs(target Target, defaultsFile string) []string {
 	return []string{
 		"--defaults-extra-file=" + defaultsFile,
-		"--host=" + target.DatabaseHost,
-		"--port=" + strconv.Itoa(target.DatabasePort),
-		"--user=" + target.DatabaseUsername,
+		"--host=" + target.Host,
+		"--port=" + strconv.Itoa(target.Port),
+		"--user=" + target.Username,
 	}
 }
 
-func postgreSQLDumpCommand(ctx context.Context, target coredb.Target, password string, options DumpOptions, bundle ClientBundle, secretsDir string) (*exec.Cmd, error) {
+func postgreSQLDumpCommand(ctx context.Context, target Target, password string, options DumpOptions, bundle ClientBundle, secretsDir string) (*exec.Cmd, error) {
 	passfile, err := writePostgreSQLPassfile(secretsDir, target, password)
 	if err != nil {
 		return nil, err
@@ -340,21 +338,21 @@ func postgreSQLDumpCommand(ctx context.Context, target coredb.Target, password s
 
 	args := append(postgreSQLBaseArgs(target), "--verbose", "--format=p", options.Database)
 	cmd := exec.CommandContext(ctx, bundle.DumpProgram, args...)
-	cmd.Env = append(os.Environ(), "PGPASSFILE="+passfile, "PGSSLMODE="+target.DatabaseTLSMode)
-	if ca := ResolveCACertificate(target.DatabaseCACertificate); ca != "" {
+	cmd.Env = append(os.Environ(), "PGPASSFILE="+passfile, "PGSSLMODE="+target.TLSMode)
+	if ca := ResolveCACertificate(target.CACertificate); ca != "" {
 		cmd.Env = append(cmd.Env, "PGSSLROOTCERT="+ca)
 	}
 	return cmd, nil
 }
 
-func mySQLDumpCommand(ctx context.Context, target coredb.Target, password string, options DumpOptions, bundle ClientBundle, secretsDir string) (*exec.Cmd, error) {
+func mySQLDumpCommand(ctx context.Context, target Target, password string, options DumpOptions, bundle ClientBundle, secretsDir string) (*exec.Cmd, error) {
 	defaultsFile, err := writeMySQLDefaultsFile(secretsDir, password)
 	if err != nil {
 		return nil, err
 	}
 
 	args := append(mySQLBaseArgs(target, defaultsFile), "--verbose", "--single-transaction", "--routines", "--events", "--triggers", "--hex-blob")
-	args = append(args, mySQLTLSArgs(target.DatabaseTLSMode, target.DatabaseCACertificate, bundle.Family)...)
+	args = append(args, mySQLTLSArgs(target.TLSMode, target.CACertificate, bundle.Family)...)
 	args = append(args, options.Database)
 	return exec.CommandContext(ctx, bundle.DumpProgram, args...), nil
 }
@@ -439,7 +437,7 @@ func dumpFileLabel(name string) string {
 	return text
 }
 
-func dumpPostgreSQLGlobals(ctx context.Context, archiveDir string, target coredb.Target, password string, bundle ClientBundle, secretsDir string, logWriter io.Writer) ([]ManifestFile, error) {
+func dumpPostgreSQLGlobals(ctx context.Context, archiveDir string, target Target, password string, bundle ClientBundle, secretsDir string, logWriter io.Writer) ([]ManifestFile, error) {
 	globals := make([]ManifestFile, 0, 2)
 	for _, companion := range []struct {
 		name string
@@ -466,15 +464,15 @@ func dumpPostgreSQLGlobals(ctx context.Context, archiveDir string, target coredb
 	return globals, nil
 }
 
-func postgreSQLGlobalsDumpCommand(ctx context.Context, target coredb.Target, password string, bundle ClientBundle, secretsDir, flag string) (*exec.Cmd, error) {
+func postgreSQLGlobalsDumpCommand(ctx context.Context, target Target, password string, bundle ClientBundle, secretsDir, flag string) (*exec.Cmd, error) {
 	passfile, err := writePostgreSQLPassfile(secretsDir, target, password)
 	if err != nil {
 		return nil, err
 	}
 	args := append(postgreSQLBaseArgs(target), "--verbose", flag, "--lock-wait-timeout=30s")
 	cmd := exec.CommandContext(ctx, bundle.ServerDumpProgram, args...)
-	cmd.Env = append(os.Environ(), "PGPASSFILE="+passfile, "PGSSLMODE="+target.DatabaseTLSMode)
-	if ca := ResolveCACertificate(target.DatabaseCACertificate); ca != "" {
+	cmd.Env = append(os.Environ(), "PGPASSFILE="+passfile, "PGSSLMODE="+target.TLSMode)
+	if ca := ResolveCACertificate(target.CACertificate); ca != "" {
 		cmd.Env = append(cmd.Env, "PGSSLROOTCERT="+ca)
 	}
 	return cmd, nil
@@ -486,7 +484,7 @@ var mySQLGrantTableCandidates = []string{
 	"global_priv", "role_edges", "default_roles", "roles_mapping",
 }
 
-func dumpMySQLGrants(ctx context.Context, archiveDir string, target coredb.Target, password string, bundle ClientBundle, secretsDir string, logWriter io.Writer) (ManifestFile, error) {
+func dumpMySQLGrants(ctx context.Context, archiveDir string, target Target, password string, bundle ClientBundle, secretsDir string, logWriter io.Writer) (ManifestFile, error) {
 	defaultsFile, err := writeMySQLDefaultsFile(secretsDir, password)
 	if err != nil {
 		return ManifestFile{}, err
@@ -496,7 +494,7 @@ func dumpMySQLGrants(ctx context.Context, archiveDir string, target coredb.Targe
 		return ManifestFile{}, err
 	}
 	args := append(mySQLBaseArgs(target, defaultsFile), "--verbose", "--single-transaction", "--hex-blob")
-	args = append(args, mySQLTLSArgs(target.DatabaseTLSMode, target.DatabaseCACertificate, bundle.Family)...)
+	args = append(args, mySQLTLSArgs(target.TLSMode, target.CACertificate, bundle.Family)...)
 	args = append(args, "mysql")
 	args = append(args, tables...)
 	cmd := exec.CommandContext(ctx, bundle.DumpProgram, args...)
@@ -511,9 +509,9 @@ func dumpMySQLGrants(ctx context.Context, archiveDir string, target coredb.Targe
 	return ManifestFile{Name: "grants", File: "grants.sql", SHA256: digest}, nil
 }
 
-func listMySQLGrantTables(ctx context.Context, target coredb.Target, password string, bundle ClientBundle, defaultsFile string, logWriter io.Writer) ([]string, error) {
+func listMySQLGrantTables(ctx context.Context, target Target, password string, bundle ClientBundle, defaultsFile string, logWriter io.Writer) ([]string, error) {
 	args := append(mySQLBaseArgs(target, defaultsFile), "--batch", "--skip-column-names", "--execute=SHOW TABLES FROM mysql")
-	args = append(args, mySQLTLSArgs(target.DatabaseTLSMode, target.DatabaseCACertificate, bundle.Family)...)
+	args = append(args, mySQLTLSArgs(target.TLSMode, target.CACertificate, bundle.Family)...)
 	names, err := readDatabaseNames(exec.CommandContext(ctx, bundle.RestoreProgram, args...), password, logWriter)
 	if err != nil {
 		return nil, fmt.Errorf("list MySQL grant tables: %w", err)
@@ -534,7 +532,7 @@ func listMySQLGrantTables(ctx context.Context, target coredb.Target, password st
 	return tables, nil
 }
 
-func listPostgreSQLDatabases(ctx context.Context, target coredb.Target, password string, bundle ClientBundle, secretsDir string, logWriter io.Writer) ([]string, error) {
+func listPostgreSQLDatabases(ctx context.Context, target Target, password string, bundle ClientBundle, secretsDir string, logWriter io.Writer) ([]string, error) {
 	passfile, err := writePostgreSQLPassfile(secretsDir, target, password)
 	if err != nil {
 		return nil, err
@@ -542,20 +540,20 @@ func listPostgreSQLDatabases(ctx context.Context, target coredb.Target, password
 	args := append(postgreSQLBaseArgs(target), "--dbname=template1", "--tuples-only", "--no-align",
 		"--command=SELECT datname FROM pg_database WHERE datallowconn AND NOT datistemplate")
 	cmd := exec.CommandContext(ctx, bundle.RestoreProgram, args...)
-	cmd.Env = append(os.Environ(), "PGPASSFILE="+passfile, "PGSSLMODE="+target.DatabaseTLSMode)
-	if ca := ResolveCACertificate(target.DatabaseCACertificate); ca != "" {
+	cmd.Env = append(os.Environ(), "PGPASSFILE="+passfile, "PGSSLMODE="+target.TLSMode)
+	if ca := ResolveCACertificate(target.CACertificate); ca != "" {
 		cmd.Env = append(cmd.Env, "PGSSLROOTCERT="+ca)
 	}
 	return readDatabaseNames(cmd, password, logWriter)
 }
 
-func listMySQLDatabases(ctx context.Context, target coredb.Target, password string, bundle ClientBundle, secretsDir string, logWriter io.Writer) ([]string, error) {
+func listMySQLDatabases(ctx context.Context, target Target, password string, bundle ClientBundle, secretsDir string, logWriter io.Writer) ([]string, error) {
 	defaultsFile, err := writeMySQLDefaultsFile(secretsDir, password)
 	if err != nil {
 		return nil, err
 	}
 	args := append(mySQLBaseArgs(target, defaultsFile), "--batch", "--skip-column-names", "--execute=SHOW DATABASES")
-	args = append(args, mySQLTLSArgs(target.DatabaseTLSMode, target.DatabaseCACertificate, bundle.Family)...)
+	args = append(args, mySQLTLSArgs(target.TLSMode, target.CACertificate, bundle.Family)...)
 	cmd := exec.CommandContext(ctx, bundle.RestoreProgram, args...)
 	names, err := readDatabaseNames(cmd, password, logWriter)
 	if err != nil {
@@ -593,8 +591,10 @@ func readDatabaseNames(cmd *exec.Cmd, password string, logWriter io.Writer) ([]s
 
 func mySQLTLSArgs(mode, caCertificate, family string) []string {
 	caCertificate = ResolveCACertificate(caCertificate)
+	normalized := strings.ToLower(strings.TrimSpace(mode))
 	if family == FamilyMySQL {
-		args := []string{"--ssl-mode=" + strings.ToUpper(mode)}
+		mysqlMode := strings.ToUpper(strings.ReplaceAll(normalized, "-", "_"))
+		args := []string{"--ssl-mode=" + mysqlMode}
 		if caCertificate != "" {
 			args = append(args, "--ssl-ca="+caCertificate)
 		}
@@ -602,10 +602,10 @@ func mySQLTLSArgs(mode, caCertificate, family string) []string {
 	}
 
 	args := make([]string, 0, 3)
-	switch mode {
+	switch normalized {
 	case "disabled":
 		return []string{"--skip-ssl"}
-	case "verify-identity":
+	case "verify-identity", "verify_identity":
 		args = append(args, "--ssl", "--ssl-verify-server-cert")
 	default:
 		args = append(args, "--ssl")
@@ -621,18 +621,18 @@ func pgpassEscape(value string) string {
 	return strings.ReplaceAll(value, ":", "\\:")
 }
 
-func writePostgreSQLPassfile(dir string, target coredb.Target, password string) (string, error) {
-	for _, value := range []string{target.DatabaseHost, target.DatabaseUsername, password} {
+func writePostgreSQLPassfile(dir string, target Target, password string) (string, error) {
+	for _, value := range []string{target.Host, target.Username, password} {
 		if strings.ContainsAny(value, "\r\n") {
 			return "", errors.New("PostgreSQL credentials cannot contain line breaks")
 		}
 	}
 	path := filepath.Join(dir, "pgpass")
 	line := strings.Join([]string{
-		pgpassEscape(target.DatabaseHost),
-		strconv.Itoa(target.DatabasePort),
+		pgpassEscape(target.Host),
+		strconv.Itoa(target.Port),
 		"*",
-		pgpassEscape(target.DatabaseUsername),
+		pgpassEscape(target.Username),
 		pgpassEscape(password),
 	}, ":") + "\n"
 	if err := os.WriteFile(path, []byte(line), 0o600); err != nil {
@@ -675,7 +675,7 @@ func limitedText(value string, limit int) string {
 	return value[:limit]
 }
 
-func stageLdapDump(ctx context.Context, archiveDir string, target coredb.Target, password string, options DumpOptions, bundle ClientBundle, secretsDir string) (Manifest, error) {
+func stageLdapDump(ctx context.Context, archiveDir string, target Target, password string, options DumpOptions, bundle ClientBundle, secretsDir string) (Manifest, error) {
 	cmd, err := ldapDumpCommand(ctx, target, password, options, bundle, secretsDir)
 	if err != nil {
 		return Manifest{}, err
@@ -707,7 +707,7 @@ func stageLdapDump(ctx context.Context, archiveDir string, target coredb.Target,
 	}, nil
 }
 
-func ldapDumpCommand(ctx context.Context, target coredb.Target, password string, options DumpOptions, bundle ClientBundle, secretsDir string) (*exec.Cmd, error) {
+func ldapDumpCommand(ctx context.Context, target Target, password string, options DumpOptions, bundle ClientBundle, secretsDir string) (*exec.Cmd, error) {
 	passfile, err := writeLdapPasswordFile(secretsDir, password)
 	if err != nil {
 		return nil, err
@@ -728,30 +728,30 @@ func ldapDumpCommand(ctx context.Context, target coredb.Target, password string,
 	return cmd, nil
 }
 
-func ldapURL(target coredb.Target) string {
+func ldapURL(target Target) string {
 	scheme := "ldap"
-	if target.DatabaseTLSMode == "ldaps" {
+	if target.TLSMode == "ldaps" {
 		scheme = "ldaps"
 	}
-	return scheme + "://" + net.JoinHostPort(target.DatabaseHost, strconv.Itoa(target.DatabasePort))
+	return scheme + "://" + net.JoinHostPort(target.Host, strconv.Itoa(target.Port))
 }
 
-func ldapClientArgs(target coredb.Target, passfile string) []string {
-	args := []string{"-x", "-H", ldapURL(target), "-D", target.DatabaseUsername, "-y", passfile}
-	if target.DatabaseTLSMode == "starttls" {
+func ldapClientArgs(target Target, passfile string) []string {
+	args := []string{"-x", "-H", ldapURL(target), "-D", target.Username, "-y", passfile}
+	if target.TLSMode == "starttls" {
 		args = append(args, "-ZZ")
 	}
 	return args
 }
 
-func ldapTLSCommandEnv(target coredb.Target) []string {
+func ldapTLSCommandEnv(target Target) []string {
 	env := slices.DeleteFunc(os.Environ(), func(value string) bool {
 		return strings.HasPrefix(value, "LDAPTLS_CACERT=") || strings.HasPrefix(value, "LDAPTLS_REQCERT=")
 	})
-	if ca := ResolveCACertificate(target.DatabaseCACertificate); ca != "" {
+	if ca := ResolveCACertificate(target.CACertificate); ca != "" {
 		env = append(env, "LDAPTLS_CACERT="+ca)
 	}
-	if target.DatabaseTLSMode != "disabled" {
+	if target.TLSMode != "disabled" {
 		env = append(env, "LDAPTLS_REQCERT=hard")
 	}
 	return env

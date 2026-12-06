@@ -11,8 +11,11 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+)
 
-	"github.com/pbs-plus/pbs-plus/internal/server/coredb"
+const (
+	VersionPolicyBestEffort = "bestEffort"
+	VersionPolicyStrict     = "strict"
 )
 
 type ServerVersion struct {
@@ -31,15 +34,29 @@ func (v ServerVersion) String() string {
 
 // SelectClientBundle picks the installed client whose version matches the live
 // server. A non-empty client directory on the target pins the choice instead.
-func SelectClientBundle(ctx context.Context, target coredb.Target, password string, logWriter io.Writer) (ClientBundle, error) {
+func SelectClientBundle(ctx context.Context, target Target, password string, logWriter io.Writer) (ClientBundle, error) {
+	bundle, _, err := SelectClientBundleWithPolicy(ctx, target, password, VersionPolicyBestEffort, logWriter)
+	return bundle, err
+}
+
+// SelectClientBundleWithPolicy picks the installed client for target and enforces
+// VersionPolicyStrict when requested, returning both the chosen bundle and live server version.
+func SelectClientBundleWithPolicy(ctx context.Context, target Target, password string, policy string, logWriter io.Writer) (ClientBundle, ServerVersion, error) {
 	if !target.IsDatabase() {
-		return ClientBundle{}, errors.New("target is not a database target")
+		return ClientBundle{}, ServerVersion{}, errors.New("target is not a database target")
 	}
+	if policy == "" {
+		policy = VersionPolicyBestEffort
+	}
+	if policy != VersionPolicyBestEffort && policy != VersionPolicyStrict {
+		return ClientBundle{}, ServerVersion{}, fmt.Errorf("unsupported version policy %q", policy)
+	}
+
 	bundles, err := DiscoverClientBundles(ctx)
 	if err != nil {
-		return ClientBundle{}, err
+		return ClientBundle{}, ServerVersion{}, err
 	}
-	engine := string(target.Type)
+	engine := target.Engine
 	candidates := make([]ClientBundle, 0, len(bundles))
 	for _, bundle := range bundles {
 		if bundle.Engine == engine {
@@ -47,39 +64,53 @@ func SelectClientBundle(ctx context.Context, target coredb.Target, password stri
 		}
 	}
 	if len(candidates) == 0 {
-		return ClientBundle{}, fmt.Errorf("no %s client tools are installed", engine)
+		return ClientBundle{}, ServerVersion{}, fmt.Errorf("no %s client tools are installed", engine)
 	}
 
-	if target.DatabaseDefaultClientDir != "" {
-		family := target.DatabaseClientFamily
+	if target.DefaultClientDir != "" {
+		family := target.ClientFamily
 		if engine == EnginePostgreSQL {
 			family = FamilyPostgreSQL
 		}
 		if engine == EngineLDAP {
 			family = FamilyLDAP
 		}
-		return FindClientBundle(bundles, engine, family, target.DatabaseDefaultClientDir)
+		bundle, err := FindClientBundle(bundles, engine, family, target.DefaultClientDir)
+		return bundle, ServerVersion{}, err
 	}
 
 	if engine == EngineLDAP {
 		logVersionLine(logWriter, fmt.Sprintf("using LDAP client %s from %s", clientVersionText(candidates[0]), candidates[0].Directory))
-		return candidates[0], nil
+		return candidates[0], ServerVersion{}, nil
 	}
 
 	server, err := detectServerVersion(ctx, target, password, candidates)
 	if err != nil {
-		return ClientBundle{}, err
+		return ClientBundle{}, ServerVersion{}, err
 	}
 	bundle, warning := pickClientBundle(candidates, server)
 	logVersionLine(logWriter, fmt.Sprintf("using %s client %s from %s for server %s", bundle.Family, clientVersionText(bundle), bundle.Directory, server))
+	if policy == VersionPolicyStrict {
+		if err := validateStrictMatch(bundle, server); err != nil {
+			return ClientBundle{}, server, err
+		}
+	}
 	if warning != "" {
 		logVersionLine(logWriter, "warning: "+warning)
 	}
-	return bundle, nil
+	return bundle, server, nil
+}
+
+func validateStrictMatch(bundle ClientBundle, server ServerVersion) error {
+	major, _, known := clientVersion(bundle)
+	if bundle.Family != server.Family || !known || major != server.Major {
+		return fmt.Errorf("strict version policy rejected %s client %s for %s server %s: pin spec.client.image to a matching client", bundle.Family, clientVersionText(bundle), server.Family, server)
+	}
+	return nil
 }
 
 // detectServerVersion probes with the newest installed client because older clients refuse newer servers.
-func detectServerVersion(ctx context.Context, target coredb.Target, password string, candidates []ClientBundle) (ServerVersion, error) {
+func detectServerVersion(ctx context.Context, target Target, password string, candidates []ClientBundle) (ServerVersion, error) {
 	probe := candidates[0]
 	for _, bundle := range candidates[1:] {
 		if compareVersions(bundle, probe) > 0 {
@@ -97,15 +128,15 @@ func detectServerVersion(ctx context.Context, target coredb.Target, password str
 	}
 
 	var cmd *exec.Cmd
-	if target.Type == coredb.TargetTypePostgreSQL {
+	if target.Engine == EnginePostgreSQL {
 		passfile, err := writePostgreSQLPassfile(secretsDir, target, password)
 		if err != nil {
 			return ServerVersion{}, err
 		}
 		args := append(postgreSQLBaseArgs(target), "--dbname=template1", "--tuples-only", "--no-align", "--command=SHOW server_version")
 		cmd = exec.CommandContext(ctx, probe.RestoreProgram, args...)
-		cmd.Env = append(os.Environ(), "PGPASSFILE="+passfile, "PGSSLMODE="+target.DatabaseTLSMode)
-		if ca := ResolveCACertificate(target.DatabaseCACertificate); ca != "" {
+		cmd.Env = append(os.Environ(), "PGPASSFILE="+passfile, "PGSSLMODE="+target.TLSMode)
+		if ca := ResolveCACertificate(target.CACertificate); ca != "" {
 			cmd.Env = append(cmd.Env, "PGSSLROOTCERT="+ca)
 		}
 	} else {
@@ -114,7 +145,7 @@ func detectServerVersion(ctx context.Context, target coredb.Target, password str
 			return ServerVersion{}, err
 		}
 		args := append(mySQLBaseArgs(target, defaultsFile), "--batch", "--skip-column-names", "--execute=SELECT VERSION()")
-		args = append(args, mySQLTLSArgs(target.DatabaseTLSMode, target.DatabaseCACertificate, probe.Family)...)
+		args = append(args, mySQLTLSArgs(target.TLSMode, target.CACertificate, probe.Family)...)
 		cmd = exec.CommandContext(ctx, probe.RestoreProgram, args...)
 	}
 
@@ -122,7 +153,7 @@ func detectServerVersion(ctx context.Context, target coredb.Target, password str
 	if err != nil {
 		return ServerVersion{}, fmt.Errorf("detect database server version: %w", err)
 	}
-	return parseServerVersion(string(target.Type), string(out))
+	return parseServerVersion(target.Engine, string(out))
 }
 
 func parseServerVersion(engine, out string) (ServerVersion, error) {
