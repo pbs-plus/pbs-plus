@@ -141,6 +141,28 @@ func errnoFor(err error, fallback syscall.Errno) syscall.Errno {
 	return fallback
 }
 
+func fuseMode(agentMode uint32, isDir bool) uint32 {
+	fm := os.FileMode(agentMode)
+	var typ uint32
+	switch {
+	case isDir || fm.IsDir():
+		typ = syscall.S_IFDIR
+	case fm&os.ModeSymlink != 0:
+		typ = syscall.S_IFLNK
+	case fm&os.ModeNamedPipe != 0:
+		typ = syscall.S_IFIFO
+	case fm&os.ModeSocket != 0:
+		typ = syscall.S_IFSOCK
+	case fm&os.ModeCharDevice != 0:
+		typ = syscall.S_IFCHR
+	case fm&os.ModeDevice != 0:
+		typ = syscall.S_IFBLK
+	default:
+		typ = syscall.S_IFREG
+	}
+	return agentMode&0o7777 | typ
+}
+
 func (n *Node) Getattr(ctx context.Context, fh fs.FileHandle, out *fuse.AttrOut) syscall.Errno {
 	fi, err := n.fs.Attr(ctx, n.getPath(), false)
 	if err != nil {
@@ -148,14 +170,7 @@ func (n *Node) Getattr(ctx context.Context, fh fs.FileHandle, out *fuse.AttrOut)
 		return errnoFor(err, syscall.ESTALE)
 	}
 
-	mode := fi.Mode
-	if fi.IsDir {
-		mode |= syscall.S_IFDIR
-	} else if os.FileMode(fi.Mode)&os.ModeSymlink != 0 {
-		mode |= syscall.S_IFLNK
-	} else {
-		mode |= syscall.S_IFREG
-	}
+	mode := fuseMode(fi.Mode, fi.IsDir)
 
 	out.Mode = mode
 	out.Size = uint64(fi.Size)
@@ -388,14 +403,7 @@ func (n *Node) Lookup(ctx context.Context, name string, out *fuse.EntryOut) (*fs
 		parent: n,
 	}
 
-	mode := fi.Mode
-	if fi.IsDir {
-		mode |= syscall.S_IFDIR
-	} else if os.FileMode(fi.Mode)&os.ModeSymlink != 0 {
-		mode |= syscall.S_IFLNK
-	} else {
-		mode |= syscall.S_IFREG
-	}
+	mode := fuseMode(fi.Mode, fi.IsDir)
 
 	stable := fs.StableAttr{Mode: mode}
 	child := n.NewInode(ctx, childNode, stable)

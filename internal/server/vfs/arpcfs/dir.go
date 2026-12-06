@@ -234,17 +234,7 @@ func (s *DirStream) Next() (fuse.DirEntry, syscall.Errno) {
 
 		"entriesReturned", s.totalReturned.Load(), "lastRespLen", len(s.lastResp), "curIdx", curIdxVal, "isDir", curr.IsDir, "mode", curr.Mode, "size", curr.Size, "name", curr.Name, "path", s.path)
 
-	mode := os.FileMode(curr.Mode)
-	modeBits := uint32(0)
-
-	switch {
-	case mode.IsDir():
-		modeBits = fuse.S_IFDIR
-	case mode&os.ModeSymlink != 0:
-		modeBits = fuse.S_IFLNK
-	default:
-		modeBits = fuse.S_IFREG
-	}
+	modeBits := fuseMode(curr.Mode, curr.IsDir) & syscall.S_IFMT
 
 	fullPath := filepath.Join(s.path, curr.Name)
 
