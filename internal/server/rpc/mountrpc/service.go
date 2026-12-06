@@ -15,6 +15,7 @@ import (
 	"github.com/pbs-plus/pbs-plus/internal/conf"
 	"github.com/pbs-plus/pbs-plus/internal/log"
 	"github.com/pbs-plus/pbs-plus/internal/server/application"
+	"github.com/pbs-plus/pbs-plus/internal/server/rpc/cleanuprpc"
 	"github.com/pbs-plus/pbs-plus/internal/server/rpcserver"
 	"github.com/pbs-plus/pbs-plus/internal/server/vfs"
 	"github.com/pbs-plus/pbs-plus/internal/server/vfs/arpcfs"
@@ -144,9 +145,24 @@ func (s *Service) Backup(args *BackupArgs, reply *BackupReply) error {
 	defer s.finishSetup(m, reply)
 	backupCtx := m.Context()
 	mntPath := filepath.Join(conf.AgentMountBasePath, args.BackupID)
+	mountLock, err := vfs.AcquireMountLock(conf.MountLockDir, args.BackupID)
+	if err != nil {
+		reply.Status = 409
+		reply.Message = err.Error()
+		return err
+	}
 	m.SetCleanup(func(ctx context.Context) error {
+		defer func() {
+			if rerr := mountLock.Release(); rerr != nil {
+				log.Error(rerr, "release mount lock", "backupID", args.BackupID)
+			}
+		}()
 		if caller := s.agent(args.TargetHostname); caller != nil {
 			if _, err := caller.CallMessage(ctx, "cleanup", &fswire.BackupReq{Drive: args.Drive, BackupID: args.BackupID}); err != nil {
+				return err
+			}
+		} else if s.isDraining() {
+			if err := cleanuprpc.CleanupBackup(ctx, args.TargetHostname, args.Drive, args.BackupID); err != nil {
 				return err
 			}
 		}
@@ -217,7 +233,18 @@ func (s *Service) S3Backup(args *S3BackupArgs, reply *BackupReply) error {
 	defer s.finishSetup(m, reply)
 	backupCtx := m.Context()
 	mntPath := filepath.Join(conf.AgentMountBasePath, args.BackupID)
+	mountLock, err := vfs.AcquireMountLock(conf.MountLockDir, args.BackupID)
+	if err != nil {
+		reply.Status = 409
+		reply.Message = err.Error()
+		return err
+	}
 	m.SetCleanup(func(context.Context) error {
+		defer func() {
+			if rerr := mountLock.Release(); rerr != nil {
+				log.Error(rerr, "release S3 mount lock", "backupID", args.BackupID)
+			}
+		}()
 		return removeMountDirectory(mntPath)
 	})
 	if err := os.MkdirAll(mntPath, 0700); err != nil {
@@ -256,9 +283,13 @@ func (s *Service) S3Cleanup(args *CleanupArgs, reply *CleanupReply) error {
 	return s.ARPCCleanup(args, reply)
 }
 
+func (s *Service) isDraining() bool {
+	return s.Store != nil && s.Store.IsDraining()
+}
+
 func (s *Service) Status(args *StatusArgs, reply *StatusReply) error {
 	childKey := args.TargetHostname + "|" + args.BackupID
-	if !sessions.OwnsMount(childKey, args.MountID) || s.agent(args.TargetHostname) == nil {
+	if !sessions.OwnsMount(childKey, args.MountID) || (!s.isDraining() && s.agent(args.TargetHostname) == nil) {
 		return nil
 	}
 	_, reply.Connected = s.Store.Agents.GetStreamPipe(childKey)

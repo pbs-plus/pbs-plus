@@ -246,22 +246,22 @@ func cmdBackup(sourceMode, readMode, drive, subpath, backupID *string) {
 	os.Exit(0)
 }
 
-func ExecBackup(sourceMode string, readMode string, drive string, subpath string, backupID string) (string, int, error) {
+func ExecBackup(sourceMode string, readMode string, drive string, subpath string, backupID string) (*exec.Cmd, string, error) {
 	log.Info("backup: exec begin")
 	if err := validate.ValidateJobId(backupID); err != nil {
 		log.Error(err, "ExecBackup: backupID validation failed")
-		return "", -1, fmt.Errorf("invalid backupID: %w", err)
+		return nil, "", fmt.Errorf("invalid backupID: %w", err)
 	}
 
 	tokenBytes, err := crypto.SecureRandomBytes(32)
 	if err != nil {
-		return "", -1, err
+		return nil, "", err
 	}
 	token := base64.StdEncoding.EncodeToString(tokenBytes)
 
 	tokenFile := filepath.Join(os.TempDir(), fmt.Sprintf(".pbs-plus-token-backup-%s", backupID))
 	if err := os.WriteFile(tokenFile, []byte(token), 0600); err != nil {
-		return "", -1, err
+		return nil, "", err
 	}
 
 	defer func() {
@@ -274,7 +274,7 @@ func ExecBackup(sourceMode string, readMode string, drive string, subpath string
 	execCmd, err := os.Executable()
 	if err != nil {
 		log.Error(err, "ExecBackup: os.Executable failed")
-		return "", -1, err
+		return nil, "", err
 	}
 
 	if sourceMode == "" {
@@ -299,18 +299,18 @@ func ExecBackup(sourceMode string, readMode string, drive string, subpath string
 	stdoutPipe, err := cmd.StdoutPipe()
 	if err != nil {
 		log.Error(err, "ExecBackup: StdoutPipe failed")
-		return "", -1, err
+		return nil, "", err
 	}
 
 	stderrPipe, err := cmd.StderrPipe()
 	if err != nil {
 		log.Error(err, "ExecBackup: StderrPipe failed")
-		return "", -1, err
+		return nil, "", err
 	}
 
 	if err := cmd.Start(); err != nil {
 		log.Error(err, "ExecBackup: cmd.Start failed")
-		return "", -1, err
+		return nil, "", err
 	}
 	log.Info("backup: child process started",
 
@@ -322,11 +322,15 @@ func ExecBackup(sourceMode string, readMode string, drive string, subpath string
 	backupMode := make(chan string, 1)
 
 	go func() {
+		defer close(backupMode)
 		for scanner.Scan() {
 			line := scanner.Text()
 			if mode, found := strings.CutPrefix(line, BACKUP_MODE_PREFIX); found {
 				log.Info("backup: detected mode", "mode", mode)
-				backupMode <- mode
+				select {
+				case backupMode <- mode:
+				default:
+				}
 			} else {
 				log.Info(line, "forked", true)
 
@@ -347,12 +351,16 @@ func ExecBackup(sourceMode string, readMode string, drive string, subpath string
 		}
 	}()
 
-	mode := strings.TrimSpace(<-backupMode)
+	rawMode, ok := <-backupMode
+	if !ok {
+		return cmd, "", fmt.Errorf("backup child process exited before reporting mode")
+	}
+	mode := strings.TrimSpace(rawMode)
 	log.Info("backup: returning to parent",
 
 		"pid", cmd.Process.Pid, "mode", mode)
 
-	return mode, cmd.Process.Pid, nil
+	return cmd, mode, nil
 }
 
 func Backup(rpcSess *arpc.StreamPipe, sourceMode string, readMode string, drive string, backupID string) (*snapshots.Snapshot, string, error) {

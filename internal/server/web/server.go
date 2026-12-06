@@ -10,6 +10,7 @@ import (
 	"io"
 	stdlog "log"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"strings"
@@ -24,6 +25,7 @@ import (
 	"github.com/pbs-plus/pbs-plus/internal/log"
 	"github.com/pbs-plus/pbs-plus/internal/proxmox/pbsapi"
 	"github.com/pbs-plus/pbs-plus/internal/server/application"
+	"github.com/pbs-plus/pbs-plus/internal/server/reload"
 	"github.com/pbs-plus/pbs-plus/internal/server/web/api/agentdist"
 	"github.com/pbs-plus/pbs-plus/internal/server/web/api/backupapi"
 	"github.com/pbs-plus/pbs-plus/internal/server/web/api/exclusionapi"
@@ -38,6 +40,7 @@ import (
 	"github.com/pbs-plus/pbs-plus/internal/server/web/api/tokenapi"
 	"github.com/pbs-plus/pbs-plus/internal/server/web/api/v1api"
 	"github.com/pbs-plus/pbs-plus/internal/server/web/api/verificationapi"
+	"github.com/quic-go/quic-go"
 )
 
 type Server struct {
@@ -47,11 +50,53 @@ type Server struct {
 	Store       *application.Runtime
 	Version     string
 
-	shutdownCh chan struct{}
-	wg         sync.WaitGroup
+	apiLn     *net.TCPListener
+	agentLn   *net.TCPListener
+	arpcTCPLn *net.TCPListener
+
+	arpcAcceptCtx    context.Context
+	arpcAcceptCancel context.CancelFunc
+	arpcConnWg       sync.WaitGroup
+
+	arpcQuicMu        sync.Mutex
+	arpcQuicConn      net.PacketConn
+	arpcQuicTransport *quic.Transport
+	arpcQuicListener  *quic.Listener
+	arpcQuicCancel    context.CancelFunc
+	arpcQuicWg        sync.WaitGroup
+
+	shutdownCh   chan struct{}
+	shutdownOnce sync.Once
+	wg           sync.WaitGroup
 }
 
-func NewServer(app *application.Runtime, version string) (*Server, error) {
+func adoptOrListenTCP(inherited *reload.Inherited, name, addr string) (*net.TCPListener, error) {
+	if inherited != nil {
+		if ln := inherited.TakeTCP(name); ln != nil {
+			return ln, nil
+		}
+	}
+	return arpc.ListenRaw(addr)
+}
+
+func adoptOrListenUDP(inherited *reload.Inherited, name, addr string) (net.PacketConn, error) {
+	if inherited != nil {
+		if pc := inherited.TakePacketConn(name); pc != nil {
+			return pc, nil
+		}
+	}
+	udpAddr, err := net.ResolveUDPAddr("udp", addr)
+	if err != nil {
+		return nil, fmt.Errorf("resolve quic address %q: %w", addr, err)
+	}
+	conn, err := net.ListenUDP("udp", udpAddr)
+	if err != nil {
+		return nil, fmt.Errorf("QUIC listen on %s: %w", addr, err)
+	}
+	return conn, nil
+}
+
+func NewServer(app *application.Runtime, version string, inherited *reload.Inherited) (*Server, error) {
 	apiLogger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{
 		Level: slog.LevelInfo,
 	}))
@@ -220,6 +265,29 @@ func NewServer(app *application.Runtime, version string) (*Server, error) {
 		return nil, fmt.Errorf("failed to build server TLS config: %w", err)
 	}
 
+	apiLn, err := adoptOrListenTCP(inherited, reload.ListenerAPI, conf.ServerAPIExtPort)
+	if err != nil {
+		return nil, fmt.Errorf("listen api server %s: %w", conf.ServerAPIExtPort, err)
+	}
+	agentLn, err := adoptOrListenTCP(inherited, reload.ListenerAgentAPI, conf.AgentAPIPort)
+	if err != nil {
+		_ = apiLn.Close()
+		return nil, fmt.Errorf("listen agent server %s: %w", conf.AgentAPIPort, err)
+	}
+	arpcTCPLn, err := adoptOrListenTCP(inherited, reload.ListenerARPCTCP, conf.ARPCServerPort)
+	if err != nil {
+		_ = apiLn.Close()
+		_ = agentLn.Close()
+		return nil, fmt.Errorf("listen arpc tcp %s: %w", conf.ARPCServerPort, err)
+	}
+	arpcQuicConn, err := adoptOrListenUDP(inherited, reload.ListenerARPCQUIC, conf.ARPCQuicPort)
+	if err != nil {
+		_ = apiLn.Close()
+		_ = agentLn.Close()
+		_ = arpcTCPLn.Close()
+		return nil, fmt.Errorf("listen arpc quic %s: %w", conf.ARPCQuicPort, err)
+	}
+
 	apiServer := &http.Server{
 		Addr:           conf.ServerAPIExtPort,
 		Handler:        apiHandler,
@@ -254,22 +322,25 @@ func NewServer(app *application.Runtime, version string) (*Server, error) {
 		return arpc.Response{Status: 200, Data: data}, nil
 	})
 
+	arpcAcceptCtx, arpcAcceptCancel := context.WithCancel(context.Background())
+
 	return &Server{
-		APIServer:   apiServer,
-		AgentServer: agentServer,
-		ARPCRouter:  router,
-		Store:       app,
-		Version:     version,
-		shutdownCh:  make(chan struct{}),
+		APIServer:        apiServer,
+		AgentServer:      agentServer,
+		ARPCRouter:       router,
+		Store:            app,
+		Version:          version,
+		apiLn:            apiLn,
+		agentLn:          agentLn,
+		arpcTCPLn:        arpcTCPLn,
+		arpcAcceptCtx:    arpcAcceptCtx,
+		arpcAcceptCancel: arpcAcceptCancel,
+		arpcQuicConn:     arpcQuicConn,
+		shutdownCh:       make(chan struct{}),
 	}, nil
 }
 
-func (s *Server) StartARPC() error {
-	arpcTlsConfig, err := s.Store.CertManager.ARPCServerTLSConfig()
-	if err != nil {
-		return fmt.Errorf("failed to build server TLS config: %w", err)
-	}
-
+func (s *Server) configureAgentsExpect() {
 	s.Store.Agents.SetExtraExpectFunc(func(id string, certs []*x509.Certificate) bool {
 		if len(strings.Split(id, "|")) > 1 {
 			return false
@@ -296,8 +367,22 @@ func (s *Server) StartARPC() error {
 		log.Error(fmt.Errorf("did not match trusted certificate"), "client unauthorized", "id", id)
 		return false
 	})
+}
 
-	return arpc.ListenAndServe(s.Store.Ctx, conf.ARPCServerPort, s.Store.Agents, arpcTlsConfig, s.ARPCRouter)
+func (s *Server) StartARPC() error {
+	arpcTlsConfig, err := s.Store.CertManager.ARPCServerTLSConfig()
+	if err != nil {
+		return fmt.Errorf("failed to build server TLS config: %w", err)
+	}
+
+	s.configureAgentsExpect()
+
+	wrappedLn, err := arpc.WrapTLSListener(s.arpcTCPLn, arpcTlsConfig)
+	if err != nil {
+		return err
+	}
+
+	return arpc.ServeAccept(s.arpcAcceptCtx, s.Store.Ctx, &s.arpcConnWg, s.Store.Agents, wrappedLn, s.ARPCRouter)
 }
 
 func (s *Server) StartARPCQuic() error {
@@ -306,6 +391,8 @@ func (s *Server) StartARPCQuic() error {
 		return fmt.Errorf("failed to build server TLS config: %w", err)
 	}
 
+	s.configureAgentsExpect()
+
 	resetSecret, err := os.ReadFile(s.Store.CertManager.ServerKeyPath)
 	if err != nil {
 		log.Error(err, "arpc: cannot read server key for quic stateless reset",
@@ -313,39 +400,190 @@ func (s *Server) StartARPCQuic() error {
 		resetSecret = nil
 	}
 
-	return arpc.ListenAndServeQuic(s.Store.Ctx, conf.ARPCQuicPort, s.Store.Agents, arpcTlsConfig, s.ARPCRouter, resetSecret)
+	s.arpcQuicMu.Lock()
+	conn := s.arpcQuicConn
+	if conn == nil {
+		s.arpcQuicMu.Unlock()
+		return errors.New("arpc: quic packet conn is nil")
+	}
+	transport, err := arpc.NewQuicTransportFromPacketConn(conn, resetSecret)
+	if err != nil {
+		s.arpcQuicMu.Unlock()
+		return err
+	}
+	listener, err := arpc.ListenQuic(transport, arpcTlsConfig)
+	if err != nil {
+		_ = arpc.CloseQuicTransport(transport)
+		s.arpcQuicMu.Unlock()
+		return err
+	}
+	quicCtx, quicCancel := context.WithCancel(s.Store.Ctx)
+	s.arpcQuicTransport = transport
+	s.arpcQuicListener = listener
+	s.arpcQuicCancel = quicCancel
+	s.arpcQuicMu.Unlock()
+
+	defer func() {
+		quicCancel()
+		_ = listener.Close()
+		_ = arpc.CloseQuicTransport(transport)
+		s.arpcQuicMu.Lock()
+		if s.arpcQuicTransport == transport {
+			s.arpcQuicTransport = nil
+		}
+		if s.arpcQuicListener == listener {
+			s.arpcQuicListener = nil
+		}
+		if s.arpcQuicConn == conn {
+			s.arpcQuicConn = nil
+		}
+		s.arpcQuicMu.Unlock()
+	}()
+
+	return arpc.ServeQuic(quicCtx, s.Store.Agents, listener, s.ARPCRouter)
+}
+
+func (s *Server) startQuicGoroutine() {
+	s.arpcQuicWg.Add(1)
+	s.wg.Go(func() {
+		defer s.arpcQuicWg.Done()
+		log.Info(fmt.Sprintf("arpc: quic endpoint starting on udp %s", conf.ARPCQuicPort))
+		if err := s.StartARPCQuic(); err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, net.ErrClosed) {
+			log.Error(err, "arpc quic agent endpoint server failed")
+		}
+	})
 }
 
 func (s *Server) StartAll() {
 	s.wg.Go(func() {
-		WatchAndServe(s.APIServer, conf.CertFile, conf.KeyFile, []string{conf.CertFile, conf.KeyFile}, s.shutdownCh)
+		WatchAndServeListener(s.APIServer, s.apiLn, conf.CertFile, conf.KeyFile, []string{conf.CertFile, conf.KeyFile}, s.shutdownCh)
 	})
 
 	s.wg.Go(func() {
 		log.Info(fmt.Sprintf("Starting agent endpoint on %s", s.AgentServer.Addr))
-		if err := s.Store.CertManager.ServeTLS(s.AgentServer); err != nil {
+		if err := s.Store.CertManager.ServeTLSListener(s.AgentServer, s.agentLn); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Error(err, "http agent endpoint server failed")
 		}
 	})
 
 	s.wg.Go(func() {
 		log.Info(fmt.Sprintf("arpc: endpoint starting on tcp %s", conf.ARPCServerPort))
-		if err := s.StartARPC(); err != nil {
+		if err := s.StartARPC(); err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, net.ErrClosed) {
 			log.Error(err, "arpc agent endpoint server failed")
 		}
 	})
 
-	s.wg.Go(func() {
-		log.Info(fmt.Sprintf("arpc: quic endpoint starting on udp %s", conf.ARPCQuicPort))
-		if err := s.StartARPCQuic(); err != nil {
-			log.Error(err, "arpc quic agent endpoint server failed")
-		}
-	})
+	s.startQuicGoroutine()
 }
 
-func (s *Server) Shutdown(ctx context.Context) error {
-	close(s.shutdownCh)
-	log.Info("shutting down HTTP servers")
+// DupTCPListeners duplicates the server's listening TCP file descriptors for
+// passing to a replacement process across a graceful reload.
+func (s *Server) DupTCPListeners() (map[string]*os.File, error) {
+	fds := make(map[string]*os.File, 3)
+	closeAll := func() {
+		for _, f := range fds {
+			_ = f.Close()
+		}
+	}
+
+	for name, ln := range map[string]*net.TCPListener{
+		reload.ListenerAPI:      s.apiLn,
+		reload.ListenerAgentAPI: s.agentLn,
+		reload.ListenerARPCTCP:  s.arpcTCPLn,
+	} {
+		if ln == nil {
+			continue
+		}
+		f, err := ln.File()
+		if err != nil {
+			closeAll()
+			return nil, fmt.Errorf("dup tcp listener %s: %w", name, err)
+		}
+		fds[name] = f
+	}
+	return fds, nil
+}
+
+// SuspendARPCQuic duplicates the UDP QUIC socket and stops the local QUIC
+// server so a replacement process can bind and handle QUIC packets without losing
+// the socket, returning the duplicated file descriptor for handoff or rollback.
+func (s *Server) SuspendARPCQuic() (*os.File, error) {
+	s.arpcQuicMu.Lock()
+	conn := s.arpcQuicConn
+	if conn == nil {
+		s.arpcQuicMu.Unlock()
+		return nil, errors.New("arpc quic socket is not open")
+	}
+	type filer interface {
+		File() (*os.File, error)
+	}
+	fc, ok := conn.(filer)
+	if !ok {
+		s.arpcQuicMu.Unlock()
+		return nil, fmt.Errorf("arpc quic conn %T does not support File()", conn)
+	}
+	udpFile, err := fc.File()
+	if err != nil {
+		s.arpcQuicMu.Unlock()
+		return nil, fmt.Errorf("dup quic udp socket: %w", err)
+	}
+	cancel := s.arpcQuicCancel
+	listener := s.arpcQuicListener
+	transport := s.arpcQuicTransport
+	s.arpcQuicConn = nil
+	s.arpcQuicCancel = nil
+	s.arpcQuicListener = nil
+	s.arpcQuicTransport = nil
+	s.arpcQuicMu.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
+	if listener != nil {
+		_ = listener.Close()
+	}
+	if transport != nil {
+		_ = arpc.CloseQuicTransport(transport)
+	} else {
+		_ = conn.Close()
+	}
+	s.arpcQuicWg.Wait()
+	return udpFile, nil
+}
+
+// ResumeARPCQuic restarts the QUIC listener from udpFile (or rebinds if needed)
+// when rolling back a failed reload attempt.
+func (s *Server) ResumeARPCQuic(udpFile *os.File) error {
+	var pc net.PacketConn
+	if udpFile != nil {
+		adopted, err := net.FilePacketConn(udpFile)
+		_ = udpFile.Close()
+		if err == nil {
+			pc = adopted
+		}
+	}
+	if pc == nil {
+		rebound, err := adoptOrListenUDP(nil, reload.ListenerARPCQUIC, conf.ARPCQuicPort)
+		if err != nil {
+			return err
+		}
+		pc = rebound
+	}
+	s.arpcQuicMu.Lock()
+	s.arpcQuicConn = pc
+	s.arpcQuicMu.Unlock()
+	s.startQuicGoroutine()
+	return nil
+}
+
+// StopAcceptingForDrain stops HTTP and aRPC accept loops and closes primary
+// agent control pipes so the replacement instance handles all new traffic while
+// existing job data pipes continue running until jobs complete.
+func (s *Server) StopAcceptingForDrain(ctx context.Context) error {
+	s.shutdownOnce.Do(func() {
+		close(s.shutdownCh)
+	})
+	log.Info("stopping listeners for background drain")
 
 	shutdownCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
@@ -358,10 +596,47 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		errs = append(errs, fmt.Errorf("agent server: %w", err))
 	}
 
+	s.arpcAcceptCancel()
+	if s.arpcTCPLn != nil {
+		if err := s.arpcTCPLn.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+			errs = append(errs, fmt.Errorf("arpc tcp listener: %w", err))
+		}
+	}
+
 	s.wg.Wait()
+	s.Store.Agents.CloseControlPipes()
 
 	if len(errs) > 0 {
-		return fmt.Errorf("shutdown errors: %w", errors.Join(errs...))
+		return fmt.Errorf("drain stop errors: %w", errors.Join(errs...))
 	}
 	return nil
+}
+
+func (s *Server) Shutdown(ctx context.Context) error {
+	s.arpcQuicMu.Lock()
+	qCancel := s.arpcQuicCancel
+	qLn := s.arpcQuicListener
+	qTransport := s.arpcQuicTransport
+	qConn := s.arpcQuicConn
+	s.arpcQuicCancel = nil
+	s.arpcQuicListener = nil
+	s.arpcQuicTransport = nil
+	s.arpcQuicConn = nil
+	s.arpcQuicMu.Unlock()
+
+	if qCancel != nil {
+		qCancel()
+	}
+	if qLn != nil {
+		_ = qLn.Close()
+	}
+	if qTransport != nil {
+		_ = arpc.CloseQuicTransport(qTransport)
+	} else if qConn != nil {
+		_ = qConn.Close()
+	}
+	s.arpcQuicWg.Wait()
+
+	log.Info("shutting down HTTP servers")
+	return s.StopAcceptingForDrain(ctx)
 }

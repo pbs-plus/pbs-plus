@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/pbs-plus/pbs-plus/internal/calendar"
@@ -22,12 +23,17 @@ type Scheduler struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 	app    *application.Runtime
+	paused atomic.Bool
 }
 
 func NewScheduler(ctx context.Context, app *application.Runtime) *Scheduler {
 	newCtx, cancel := context.WithCancel(ctx)
 	return &Scheduler{ctx: newCtx, cancel: cancel, app: app}
 }
+
+func (s *Scheduler) Pause()  { s.paused.Store(true) }
+func (s *Scheduler) Resume() { s.paused.Store(false) }
+func (s *Scheduler) Stop()   { s.cancel() }
 
 func (s *Scheduler) Start() {
 	go func() {
@@ -50,6 +56,9 @@ func (s *Scheduler) run() {
 		case <-s.ctx.Done():
 			return
 		case <-ticker.C:
+			if s.paused.Load() {
+				continue
+			}
 			s.checkBackups()
 			s.checkRestores()
 			s.checkVerifications()

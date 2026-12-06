@@ -25,6 +25,7 @@ import (
 	"github.com/pbs-plus/pbs-plus/internal/server/coredb"
 	"github.com/pbs-plus/pbs-plus/internal/server/jobs"
 	"github.com/pbs-plus/pbs-plus/internal/server/notification"
+	"github.com/pbs-plus/pbs-plus/internal/server/rpc/cleanuprpc"
 	"github.com/pbs-plus/pbs-plus/internal/server/vfs/sessions"
 )
 
@@ -182,6 +183,10 @@ func (b *restoreJob) cleanup() {
 			_, _ = qSess.CallMessage(cleanCtx, "cleanup_restore", &cleanReq)
 		} else if tSess, tOk := b.app.Agents.GetStreamPipe(b.job.DestTarget.GetHostname()); tOk {
 			_, _ = tSess.CallMessage(cleanCtx, "cleanup_restore", &cleanReq)
+		} else if b.app.IsDraining() {
+			if err := cleanuprpc.CleanupRestore(cleanCtx, b.job.DestTarget.GetHostname(), cleanReq); err != nil {
+				b.logger.Error(err, "failed to proxy restore cleanup to replacement daemon")
+			}
 		}
 		cleanCancel()
 	}

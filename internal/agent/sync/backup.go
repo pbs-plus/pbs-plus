@@ -14,6 +14,7 @@ import (
 	"github.com/pbs-plus/pbs-plus/internal/agent/agentfs/fswire"
 	"github.com/pbs-plus/pbs-plus/internal/agent/allowedroots"
 	"github.com/pbs-plus/pbs-plus/internal/agent/cli"
+	"github.com/pbs-plus/pbs-plus/internal/agent/updater"
 
 	"github.com/pbs-plus/pbs-plus/internal/arpc"
 	"github.com/pbs-plus/pbs-plus/internal/conf"
@@ -44,11 +45,15 @@ func BackupStartHandler(req *arpc.Request, rpcSess *arpc.StreamPipe) (arpc.Respo
 		log.Warn("backup: source outside allowed roots", "id", reqData.BackupID, "drive", reqData.Drive, "subpath", reqData.Subpath)
 		return arpc.Response{}, arpc.WrapError(err)
 	}
+	if err := updater.AcquireJob(); err != nil {
+		return arpc.Response{}, arpc.WrapError(err)
+	}
 	log.Info("forking process for backup job", "id", reqData.BackupID)
-	backupMode, pid, err := cli.ExecBackup(reqData.SourceMode, reqData.ReadMode, reqData.Drive, reqData.Subpath, reqData.BackupID)
+	cmd, backupMode, err := cli.ExecBackup(reqData.SourceMode, reqData.ReadMode, reqData.Drive, reqData.Subpath, reqData.BackupID)
 	if err != nil {
 		log.Error(err, "forking process for backup job", "id", reqData.BackupID)
-		if pid != -1 {
+		if cmd != nil && cmd.Process != nil {
+			pid := cmd.Process.Pid
 			if runtime.GOOS == "windows" {
 				timeout := time.Second * 5
 				if err := winquit.QuitProcess(pid, timeout); err != nil {
@@ -68,11 +73,21 @@ func BackupStartHandler(req *arpc.Request, rpcSess *arpc.StreamPipe) (arpc.Respo
 					}
 				}
 			}
+			_ = cmd.Wait()
 		}
+		updater.ReleaseJob()
 		return arpc.Response{}, err
 	}
 
+	pid := cmd.Process.Pid
 	activePids.Set(reqData.BackupID, pid)
+	go func() {
+		_ = cmd.Wait()
+		if current, ok := activePids.Get(reqData.BackupID); ok && current == pid {
+			activePids.Del(reqData.BackupID)
+		}
+		updater.ReleaseJob()
+	}()
 
 	return arpc.Response{Status: 200, Message: backupMode}, nil
 }

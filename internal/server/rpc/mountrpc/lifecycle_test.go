@@ -11,6 +11,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pbs-plus/pbs-plus/internal/arpc"
+	"github.com/pbs-plus/pbs-plus/internal/conf"
+	"github.com/pbs-plus/pbs-plus/internal/server/application"
+	"github.com/pbs-plus/pbs-plus/internal/server/vfs"
 	"github.com/pbs-plus/pbs-plus/internal/server/vfs/sessions"
 )
 
@@ -76,5 +80,66 @@ func TestMountDirectoryCleanupNeverDeletesContents(t *testing.T) {
 	}
 	if _, err := os.Stat(file); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestStatusAllowsDrainingWithoutControlPipe(t *testing.T) {
+	id := "drain-host|" + t.Name()
+	m, err := sessions.ReserveMount(context.Background(), id, "owner-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.FinishSetup()
+	t.Cleanup(func() {
+		if err := m.Disconnect(context.Background()); err != nil {
+			t.Error(err)
+		}
+	})
+
+	app := &application.Runtime{
+		Agents: arpc.NewAgentsManager(),
+	}
+	s := &Service{ctx: context.Background(), Store: app}
+
+	// Not draining and no control pipe: returns early without error.
+	var reply StatusReply
+	if err := s.Status(&StatusArgs{
+		BackupID:       t.Name(),
+		TargetHostname: "drain-host",
+		MountID:        "owner-1",
+	}, &reply); err != nil {
+		t.Fatalf("Status non-draining error: %v", err)
+	}
+	if reply.Connected {
+		t.Fatal("expected Connected=false")
+	}
+
+	// Draining mode: proceeds past missing control pipe check and does not panic or error.
+	app.SetDraining(true)
+	if !app.IsDraining() {
+		t.Fatal("expected IsDraining=true")
+	}
+	if err := s.Status(&StatusArgs{
+		BackupID:       t.Name(),
+		TargetHostname: "drain-host",
+		MountID:        "owner-1",
+	}, &reply); err != nil {
+		t.Fatalf("Status draining error: %v", err)
+	}
+}
+
+func TestMountLockConflictRejectsSecondLock(t *testing.T) {
+	origLockDir := conf.MountLockDir
+	conf.MountLockDir = t.TempDir()
+	t.Cleanup(func() { conf.MountLockDir = origLockDir })
+
+	lock, err := vfs.AcquireMountLock(conf.MountLockDir, "bkp-dup")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = lock.Release() }()
+
+	if _, err := vfs.AcquireMountLock(conf.MountLockDir, "bkp-dup"); err == nil {
+		t.Fatal("expected conflict acquiring duplicate mount lock")
 	}
 }

@@ -1,0 +1,365 @@
+//go:build linux
+
+package reload
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/pbs-plus/pbs-plus/internal/arpc"
+)
+
+func init() {
+	if os.Getenv("PBS_PLUS_RELOAD_TEST_HELPER") == "1" {
+		runReloadHelper()
+	}
+}
+
+func runReloadHelper() {
+	mode := os.Getenv("PBS_PLUS_RELOAD_HELPER_MODE")
+	switch mode {
+	case "fail":
+		os.Exit(42)
+	case "adopt":
+		inh, err := AdoptFromEnv()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "helper AdoptFromEnv: %v\n", err)
+			os.Exit(2)
+		}
+		if !inh.IsReload() {
+			fmt.Fprintln(os.Stderr, "helper expected IsReload=true")
+			os.Exit(3)
+		}
+		if os.Getenv(envReloadFDs) != "" || os.Getenv(envReloadReadyFD) != "" || os.Getenv(envReloadParentPID) != "" {
+			fmt.Fprintln(os.Stderr, "helper expected reload env vars to be cleared")
+			os.Exit(4)
+		}
+
+		tcpLn := inh.TakeTCP(ListenerAPI)
+		if tcpLn == nil {
+			fmt.Fprintln(os.Stderr, "helper missing ListenerAPI")
+			os.Exit(5)
+		}
+		udpPC := inh.TakePacketConn(ListenerARPCQUIC)
+		if udpPC == nil {
+			fmt.Fprintln(os.Stderr, "helper missing ListenerARPCQUIC")
+			os.Exit(6)
+		}
+
+		// Verify quic-go accepts the adopted UDP PacketConn cleanly.
+		tr, err := arpc.NewQuicTransportFromPacketConn(udpPC, []byte("test-secret-key-for-quic-reset"))
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "helper NewQuicTransportFromPacketConn: %v\n", err)
+			os.Exit(7)
+		}
+		defer func() { _ = arpc.CloseQuicTransport(tr) }()
+
+		inh.CloseUnused()
+
+		errCh := make(chan error, 1)
+		go func() {
+			for {
+				conn, err := tcpLn.Accept()
+				if err != nil {
+					errCh <- err
+					return
+				}
+				go func(c net.Conn) {
+					defer func() { _ = c.Close() }()
+					_, _ = c.Write([]byte("P2\n"))
+					buf := make([]byte, 64)
+					for {
+						n, rerr := c.Read(buf)
+						if n > 0 {
+							_, _ = c.Write(buf[:n])
+						}
+						if rerr != nil {
+							return
+						}
+					}
+				}(conn)
+			}
+		}()
+
+		if err := inh.NotifyReady(); err != nil {
+			fmt.Fprintf(os.Stderr, "helper NotifyReady: %v\n", err)
+			os.Exit(8)
+		}
+
+		// Serve briefly until parent signals or timeout, then exit cleanly.
+		time.Sleep(1500 * time.Millisecond)
+		_ = tcpLn.Close()
+		os.Exit(0)
+	default:
+		fmt.Fprintf(os.Stderr, "unknown helper mode %q\n", mode)
+		os.Exit(9)
+	}
+}
+
+func TestSpawnReplacementAndAdoptLiveTCPAndUDP(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tcpLn := ln.(*net.TCPListener)
+	addr := tcpLn.Addr().String()
+
+	udpAddr, err := net.ResolveUDPAddr("udp", "127.0.0.1:0")
+	if err != nil {
+		_ = tcpLn.Close()
+		t.Fatal(err)
+	}
+	udpConn, err := net.ListenUDP("udp", udpAddr)
+	if err != nil {
+		_ = tcpLn.Close()
+		t.Fatal(err)
+	}
+
+	// Accept a long-lived client connection in P1 before handoff.
+	p1Accepted := make(chan net.Conn, 1)
+	p1AcceptStop := make(chan struct{})
+	go func() {
+		defer close(p1AcceptStop)
+		for {
+			c, aerr := tcpLn.Accept()
+			if aerr != nil {
+				return
+			}
+			select {
+			case p1Accepted <- c:
+			default:
+				_ = c.Close()
+			}
+		}
+	}()
+
+	longClient, err := net.Dial("tcp", addr)
+	if err != nil {
+		_ = tcpLn.Close()
+		_ = udpConn.Close()
+		t.Fatal(err)
+	}
+	defer func() { _ = longClient.Close() }()
+
+	p1Conn := <-p1Accepted
+	defer func() { _ = p1Conn.Close() }()
+
+	// Dup TCP and UDP FDs just like web.Server will.
+	tcpFD, err := tcpLn.File()
+	if err != nil {
+		_ = tcpLn.Close()
+		_ = udpConn.Close()
+		t.Fatal(err)
+	}
+	defer func() { _ = tcpFD.Close() }()
+
+	udpFD, err := udpConn.File()
+	if err != nil {
+		_ = tcpLn.Close()
+		_ = udpConn.Close()
+		t.Fatal(err)
+	}
+	defer func() { _ = udpFD.Close() }()
+	// Simulate SuspendARPCQuic closing parent UDP transport before spawning P2.
+	_ = udpConn.Close()
+
+	exe, err := os.Executable()
+	if err != nil {
+		_ = tcpLn.Close()
+		t.Fatal(err)
+	}
+
+	t.Setenv("PBS_PLUS_RELOAD_TEST_HELPER", "1")
+	t.Setenv("PBS_PLUS_RELOAD_HELPER_MODE", "adopt")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	newPID, err := SpawnReplacement(
+		ctx,
+		exe,
+		nil,
+		map[string]*os.File{ListenerAPI: tcpFD},
+		map[string]*os.File{ListenerARPCQUIC: udpFD},
+		5*time.Second,
+	)
+	if err != nil {
+		_ = tcpLn.Close()
+		t.Fatalf("SpawnReplacement: %v", err)
+	}
+	if newPID <= 0 {
+		_ = tcpLn.Close()
+		t.Fatalf("invalid newPID %d", newPID)
+	}
+
+	// P1 closes its listening socket copy cleanly now that P2 is ready.
+	_ = tcpLn.Close()
+	<-p1AcceptStop
+
+	// Existing P1 client connection must continue working uninterrupted!
+	if _, err := p1Conn.Write([]byte("still-alive\n")); err != nil {
+		t.Fatalf("p1Conn write failed after handoff: %v", err)
+	}
+	line, err := bufio.NewReader(longClient).ReadString('\n')
+	if err != nil {
+		t.Fatalf("longClient read failed after handoff: %v", err)
+	}
+	if strings.TrimSpace(line) != "still-alive" {
+		t.Fatalf("got %q, want still-alive", line)
+	}
+
+	// New connections to addr must now be served by P2.
+	newClient, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatalf("dial P2 on handed-off address %s failed: %v", addr, err)
+	}
+	defer func() { _ = newClient.Close() }()
+	banner, err := bufio.NewReader(newClient).ReadString('\n')
+	if err != nil {
+		t.Fatalf("read P2 banner: %v", err)
+	}
+	if strings.TrimSpace(banner) != "P2" {
+		t.Fatalf("got banner %q, want P2", banner)
+	}
+}
+
+func TestSpawnReplacementRollbackOnEarlyExit(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tcpLn := ln.(*net.TCPListener)
+	defer func() { _ = tcpLn.Close() }()
+
+	tcpFD, err := tcpLn.File()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tcpFD.Close() }()
+
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("PBS_PLUS_RELOAD_TEST_HELPER", "1")
+	t.Setenv("PBS_PLUS_RELOAD_HELPER_MODE", "fail")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	_, err = SpawnReplacement(
+		ctx,
+		exe,
+		nil,
+		map[string]*os.File{ListenerAPI: tcpFD},
+		nil,
+		5*time.Second,
+	)
+	if err == nil {
+		t.Fatal("expected SpawnReplacement to fail when child exits non-zero before READY")
+	}
+}
+
+func TestControlServerRequestReloadAndInodeSafeCleanup(t *testing.T) {
+	sock := filepath.Join(t.TempDir(), "reload.sock")
+
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	done1 := make(chan error, 1)
+	go func() {
+		done1 <- RunControlServer(ctx1, sock, func(ctx context.Context) (int, error) {
+			cancel1()
+			return 43210, nil
+		})
+	}()
+
+	var pid int
+	var err error
+	for range 100 {
+		pid, err = RequestReload(context.Background(), sock)
+		if err == nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err != nil {
+		t.Fatalf("RequestReload failed: %v", err)
+	}
+	if pid != 43210 {
+		t.Fatalf("got pid %d, want 43210", pid)
+	}
+	if err := <-done1; err != nil {
+		t.Fatalf("RunControlServer 1 error: %v", err)
+	}
+
+	// Now verify server1 does not unlink server2's socket when both overlap.
+	ctxA, cancelA := context.WithCancel(context.Background())
+	doneA := make(chan error, 1)
+	go func() {
+		doneA <- RunControlServer(ctxA, sock, func(context.Context) (int, error) {
+			return 1, nil
+		})
+	}()
+	for range 100 {
+		if _, rerr := RequestReload(context.Background(), sock); rerr == nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	ctxB, cancelB := context.WithCancel(context.Background())
+	doneB := make(chan error, 1)
+	go func() {
+		doneB <- RunControlServer(ctxB, sock, func(context.Context) (int, error) {
+			return 2, nil
+		})
+	}()
+	for range 100 {
+		if got, rerr := RequestReload(context.Background(), sock); rerr == nil && got == 2 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	cancelA()
+	if err := <-doneA; err != nil {
+		t.Fatalf("RunControlServer A error: %v", err)
+	}
+
+	got, err := RequestReload(context.Background(), sock)
+	if err != nil || got != 2 {
+		t.Fatalf("RequestReload after A shutdown: pid=%d err=%v, want pid=2 nil", got, err)
+	}
+
+	cancelB()
+	if err := <-doneB; err != nil {
+		t.Fatalf("RunControlServer B error: %v", err)
+	}
+	if _, err := os.Stat(sock); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected socket %s removed, got err=%v", sock, err)
+	}
+}
+
+func TestCleanExecutablePathStripsDeletedSuffix(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "pbs-plus")
+	if err := os.WriteFile(bin, []byte("bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := cleanExecutablePath(bin + " (deleted)")
+	if err != nil {
+		t.Fatalf("cleanExecutablePath: %v", err)
+	}
+	if got != bin {
+		t.Fatalf("got %q, want %q", got, bin)
+	}
+}

@@ -328,6 +328,15 @@ func ConnectARPC(
 			router.Handle(outpostwire.MethodStop, sync.OutpostStopHandler)
 			router.Handle("update", func(req *arpc.Request) (arpc.Response, error) {
 				if err := updater.TriggerUpdate(); err != nil {
+					if errors.Is(err, updater.ErrUpdateDeferred) {
+						data, marshalErr := cbor.Marshal(map[string]string{
+							"status": "update deferred until active jobs complete",
+						})
+						if marshalErr != nil {
+							return arpc.Response{}, arpc.WrapError(marshalErr)
+						}
+						return arpc.Response{Status: 200, Data: data}, nil
+					}
 					return arpc.Response{}, arpc.WrapError(err)
 				}
 				data, err := cbor.Marshal(map[string]string{

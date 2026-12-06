@@ -5,6 +5,7 @@ package application
 import (
 	"context"
 	"fmt"
+	"sync/atomic"
 	"time"
 
 	"github.com/pbs-plus/pbs-plus/internal/arpc"
@@ -40,6 +41,9 @@ type Runtime struct {
 	OnBackupComplete func(backupJobID string) // called after backup completion to trigger pending verifications
 	arpcFS           *safemap.Map[string, *arpcfs.ARPCFS]
 	CertManager      *mtls.CertManager
+
+	draining atomic.Bool
+	bgCancel context.CancelFunc
 }
 
 func New(ctx context.Context, paths map[string]string) (*Runtime, error) {
@@ -105,18 +109,41 @@ func New(ctx context.Context, paths map[string]string) (*Runtime, error) {
 		CertManager:  mtls.NewCertManager(),
 	}
 
+	bgCtx, bgCancel := context.WithCancel(ctx)
+	store.bgCancel = bgCancel
+
 	store.BatchTracker = notification.NewBatchTracker(db)
-	go store.BatchTracker.Run(ctx, 30*time.Second)
+	go store.BatchTracker.Run(bgCtx, 30*time.Second)
 
 	notification.InstallTemplates()
 
 	store.AlertScanner = notification.NewAlertScanner(db)
-	go store.AlertScanner.Start(ctx, 1*time.Hour)
+	go store.AlertScanner.Start(bgCtx, 1*time.Hour)
 
 	return store, nil
 }
 
+// SetDraining marks whether this runtime belongs to an old daemon instance that
+// has handed off listening sockets to a replacement and is draining active jobs.
+func (s *Runtime) SetDraining(v bool) {
+	s.draining.Store(v)
+}
+
+// IsDraining reports whether this runtime is currently draining active jobs.
+func (s *Runtime) IsDraining() bool {
+	return s.draining.Load()
+}
+
+// StopBackground stops background notification batching and alert scanning loops
+// owned by the primary instance while allowing active jobs to continue recording results.
+func (s *Runtime) StopBackground() {
+	if s.bgCancel != nil {
+		s.bgCancel()
+	}
+}
+
 func (s *Runtime) Close() error {
+	s.StopBackground()
 	if s.Engine != nil {
 		s.Engine.Close()
 	}

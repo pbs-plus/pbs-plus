@@ -50,10 +50,10 @@ func (p *pbsService) Start(s service.Service) error {
 				log.Info("exiting for service manager to restart with updated binary")
 				os.Exit(1)
 			},
-			Service: s,
-			Context: p.ctx,
+			Service:        s,
+			Context:        p.ctx,
+			BootstrapReady: lifecycle.BootstrapReady(),
 		})
-	} else {
 		// Register a singleton updater (no polling) so the server can still
 		// push updates on demand via aRPC.
 		_, _ = updater.New(updater.Config{

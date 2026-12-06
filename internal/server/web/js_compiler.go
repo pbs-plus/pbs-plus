@@ -8,11 +8,10 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"os/signal"
 	"path/filepath"
 	"sort"
 	"strings"
-	"syscall"
+	"sync"
 	"time"
 
 	"github.com/fsnotify/fsnotify"
@@ -275,56 +274,89 @@ func cleanupJSFiles(jsDir string) {
 	}
 }
 
-func ModifyPBSHandlebars(hbsPath, jsDir string) error {
+// HandlebarsHandle manages the watcher and files installed into the Proxmox
+// Backup Server web UI directory. Reload calls StopWatching so the replacement
+// process keeps serving the patched UI; Shutdown calls Cleanup to restore files.
+type HandlebarsHandle struct {
+	hbsPath        string
+	jsDir          string
+	originalBackup string
+	watcher        *fsnotify.Watcher
+	stopOnce       sync.Once
+	cleanupOnce    sync.Once
+}
+
+// StopWatching closes the HBS file watcher without reverting template or JS files.
+func (h *HandlebarsHandle) StopWatching() {
+	if h == nil {
+		return
+	}
+	h.stopOnce.Do(func() {
+		if h.watcher != nil {
+			if err := h.watcher.Close(); err != nil {
+				log.Error(err, "")
+			}
+		}
+	})
+}
+
+// Cleanup stops watching and restores original Proxmox Backup Server web assets.
+func (h *HandlebarsHandle) Cleanup() {
+	if h == nil {
+		return
+	}
+	h.cleanupOnce.Do(func() {
+		h.StopWatching()
+		if h.originalBackup != "" {
+			if err := restoreBackup(h.hbsPath, h.originalBackup); err != nil {
+				log.Error(err, "")
+			}
+		}
+		cleanupJSFiles(h.jsDir)
+	})
+}
+
+func ModifyPBSHandlebars(hbsPath, jsDir string) (*HandlebarsHandle, error) {
 	if err := os.MkdirAll(backupDir, 0755); err != nil {
-		return fmt.Errorf("failed to create backup directory: %w", err)
+		return nil, fmt.Errorf("failed to create backup directory: %w", err)
 	}
 	log.Info("checking for legacy JavaScript modifications to clean up...")
 	if err := restoreLegacyFiles(); err != nil {
-		return fmt.Errorf("failed to restore legacy files: %w", err)
+		return nil, fmt.Errorf("failed to restore legacy files: %w", err)
 	}
 
 	if err := writeJSFiles(jsDir); err != nil {
-		return fmt.Errorf("failed to write JS files: %w", err)
+		return nil, fmt.Errorf("failed to write JS files: %w", err)
 	}
 
 	originalBackup, err := createOriginalBackup(hbsPath, false)
 	if err != nil {
-		return fmt.Errorf("original backup error: %w", err)
+		return nil, fmt.Errorf("original backup error: %w", err)
 	}
 
-	if err := watchAndReplaceHBS(hbsPath, modifyHBS); err != nil {
-		return err
+	watcher, err := watchAndReplaceHBS(hbsPath, modifyHBS)
+	if err != nil {
+		return nil, err
 	}
 
-	sigChan := make(chan os.Signal, 1)
-	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
-	go func() {
-		sig := <-sigChan
-		log.Info(fmt.Sprintf("Termination signal (%v) received. Cleaning up...", sig))
-
-		if err := restoreBackup(hbsPath, originalBackup); err != nil {
-			log.Error(err, "")
-		}
-
-		cleanupJSFiles(jsDir)
-
-		os.Exit(0)
-	}()
-
-	return nil
+	return &HandlebarsHandle{
+		hbsPath:        hbsPath,
+		jsDir:          jsDir,
+		originalBackup: originalBackup,
+		watcher:        watcher,
+	}, nil
 }
 
-func watchAndReplaceHBS(targetPath string, modifyFunc func([]byte) []byte) error {
+func watchAndReplaceHBS(targetPath string, modifyFunc func([]byte) []byte) (*fsnotify.Watcher, error) {
 	content, err := os.ReadFile(targetPath)
 	if err != nil {
-		return fmt.Errorf("failed to read target file: %w", err)
+		return nil, fmt.Errorf("failed to read target file: %w", err)
 	}
 
 	modifiedContent := modifyFunc(content)
 	if !bytes.Equal(content, modifiedContent) {
 		if err := atomicReplaceFile(targetPath, modifiedContent); err != nil {
-			return fmt.Errorf("failed to apply initial modification: %w", err)
+			return nil, fmt.Errorf("failed to apply initial modification: %w", err)
 		}
 		log.Info(fmt.Sprintf("HBS template %s modified with JS file references.", targetPath))
 
@@ -335,14 +367,14 @@ func watchAndReplaceHBS(targetPath string, modifyFunc func([]byte) []byte) error
 
 	watcher, err := fsnotify.NewWatcher()
 	if err != nil {
-		return fmt.Errorf("failed to create watcher: %w", err)
+		return nil, fmt.Errorf("failed to create watcher: %w", err)
 	}
 
 	if err := watcher.Add(targetPath); err != nil {
 		if err := watcher.Close(); err != nil {
 			log.Error(err, "")
 		}
-		return fmt.Errorf("failed to add file to watcher: %w", err)
+		return nil, fmt.Errorf("failed to add file to watcher: %w", err)
 	}
 	log.Info(fmt.Sprintf("Watching HBS template: %s", targetPath))
 
@@ -383,5 +415,5 @@ func watchAndReplaceHBS(targetPath string, modifyFunc func([]byte) []byte) error
 		}
 	}()
 
-	return nil
+	return watcher, nil
 }
