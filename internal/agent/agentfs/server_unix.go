@@ -21,7 +21,7 @@ func (s *Server) abs(filename string) string {
 }
 
 func (s *Server) platformOpen(path string) (*FileHandle, error) {
-	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0)
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -33,6 +33,14 @@ func (s *Server) platformOpen(path string) (*FileHandle, error) {
 		return nil, err
 	}
 	isDir := (st.Mode & unix.S_IFMT) == unix.S_IFDIR
+	if isDir || st.Mode&unix.S_IFMT == unix.S_IFREG {
+		if err := unix.SetNonblock(fd, false); err != nil {
+			if cerr := unix.Close(fd); cerr != nil {
+				log.Debug("agentfs: OpenFile cleanup close error", "error", cerr, "path", path)
+			}
+			return nil, err
+		}
+	}
 	f := os.NewFile(uintptr(fd), path)
 	fh := NewFileHandle(f)
 	fh.fileSize = st.Size
