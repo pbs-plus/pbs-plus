@@ -286,13 +286,13 @@ func (b *restoreJob) agentExecute(ctx context.Context, idempotencyKey string) er
 		respMsg, statusErr = qSess.CallMessage(
 			timeoutCtx,
 			"target_status",
-			&fswire.TargetStatusReq{Drive: b.job.DestTarget.VolumeID},
+			&fswire.TargetStatusReq{Drive: b.job.DestTarget.VolumeID, Restore: true},
 		)
 	} else {
 		respMsg, statusErr = tSess.CallMessage(
 			timeoutCtx,
 			"target_status",
-			&fswire.TargetStatusReq{Drive: b.job.DestTarget.VolumeID},
+			&fswire.TargetStatusReq{Drive: b.job.DestTarget.VolumeID, Restore: true},
 		)
 	}
 	if statusErr != nil || !strings.HasPrefix(respMsg, "reachable") {

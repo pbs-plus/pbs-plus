@@ -124,6 +124,7 @@ dump_catalog() {
 latest_snapshot_value() {
 	local target="$1" job_id="$2"
 	docker exec pbs-plus-test curl -k -fsS -G "${PBS_API}/api2/json/d2d/restore/snapshots" \
+		-H "Authorization: PBSAPIToken=${PBS_TOKEN_ID}:${PBS_TOKEN_SECRET}" \
 		--data-urlencode "store=test" \
 		--data-urlencode "ns=${PBS_NS}" \
 		--data-urlencode "target=${target}" |

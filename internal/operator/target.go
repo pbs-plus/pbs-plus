@@ -41,15 +41,16 @@ const (
 
 // PVCInfo holds the cached state of an annotated PVC eligible for backup.
 type PVCInfo struct {
-	Namespace     string
-	Name          string
-	StorageClass  string
-	Phase         corev1.PersistentVolumeClaimPhase
-	AccessModes   []corev1.PersistentVolumeAccessMode
-	VolumeMode    corev1.PersistentVolumeMode
-	CapacityBytes uint64
-	UseSnapshot   bool
-	SnapshotClass string
+	Namespace       string
+	Name            string
+	StorageClass    string
+	Phase           corev1.PersistentVolumeClaimPhase
+	AccessModes     []corev1.PersistentVolumeAccessMode
+	VolumeMode      corev1.PersistentVolumeMode
+	CapacityBytes   uint64
+	UseSnapshot     bool
+	SnapshotClass   string
+	RestoreDisabled bool
 }
 
 // Key returns the "<namespace>/<name>" target identifier used as the PBS Plus drive ID.
@@ -420,6 +421,15 @@ func (t *TargetTracker) ListDrives() []fswire.DriveInfo {
 
 // CheckStatus evaluates whether a PVC or DatabaseBackupTarget drive is ready to be backed up.
 func (t *TargetTracker) CheckStatus(drive string) fswire.TargetDriveStatus {
+	return t.checkDriveStatus(drive, false)
+}
+
+// CheckRestoreStatus evaluates whether a PVC or DatabaseBackupTarget drive is ready to receive a restore.
+func (t *TargetTracker) CheckRestoreStatus(drive string) fswire.TargetDriveStatus {
+	return t.checkDriveStatus(drive, true)
+}
+
+func (t *TargetTracker) checkDriveStatus(drive string, restore bool) fswire.TargetDriveStatus {
 	if strings.HasPrefix(drive, "db/") {
 		dbInfo, ok := t.GetDatabaseTarget(drive)
 		if !ok {
@@ -432,6 +442,12 @@ func (t *TargetTracker) CheckStatus(drive string) fswire.TargetDriveStatus {
 			return fswire.TargetDriveStatus{
 				Reachable: new(false),
 				Message:   dbInfo.ValidationErr,
+			}
+		}
+		if restore && !dbInfo.RestoreEnabled {
+			return fswire.TargetDriveStatus{
+				Reachable: new(false),
+				Message:   "restore is disabled on DatabaseBackupTarget",
 			}
 		}
 		return fswire.TargetDriveStatus{
@@ -453,7 +469,13 @@ func (t *TargetTracker) CheckStatus(drive string) fswire.TargetDriveStatus {
 			Message:   "block volumeMode is not supported",
 		}
 	}
-	if info.Phase != corev1.ClaimBound {
+	if restore && info.RestoreDisabled {
+		return fswire.TargetDriveStatus{
+			Reachable: new(false),
+			Message:   fmt.Sprintf("PVC has %s=false annotation", RestoreAnnotation),
+		}
+	}
+	if info.Phase != corev1.ClaimBound && !(restore && info.Phase == corev1.ClaimPending) {
 		return fswire.TargetDriveStatus{
 			Reachable: new(false),
 			Message:   fmt.Sprintf("PVC phase is %s (must be Bound)", info.Phase),
@@ -486,15 +508,16 @@ func buildPVCInfo(pvc *corev1.PersistentVolumeClaim) PVCInfo {
 	accessModes := slices.Clone(pvc.Spec.AccessModes)
 
 	return PVCInfo{
-		Namespace:     pvc.Namespace,
-		Name:          pvc.Name,
-		StorageClass:  sc,
-		Phase:         pvc.Status.Phase,
-		AccessModes:   accessModes,
-		VolumeMode:    volMode,
-		CapacityBytes: capacity,
-		UseSnapshot:   requiresSnapshot(accessModes) || forceSnapshot,
-		SnapshotClass: strings.TrimSpace(pvc.Annotations[VolumeSnapshotClassAnnotation]),
+		Namespace:       pvc.Namespace,
+		Name:            pvc.Name,
+		StorageClass:    sc,
+		Phase:           pvc.Status.Phase,
+		AccessModes:     accessModes,
+		VolumeMode:      volMode,
+		CapacityBytes:   capacity,
+		UseSnapshot:     requiresSnapshot(accessModes) || forceSnapshot,
+		SnapshotClass:   strings.TrimSpace(pvc.Annotations[VolumeSnapshotClassAnnotation]),
+		RestoreDisabled: strings.EqualFold(strings.TrimSpace(pvc.Annotations[RestoreAnnotation]), "false"),
 	}
 }
 
@@ -512,5 +535,6 @@ func pvcInfoEqual(a, b PVCInfo) bool {
 		a.CapacityBytes == b.CapacityBytes &&
 		a.UseSnapshot == b.UseSnapshot &&
 		a.SnapshotClass == b.SnapshotClass &&
+		a.RestoreDisabled == b.RestoreDisabled &&
 		slices.Equal(a.AccessModes, b.AccessModes)
 }

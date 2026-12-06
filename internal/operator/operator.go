@@ -520,6 +520,9 @@ func buildOperatorRouter(
 			return arpc.Response{}, arpc.WrapError(err)
 		}
 		st := targets.CheckStatus(statusReq.Drive)
+		if statusReq.Restore {
+			st = targets.CheckRestoreStatus(statusReq.Drive)
+		}
 		if st.Reachable == nil || !*st.Reachable {
 			return arpc.Response{}, arpc.WrapError(errors.New(st.Message))
 		}

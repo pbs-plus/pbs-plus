@@ -437,8 +437,8 @@ func (m *SessionManager) startPVCRestore(ctx context.Context, drive string, req 
 	if strings.EqualFold(strings.TrimSpace(pvc.Annotations[RestoreAnnotation]), "false") {
 		return fmt.Errorf("PVC %s/%s has %s=false annotation", namespace, pvcName, RestoreAnnotation)
 	}
-	if pvc.Status.Phase != corev1.ClaimBound {
-		return fmt.Errorf("PVC %s/%s is in phase %s (must be Bound)", namespace, pvcName, pvc.Status.Phase)
+	if pvc.Status.Phase != corev1.ClaimBound && pvc.Status.Phase != corev1.ClaimPending {
+		return fmt.Errorf("PVC %s/%s is in phase %s (must be Bound or Pending)", namespace, pvcName, pvc.Status.Phase)
 	}
 	if pvc.Spec.VolumeMode != nil && *pvc.Spec.VolumeMode == corev1.PersistentVolumeBlock {
 		return fmt.Errorf("PVC %s/%s uses Block volumeMode which is not supported", namespace, pvcName)

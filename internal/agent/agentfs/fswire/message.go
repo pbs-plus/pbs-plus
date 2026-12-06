@@ -98,6 +98,7 @@ type (
 	TargetStatusReq struct {
 		Drive   string `cbor:"drive"`
 		Subpath string `cbor:"subpath,omitempty"`
+		Restore bool   `cbor:"restore,omitempty"`
 	}
 
 	TargetStatusBatchReq struct {

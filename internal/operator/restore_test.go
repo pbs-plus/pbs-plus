@@ -385,6 +385,77 @@ func TestSessionManagerStartRestoreRefusesInUseRWOPVCAndAllowsRWX(t *testing.T) 
 	if err := sm.CleanupRestore(ctx, "rs-rwx-ok"); err != nil {
 		t.Fatal(err)
 	}
+
+	// Pending WaitForFirstConsumer RWO PVC is allowed for restore.
+	pendingPVC := &corev1.PersistentVolumeClaim{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:        "rwo-fresh",
+			Namespace:   "app",
+			Annotations: map[string]string{BackupAnnotation: "true"},
+		},
+		Spec: corev1.PersistentVolumeClaimSpec{
+			AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+		},
+		Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimPending},
+	}
+	if _, err := cs.CoreV1().PersistentVolumeClaims("app").Create(ctx, pendingPVC, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	go markReadyOnCreate("rs-rwo-pending")
+	if err := sm.StartRestore(ctx, fswire.RestoreReq{RestoreID: "rs-rwo-pending", Drive: "app/rwo-fresh"}); err != nil {
+		t.Fatalf("expected Pending PVC restore allowed: %v", err)
+	}
+	if err := sm.CleanupRestore(ctx, "rs-rwo-pending"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestTargetTrackerCheckRestoreStatus(t *testing.T) {
+	tracker := NewTargetTracker(nil, nil)
+	tracker.pvcs["app/pending"] = buildPVCInfo(&corev1.PersistentVolumeClaim{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:        "pending",
+			Namespace:   "app",
+			Annotations: map[string]string{BackupAnnotation: "true"},
+		},
+		Spec: corev1.PersistentVolumeClaimSpec{
+			AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+		},
+		Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimPending},
+	})
+	tracker.pvcs["app/no-restore"] = buildPVCInfo(&corev1.PersistentVolumeClaim{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "no-restore",
+			Namespace: "app",
+			Annotations: map[string]string{
+				BackupAnnotation:  "true",
+				RestoreAnnotation: "false",
+			},
+		},
+		Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound},
+	})
+	tracker.dbTargets["db/app/locked-db"] = DatabaseTargetInfo{
+		Namespace:      "app",
+		Name:           "locked-db",
+		Engine:         DBEnginePostgreSQL,
+		Host:           "pg",
+		Port:           5432,
+		SecretName:     "pg-creds",
+		RestoreEnabled: false,
+	}
+
+	if st := tracker.CheckStatus("app/pending"); st.Reachable == nil || *st.Reachable {
+		t.Fatalf("expected backup CheckStatus to reject Pending PVC, got %+v", st)
+	}
+	if st := tracker.CheckRestoreStatus("app/pending"); st.Reachable == nil || !*st.Reachable {
+		t.Fatalf("expected CheckRestoreStatus to allow Pending PVC, got %+v", st)
+	}
+	if st := tracker.CheckRestoreStatus("app/no-restore"); st.Reachable == nil || *st.Reachable {
+		t.Fatalf("expected CheckRestoreStatus to reject opt-out PVC, got %+v", st)
+	}
+	if st := tracker.CheckRestoreStatus("db/app/locked-db"); st.Reachable == nil || *st.Reachable {
+		t.Fatalf("expected CheckRestoreStatus to reject DB target with restore disabled, got %+v", st)
+	}
 }
 
 func TestSessionManagerStartRestoreRejectsOptOutPVCAndDatabase(t *testing.T) {
