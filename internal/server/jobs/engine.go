@@ -363,7 +363,7 @@ func (w *WorkflowContext) Finalize(finalizer func(context.Context) error) error 
 	if finalizer == nil {
 		return errors.New("workflow finalizer is required")
 	}
-	_, err := w.activity(context.WithoutCancel(w.Context), "finalize", json.RawMessage(`{}`), func(ctx context.Context, _ ActivityInfo) (json.RawMessage, error) {
+	_, err := w.activityAt(context.WithoutCancel(w.Context), jobdb.FinalizePosition, "finalize", json.RawMessage(`{}`), func(ctx context.Context, _ ActivityInfo) (json.RawMessage, error) {
 		if err := finalizer(ctx); err != nil {
 			return nil, err
 		}
@@ -376,13 +376,20 @@ func (w *WorkflowContext) activity(ctx context.Context, name string, input json.
 	if activity == nil {
 		return nil, errors.New("workflow activity is required")
 	}
+	w.position++
+	return w.activityAt(ctx, w.position, name, input, activity)
+}
+
+func (w *WorkflowContext) activityAt(ctx context.Context, position int, name string, input json.RawMessage, activity Activity) (json.RawMessage, error) {
+	if activity == nil {
+		return nil, errors.New("workflow activity is required")
+	}
 	canonicalInput, err := canonicalJSON(input)
 	if err != nil {
 		return nil, err
 	}
 	hash := sha256.Sum256(canonicalInput)
-	w.position++
-	record, completed, err := w.db.StartActivity(ctx, w.Execution.ID, w.Execution.LeaseOwner, w.Execution.Attempt, w.position, name, hex.EncodeToString(hash[:]), time.Now())
+	record, completed, err := w.db.StartActivity(ctx, w.Execution.ID, w.Execution.LeaseOwner, w.Execution.Attempt, position, name, hex.EncodeToString(hash[:]), time.Now())
 	if err != nil {
 		return nil, err
 	}

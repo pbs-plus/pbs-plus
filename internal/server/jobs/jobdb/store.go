@@ -228,10 +228,7 @@ func (d *Store) ListExecutions(ctx context.Context, filter ListExecutionsFilter)
 	if limit > 200 {
 		limit = 200
 	}
-	offset := filter.Offset
-	if offset < 0 {
-		offset = 0
-	}
+	offset := max(filter.Offset, 0)
 
 	var clauses []string
 	var args []any
@@ -601,11 +598,14 @@ func (d *Store) Finish(ctx context.Context, id, owner string, attempt int, state
 	})
 }
 
+// FinalizePosition is the fixed replay slot of the failure finalizer, which can run after any activity.
+const FinalizePosition = -1
+
 // StartActivity returns the activity for (execution, name), starting it
 // unless it already completed; completed activities report done=true
 // with their persisted result.
 func (d *Store) StartActivity(ctx context.Context, executionID, owner string, attempt, position int, name, inputHash string, now time.Time) (Activity, bool, error) {
-	if executionID == "" || owner == "" || attempt < 1 || position < 1 || name == "" || inputHash == "" {
+	if executionID == "" || owner == "" || attempt < 1 || (position < 1 && position != FinalizePosition) || name == "" || inputHash == "" {
 		return Activity{}, false, errors.New("invalid activity")
 	}
 
@@ -652,7 +652,7 @@ func (d *Store) StartActivity(ctx context.Context, executionID, owner string, at
 		if row.InputHash != inputHash {
 			return fmt.Errorf("activity %q input changed", name)
 		}
-		if row.Position != int64(position) {
+		if row.Position != int64(position) && position != FinalizePosition {
 			return fmt.Errorf("workflow replay mismatch for activity %q: recorded position %d, got %d", name, row.Position, position)
 		}
 		activity = activityFromRow(row)
