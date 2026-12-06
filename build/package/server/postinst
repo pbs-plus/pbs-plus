@@ -53,7 +53,7 @@ if command -v systemctl >/dev/null 2>&1; then
   systemctl enable "${SERVICE_NAME}" || true
   # Trigger seamless draining reload when already active; fall back to restart
   # when upgrading from a version that does not support reload yet.
-  if systemctl is-active --quiet "${SERVICE_NAME}"; then
+  if systemctl is-active --quiet "${SERVICE_NAME}" && [ -S /var/run/pbs_plus_reload.sock ]; then
     systemctl reload "${SERVICE_NAME}" || systemctl restart "${SERVICE_NAME}" || true
   else
     systemctl restart "${SERVICE_NAME}" || true
