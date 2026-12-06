@@ -177,6 +177,30 @@ spec:
                               - type: integer
                               - type: string
                             x-kubernetes-int-or-string: true
+                restore:
+                  type: object
+                  properties:
+                    enabled:
+                      type: boolean
+                      default: true
+                    credentials:
+                      type: object
+                      required:
+                        - secretName
+                      properties:
+                        secretName:
+                          type: string
+                          minLength: 1
+                        username:
+                          type: string
+                        usernameKey:
+                          type: string
+                        passwordKey:
+                          type: string
+                    timeoutSeconds:
+                      type: integer
+                      minimum: 60
+                      maximum: 86400
             status:
               type: object
               properties:
@@ -193,6 +217,11 @@ spec:
                   type: string
                   format: date-time
                 lastBackupStatus:
+                  type: string
+                lastRestoreTime:
+                  type: string
+                  format: date-time
+                lastRestoreStatus:
                   type: string
                 lastClientVersion:
                   type: string

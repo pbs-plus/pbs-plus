@@ -121,6 +121,82 @@ dump_catalog() {
 		pbs-plus-test proxmox-backup-client catalog dump "host/${job_id}/${snap}" --ns "$PBS_NS" 2>&1
 }
 
+latest_snapshot_value() {
+	local target="$1" job_id="$2"
+	docker exec pbs-plus-test curl -k -fsS -G "${PBS_API}/api2/json/d2d/restore/snapshots" \
+		--data-urlencode "store=test" \
+		--data-urlencode "ns=${PBS_NS}" \
+		--data-urlencode "target=${target}" |
+		jq -r --arg id "$job_id" '[.data[]? | select(."backup-id" == $id)] | first | .value // empty'
+}
+
+create_restore_job() {
+	local job_id="$1" snapshot="$2" dest_target="$3"
+	shift 3
+	local resp
+	resp=$(api_post "/api2/extjs/config/disk-restore" \
+		--data-urlencode "id=${job_id}" \
+		--data-urlencode "store=test" \
+		--data-urlencode "ns=${PBS_NS}" \
+		--data-urlencode "snapshot=${snapshot}" \
+		--data-urlencode "dest-target=${dest_target}" \
+		"$@")
+	jq -e '.success == true' <<<"$resp" >/dev/null || die "failed creating restore job $job_id: $resp"
+}
+
+restore_poll_state() {
+	local job_id="$1" prev_upid="$2"
+	local resp upid state job_status
+	resp=$(api_get "/api2/json/d2d/restore")
+	upid=$(jq -r --arg id "$job_id" '.data[]? | select(.id == $id) | ."last-run-upid" // empty' <<<"$resp")
+	state=$(jq -r --arg id "$job_id" '.data[]? | select(.id == $id) | ."last-run-state" // empty' <<<"$resp")
+	job_status=$(jq -r --arg id "$job_id" '.data[]? | select(.id == $id) | .job_status // empty' <<<"$resp")
+	if [ -n "$upid" ] && [ "$upid" != "$prev_upid" ]; then
+		if [ "$job_status" = "running" ] || [[ "$state" == QUEUED:* ]] || [[ "$state" == RUNNING:* ]]; then
+			return 1
+		fi
+		if [ -n "$state" ] && [ "$state" != "unknown" ]; then
+			printf '%s' "$state"
+			return 0
+		fi
+	fi
+	return 1
+}
+
+restore_succeeded() {
+	local state
+	state=$(restore_poll_state "$1" "$2") || return 1
+	[ "$state" = "OK" ] || die "restore job $1 finished with state: $state"
+	return 0
+}
+
+restore_failed() {
+	local state
+	state=$(restore_poll_state "$1" "$2") || return 1
+	[ "$state" != "OK" ] || die "expected restore job $1 to fail, but finished with OK"
+	return 0
+}
+
+run_and_wait_restore() {
+	local job_id="$1"
+	local prev_upid encoded_job resp
+	prev_upid=$(api_get "/api2/json/d2d/restore" | jq -r --arg id "$job_id" '.data[]? | select(.id == $id) | ."last-run-upid" // empty')
+	encoded_job=$(printf '%s' "$job_id" | base64 -w0)
+	resp=$(api_post "/api2/extjs/d2d/restore?job=${encoded_job}")
+	jq -e '.success == true' <<<"$resp" >/dev/null || die "failed starting restore job $job_id: $resp"
+	wait_for "restore job $job_id completed with OK" "$TIMEOUT_SECONDS" restore_succeeded "$job_id" "$prev_upid"
+}
+
+run_and_expect_restore_fail() {
+	local job_id="$1"
+	local prev_upid encoded_job resp
+	prev_upid=$(api_get "/api2/json/d2d/restore" | jq -r --arg id "$job_id" '.data[]? | select(.id == $id) | ."last-run-upid" // empty')
+	encoded_job=$(printf '%s' "$job_id" | base64 -w0)
+	resp=$(api_post "/api2/extjs/d2d/restore?job=${encoded_job}")
+	jq -e '.success == true' <<<"$resp" >/dev/null || die "failed starting restore job $job_id: $resp"
+	wait_for "restore job $job_id rejected as expected" "$TIMEOUT_SECONDS" restore_failed "$job_id" "$prev_upid"
+}
+
 no_orphans() {
 	local pods pvcs snaps
 	pods=$(kubectl -n test-app get pods -l app.kubernetes.io/managed-by=pbs-plus-operator -o name)
@@ -610,7 +686,119 @@ done
 echo "  PASS: PostgreSQL (bundled + custom strict image) and MariaDB database backups succeeded"
 assert_no_orphans
 
-log_step "10. Verify operator restarts cleanly from persisted cert Secret without bootstrap Secret"
+log_step "10. PVC and Database restores"
+# 10a. Verify in-use RWO PVC restore is refused while writer pod mounts rwo-data.
+RWO_SNAP_VAL=$(latest_snapshot_value "$RWO_TARGET" "$RWO_JOB_ID")
+[ -n "$RWO_SNAP_VAL" ] || die "expected snapshot value for $RWO_JOB_ID"
+create_restore_job "k8s-rs-rwo-inuse" "$RWO_SNAP_VAL" "$RWO_TARGET" \
+	--data-urlencode "src-path=/" \
+	--data-urlencode "dest-subpath=" \
+	--data-urlencode "mode=2"
+run_and_expect_restore_fail "k8s-rs-rwo-inuse"
+assert_no_orphans
+
+# 10b. Restore RWO snapshot into a fresh unused RWO PVC and verify file contents.
+cat <<'EOF' | kubectl apply -f -
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: rwo-restore-target
+  namespace: test-app
+  annotations:
+    pbs-plus.io/backup: "true"
+spec:
+  accessModes: ["ReadWriteOnce"]
+  storageClassName: csi-hostpath-sc
+  resources:
+    requests:
+      storage: 128Mi
+EOF
+
+RWO_RESTORE_TARGET="kind-e2e - test-app/rwo-restore-target"
+wait_for "target '${RWO_RESTORE_TARGET}' registered in PBS Plus" 60 target_ready "$RWO_RESTORE_TARGET"
+create_restore_job "k8s-rs-rwo-fresh" "$RWO_SNAP_VAL" "$RWO_RESTORE_TARGET" \
+	--data-urlencode "src-path=/" \
+	--data-urlencode "dest-subpath=" \
+	--data-urlencode "mode=2"
+run_and_wait_restore "k8s-rs-rwo-fresh"
+assert_no_orphans
+
+cat <<'EOF' | kubectl apply -f -
+apiVersion: v1
+kind: Pod
+metadata:
+  name: rwo-restore-reader
+  namespace: test-app
+spec:
+  restartPolicy: Never
+  containers:
+    - name: reader
+      image: busybox:1.36
+      command: ["sh", "-c", "sleep 300"]
+      volumeMounts:
+        - name: data
+          mountPath: /data
+  volumes:
+    - name: data
+      persistentVolumeClaim:
+        claimName: rwo-restore-target
+EOF
+kubectl -n test-app wait --for=condition=Ready pod/rwo-restore-reader --timeout=90s
+HELLO_OUT=$(kubectl -n test-app exec rwo-restore-reader -- cat /data/hello.txt)
+SECRET_OUT=$(kubectl -n test-app exec rwo-restore-reader -- cat /data/restricted/secret.txt)
+[ -n "$HELLO_OUT" ] || die "restored /data/hello.txt is empty"
+[ -n "$SECRET_OUT" ] || die "restored /data/restricted/secret.txt is empty"
+kubectl -n test-app delete pod rwo-restore-reader --wait=true
+echo "  PASS: restored RWO snapshot into fresh PVC and verified contents"
+
+# 10c. Restore RWX snapshot directly to subpath while writer pod runs.
+RWX_SNAP_VAL=$(latest_snapshot_value "$RWX_TARGET" "$RWX_JOB_ID")
+[ -n "$RWX_SNAP_VAL" ] || die "expected snapshot value for $RWX_JOB_ID"
+create_restore_job "k8s-rs-rwx-sub" "$RWX_SNAP_VAL" "$RWX_TARGET" \
+	--data-urlencode "src-path=/" \
+	--data-urlencode "dest-subpath=restored" \
+	--data-urlencode "mode=2"
+run_and_wait_restore "k8s-rs-rwx-sub"
+kubectl -n test-app exec rwx-writer -- test -f /data/restored/rwx-hello.txt \
+	|| die "expected /data/restored/rwx-hello.txt after RWX restore"
+echo "  PASS: restored RWX snapshot into subpath /restored"
+assert_no_orphans
+
+# 10d. Restore PostgreSQL snapshot into appdb_restored via DatabaseBackupTarget.
+PG_SNAP_VAL=$(latest_snapshot_value "$PG_STRICT_TARGET" "$PG_STRICT_JOB")
+[ -n "$PG_SNAP_VAL" ] || die "expected snapshot value for $PG_STRICT_JOB"
+create_restore_job "k8s-rs-pg" "$PG_SNAP_VAL" "$PG_STRICT_TARGET" \
+	--data-urlencode "destination_database=appdb_restored" \
+	--data-urlencode "replace_existing=true"
+run_and_wait_restore "k8s-rs-pg"
+PG_VAL=$(kubectl -n test-app exec deployment/pg-test -- psql -U postgres -d appdb_restored -tAc "SELECT val FROM items WHERE id = 1;" | tr -d '[:space:]')
+[ "$PG_VAL" = "pg-e2e-ok" ] || die "expected pg-e2e-ok in appdb_restored, got: $PG_VAL"
+
+# 10e. Restore MariaDB database from server snapshot into appdb_restored.
+MDB_SNAP_VAL=$(latest_snapshot_value "$MDB_SERVER_TARGET" "$MDB_SERVER_JOB")
+[ -n "$MDB_SNAP_VAL" ] || die "expected snapshot value for $MDB_SERVER_JOB"
+create_restore_job "k8s-rs-mdb" "$MDB_SNAP_VAL" "$MDB_SERVER_TARGET" \
+	--data-urlencode "source_database=appdb" \
+	--data-urlencode "destination_database=appdb_restored" \
+	--data-urlencode "replace_existing=true"
+run_and_wait_restore "k8s-rs-mdb"
+MDB_VAL=$(kubectl -n test-app exec deployment/mariadb-test -- mariadb -uroot -pmdbpass123 -NBe "SELECT val FROM items WHERE id = 1;" appdb_restored | tr -d '[:space:]')
+[ "$MDB_VAL" = "mariadb-e2e-ok" ] || die "expected mariadb-e2e-ok in appdb_restored, got: $MDB_VAL"
+
+dbtarget_restore_succeeded() {
+	local cr="$1"
+	local status_val
+	status_val=$(kubectl -n test-app get dbtarget "$cr" -o jsonpath='{.status.ready}:{.status.lastRestoreStatus}')
+	[ "$status_val" = "true:Succeeded" ]
+}
+
+for cr in pg-strict mariadb-server; do
+	wait_for "dbtarget ${cr} restore status true:Succeeded" 30 dbtarget_restore_succeeded "$cr"
+done
+echo "  PASS: PostgreSQL and MariaDB DatabaseBackupTarget restores succeeded"
+assert_no_orphans
+
+log_step "11. Verify operator restarts cleanly from persisted cert Secret without bootstrap Secret"
 kubectl -n pbs-plus-operator delete secret pbs-plus-bootstrap
 kubectl -n pbs-plus-operator rollout restart deployment/pbs-plus-operator
 kubectl -n pbs-plus-operator rollout status deployment/pbs-plus-operator --timeout=120s

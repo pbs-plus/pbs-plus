@@ -267,6 +267,16 @@ func (o *Operator) runController(ctx context.Context) error {
 	sessions.ConfigureDatabase(targets.GetDatabaseTarget, func(statusCtx context.Context, d DatabaseTargetInfo, status, msg string) {
 		updateDBStatus(statusCtx, d, status, msg)
 	})
+	sessions.ConfigureDatabaseRestore(func(statusCtx context.Context, d DatabaseTargetInfo, status, msg string) {
+		var lastTime *time.Time
+		if status == "Succeeded" || status == "Failed" {
+			now := time.Now().UTC()
+			lastTime = &now
+		}
+		if sErr := UpdateDatabaseTargetRestoreStatus(statusCtx, o.config.DynamicClient, d, o.config.ClusterName, status, lastTime, msg); sErr != nil {
+			log.Warn("failed updating DatabaseBackupTarget restore status", "target", d.Key(), "error", sErr.Error())
+		}
+	})
 
 	synced := []cache.InformerSynced{pvcInformer.Informer().HasSynced}
 	var dynFactory dynamicinformer.DynamicSharedInformerFactory
@@ -574,8 +584,40 @@ func buildOperatorRouter(
 		return arpc.Response{Status: 200, Message: "success"}, nil
 	})
 
-	router.Handle("restore", func(_ *arpc.Request) (arpc.Response, error) {
-		return arpc.Response{}, arpc.WrapError(errors.New("restore is not yet supported by the kubernetes operator"))
+	router.Handle("restore", func(req *arpc.Request) (arpc.Response, error) {
+		var restoreReq fswire.RestoreReq
+		if err := cbor.Unmarshal(req.Payload, &restoreReq); err != nil {
+			return arpc.Response{}, arpc.WrapError(err)
+		}
+		timeout := 4*time.Minute + 45*time.Second
+		drive := deriveRestoreDrive(restoreReq.Drive, restoreReq.DestPath)
+		if strings.HasPrefix(drive, "db/") {
+			timeout = time.Duration(defaultDBTimeoutSeconds) * time.Second
+			if dbTarget, ok := targets.GetDatabaseTarget(drive); ok && dbTarget.RestoreTimeoutSeconds > 0 {
+				timeout = time.Duration(dbTarget.RestoreTimeoutSeconds) * time.Second
+			}
+		}
+		callCtx, cancel := context.WithTimeout(opCtx, timeout)
+		defer cancel()
+		if err := sessions.StartRestore(callCtx, restoreReq); err != nil {
+			log.Error(err, "failed starting restore session", "restoreID", restoreReq.RestoreID, "drive", drive)
+			return arpc.Response{}, arpc.WrapError(err)
+		}
+		return arpc.Response{Status: 200, Message: "success"}, nil
+	})
+
+	router.Handle("cleanup_restore", func(req *arpc.Request) (arpc.Response, error) {
+		var closeReq fswire.RestoreCloseReq
+		if err := cbor.Unmarshal(req.Payload, &closeReq); err != nil {
+			return arpc.Response{}, arpc.WrapError(err)
+		}
+		cleanCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if err := sessions.CleanupRestore(cleanCtx, closeReq.RestoreID); err != nil {
+			log.Error(err, "failed cleaning up restore session", "restoreID", closeReq.RestoreID)
+			return arpc.Response{}, arpc.WrapError(err)
+		}
+		return arpc.Response{Status: 200, Message: "success"}, nil
 	})
 
 	router.Handle("filetree", func(_ *arpc.Request) (arpc.Response, error) {

@@ -1,6 +1,6 @@
 # Kubernetes Operator
 
-The PBS Plus Kubernetes Operator registers your Kubernetes cluster as a single PBS Plus agent and backs up annotated PersistentVolumeClaims (PVCs) on demand using ephemeral worker pods and fresh CSI `VolumeSnapshot`s.
+The PBS Plus Kubernetes Operator registers your Kubernetes cluster as a single PBS Plus agent and performs on-demand backups and restores for annotated PersistentVolumeClaims (PVCs) and `DatabaseBackupTarget` CRs using ephemeral worker pods and fresh CSI `VolumeSnapshot`s.
 
 ## How It Works
 
@@ -12,8 +12,7 @@ The PBS Plus Kubernetes Operator registers your Kubernetes cluster as a single P
    - For **ReadWriteMany (RWX)** PVCs (without `pbs-plus.io/snapshot=true`), the worker pod mounts the PVC directly read-only at `/backup`.
    - The worker pod authenticates to the operator's internal TLS relay (`:9443`) using a bound Kubernetes Projected ServiceAccount Token (verified via `TokenReview`). The operator bridges the stream to PBS Plus `:8008` using its own mTLS certificate, so credentials never leave `pbs-plus-operator` and worker pods do not need direct egress to PBS Plus.
 5. When the backup finishes (or fails), the operator deletes the worker pod, restored PVC, and `VolumeSnapshot`. An orphan sweeper also cleans up leftover resources after crashes.
-
-> **Note:** The current redesign focuses on backup-only workflows. On-demand restore support is planned as a follow-up.
+6. Restores are also executed on demand via ephemeral worker pods using the same mTLS relay and bound ServiceAccount token flow.
 
 ## Prerequisites
 
@@ -93,7 +92,7 @@ kubectl annotate pvc my-pvc -n my-namespace pbs-plus.io/backup-
 
 ## Database Backups (`DatabaseBackupTarget` CRD)
 
-The operator supports logical backups for **PostgreSQL**, **MySQL**, and **MariaDB** via the namespaced `DatabaseBackupTarget` (`dbtarget` / `dbtargets`) CRD in `pbs-plus.io/v1alpha1`. Database restore via the operator is not yet implemented (backup-only scope).
+The operator supports logical backups and restores for **PostgreSQL**, **MySQL**, and **MariaDB** via the namespaced `DatabaseBackupTarget` (`dbtarget` / `dbtargets`) CRD in `pbs-plus.io/v1alpha1`.
 
 ### Installation & Security Model
 
@@ -210,6 +209,28 @@ spec:
     size: 200Gi
 ```
 
+## Restoring PVCs & Databases
+
+Both PVC targets and `DatabaseBackupTarget` CRs support on-demand restores triggered from PBS Plus (or `/api2/extjs/config/disk-restore` + `/api2/extjs/d2d/restore`). Restores are enabled by default on tracked targets.
+
+### Restoring PVCs
+
+- **ReadWriteOnce (RWO) / ReadWriteOncePod (RWOP) safety:** Before scheduling a restore worker for an RWO/RWOP PVC, the operator checks active (non-`Succeeded`, non-`Failed`) pods in that namespace. If any active pod mounts the PVC, the restore is refused with an error naming those pods so workloads are never corrupted. Either scale down the workload temporarily or create a new annotated target PVC (`pbs-plus.io/backup=true`) and restore into it.
+- **ReadWriteMany (RWX):** Mounted read-write directly by the ephemeral restore worker pod.
+- **Subpaths & restore modes:** Set **Path to restore** (`src-path`), **Path to destination** (`dest-subpath`), and **Restore Mode** (`Normal`, `Zipped`, or `No Attributes`) just as on standard PBS Plus filesystem targets.
+- **Opt-out:** Annotate a PVC with `pbs-plus.io/restore=false` to block all restores to that PVC while keeping backups active.
+
+### Restoring Databases
+
+- In PBS Plus **Restore Jobs** (and `POST /api2/extjs/config/disk-restore`), Kubernetes `db/<namespace>/<name>` targets expose:
+  - **Source Database:** single database to extract from a `scope: server` snapshot (leave blank for full-server restore).
+  - **Destination Database:** target database name (defaults to source database, or `spec.backup.database` for single-database targets).
+  - **Replace Existing:** required confirmation for whole-server restores or overwriting existing databases.
+- Snapshot filtering in PBS Plus automatically matches Kubernetes database targets with compatible engine snapshots (`postgresql` with `postgresql`; `mysql`/`mariadb` with `mysql`/`mariadb`).
+- **Separate restore credentials (`spec.restore.credentials`):** Backup credentials can use a least-privilege read-only database role (`spec.credentials`), while restores use a separate Secret specified under `spec.restore.credentials` (falls back to `spec.credentials` if omitted).
+- **Version compatibility:** Restores honor the target's `spec.client.image` and `spec.client.versionPolicy` (`bestEffort` or `strict`).
+- **Opt-out & timeouts:** Set `spec.restore.enabled: false` on a `DatabaseBackupTarget` to disallow restores, or `spec.restore.timeoutSeconds` to override `spec.backup.timeoutSeconds`. Restore outcomes are recorded in `status.lastRestoreStatus` and `status.lastRestoreTime`.
+
 ## Configuration
 
 ### PVC Annotations
@@ -217,6 +238,7 @@ spec:
 | Annotation                        | Description                                                               |
 | --------------------------------- | ------------------------------------------------------------------------- |
 | `pbs-plus.io/backup=true`         | Required: registers this PVC as a PBS Plus target                         |
+| `pbs-plus.io/restore=false`       | Optional: reject restore jobs targeting this PVC while allowing backups   |
 | `pbs-plus.io/snapshot=true`       | Optional: force snapshot mode (always enabled for RWO/RWOP, opt-in RWX)   |
 | `pbs-plus.io/volumesnapshotclass` | Optional: override the `VolumeSnapshotClass` for this PVC                 |
 

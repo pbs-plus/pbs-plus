@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -20,8 +21,16 @@ import (
 	"k8s.io/client-go/kubernetes"
 )
 
+const restoreKeyPrefix = "restore:"
+
+func restoreSessionKey(id string) string {
+	return restoreKeyPrefix + id
+}
+
 type backupSession struct {
 	backupID        string
+	restoreID       string
+	isRestore       bool
 	sessionHash     string
 	namespace       string
 	originalPVCName string
@@ -70,14 +79,15 @@ func (s *backupSession) closeBridge() {
 	}
 }
 
-// SessionManager coordinates on-demand backup sessions, worker readiness, cleanup, and orphan sweeping.
+// SessionManager coordinates on-demand backup and restore sessions, worker readiness, cleanup, and orphan sweeping.
 type SessionManager struct {
-	clientset       kubernetes.Interface
-	snapshotMgr     *SnapshotManager
-	workerCfg       func() WorkerPodConfig
-	podPollInterval time.Duration
-	dbLookup        func(string) (DatabaseTargetInfo, bool)
-	onDBStatus      func(context.Context, DatabaseTargetInfo, string, string)
+	clientset         kubernetes.Interface
+	snapshotMgr       *SnapshotManager
+	workerCfg         func() WorkerPodConfig
+	podPollInterval   time.Duration
+	dbLookup          func(string) (DatabaseTargetInfo, bool)
+	onDBStatus        func(context.Context, DatabaseTargetInfo, string, string)
+	onDBRestoreStatus func(context.Context, DatabaseTargetInfo, string, string)
 
 	mu       sync.Mutex
 	sessions map[string]*backupSession
@@ -104,6 +114,13 @@ func (m *SessionManager) ConfigureDatabase(
 ) {
 	m.dbLookup = dbLookup
 	m.onDBStatus = onDBStatus
+}
+
+// ConfigureDatabaseRestore attaches the database target restore CRD status callback.
+func (m *SessionManager) ConfigureDatabaseRestore(
+	onDBRestoreStatus func(context.Context, DatabaseTargetInfo, string, string),
+) {
+	m.onDBRestoreStatus = onDBRestoreStatus
 }
 
 // ActiveCount returns the number of currently active backup sessions.
@@ -274,7 +291,7 @@ func (m *SessionManager) startDatabaseBackup(ctx context.Context, req fswire.Bac
 	}()
 
 	if dbTarget.StagingStorageClass != "" {
-		pvcName, pvcErr := m.createDBStagingPVC(ctx, dbTarget, sessionHash, req.BackupID)
+		pvcName, pvcErr := m.createDBStagingPVC(ctx, dbTarget, sessionHash, "backup-pvc", BackupIDAnnotation, "pbs-pvc-", req.BackupID)
 		if pvcErr != nil {
 			startErr = pvcErr
 			return "", pvcErr
@@ -317,12 +334,12 @@ func (m *SessionManager) startDatabaseBackup(ctx context.Context, req fswire.Bac
 	return "database", nil
 }
 
-func (m *SessionManager) createDBStagingPVC(ctx context.Context, dbTarget DatabaseTargetInfo, sessionHash, backupID string) (string, error) {
+func (m *SessionManager) createDBStagingPVC(ctx context.Context, dbTarget DatabaseTargetInfo, sessionHash, component, idAnnotation, prefix, jobID string) (string, error) {
 	qty, err := resource.ParseQuantity(dbTarget.StagingSize)
 	if err != nil {
 		return "", fmt.Errorf("parse staging PVC size %q: %w", dbTarget.StagingSize, err)
 	}
-	pvcName := fmt.Sprintf("pbs-pvc-%s", sessionHash)
+	pvcName := fmt.Sprintf("%s%s", prefix, sessionHash)
 	sc := dbTarget.StagingStorageClass
 	pvc := &corev1.PersistentVolumeClaim{
 		ObjectMeta: metav1.ObjectMeta{
@@ -330,11 +347,11 @@ func (m *SessionManager) createDBStagingPVC(ctx context.Context, dbTarget Databa
 			Namespace: dbTarget.Namespace,
 			Labels: map[string]string{
 				ManagedByLabel: ManagedByValue,
-				ComponentLabel: "backup-pvc",
+				ComponentLabel: component,
 				SessionLabel:   sessionHash,
 			},
 			Annotations: map[string]string{
-				BackupIDAnnotation:       backupID,
+				idAnnotation:             jobID,
 				DatabaseTargetAnnotation: dbTarget.Namespace + "/" + dbTarget.Name,
 				SessionCreatedAnnotation: time.Now().UTC().Format(time.RFC3339),
 			},
@@ -355,13 +372,403 @@ func (m *SessionManager) createDBStagingPVC(ctx context.Context, dbTarget Databa
 	return pvcName, nil
 }
 
-// AuthorizeWorker implements RelaySessionLookup. It verifies that the authenticated pod matches the active session.
-func (m *SessionManager) AuthorizeWorker(ctx context.Context, backupID string, id VerifiedWorkerIdentity) error {
+// StartRestore prepares a PVC or DatabaseBackupTarget restore worker Pod and waits for its relay stream.
+func (m *SessionManager) StartRestore(ctx context.Context, req fswire.RestoreReq) error {
+	if strings.TrimSpace(req.RestoreID) == "" {
+		return errors.New("restore ID is required")
+	}
+	drive := deriveRestoreDrive(req.Drive, req.DestPath)
+	if strings.HasPrefix(drive, "db/") {
+		return m.startDatabaseRestore(ctx, drive, req)
+	}
+	return m.startPVCRestore(ctx, drive, req)
+}
+
+func deriveRestoreDrive(drive, destPath string) string {
+	drive = strings.TrimSpace(drive)
+	if drive != "" {
+		return strings.Trim(drive, "/")
+	}
+	cleaned := strings.Trim(filepath.ToSlash(strings.TrimSpace(destPath)), "/")
+	if cleaned == "" {
+		return ""
+	}
+	parts := strings.Split(cleaned, "/")
+	if parts[0] == "db" && len(parts) >= 3 {
+		return strings.Join(parts[:3], "/")
+	}
+	if len(parts) >= 2 {
+		return strings.Join(parts[:2], "/")
+	}
+	return cleaned
+}
+
+func cleanRestoreSubpath(subpath string) (string, error) {
+	s := strings.ReplaceAll(strings.TrimSpace(subpath), "\\", "/")
+	s = strings.Trim(s, "/")
+	if s == "" {
+		return "", nil
+	}
+	for seg := range strings.SplitSeq(s, "/") {
+		if seg == ".." {
+			return "", fmt.Errorf("invalid restore subpath %q: path traversal is not allowed", subpath)
+		}
+	}
+	return filepath.ToSlash(filepath.Clean(s)), nil
+}
+
+func (m *SessionManager) startPVCRestore(ctx context.Context, drive string, req fswire.RestoreReq) error {
+	namespace, pvcName, ok := strings.Cut(drive, "/")
+	if !ok || namespace == "" || pvcName == "" {
+		return fmt.Errorf("invalid Kubernetes restore target identifier %q", drive)
+	}
+	destSubpath, err := cleanRestoreSubpath(req.Subpath)
+	if err != nil {
+		return err
+	}
+
+	pvc, err := m.clientset.CoreV1().PersistentVolumeClaims(namespace).Get(ctx, pvcName, metav1.GetOptions{})
+	if err != nil {
+		return fmt.Errorf("get PVC %s/%s: %w", namespace, pvcName, err)
+	}
+	if pvc.Annotations[BackupAnnotation] != "true" {
+		return fmt.Errorf("PVC %s/%s does not have %s=true annotation", namespace, pvcName, BackupAnnotation)
+	}
+	if strings.EqualFold(strings.TrimSpace(pvc.Annotations[RestoreAnnotation]), "false") {
+		return fmt.Errorf("PVC %s/%s has %s=false annotation", namespace, pvcName, RestoreAnnotation)
+	}
+	if pvc.Status.Phase != corev1.ClaimBound {
+		return fmt.Errorf("PVC %s/%s is in phase %s (must be Bound)", namespace, pvcName, pvc.Status.Phase)
+	}
+	if pvc.Spec.VolumeMode != nil && *pvc.Spec.VolumeMode == corev1.PersistentVolumeBlock {
+		return fmt.Errorf("PVC %s/%s uses Block volumeMode which is not supported", namespace, pvcName)
+	}
+	if requiresSnapshot(pvc.Spec.AccessModes) {
+		if err := checkPVCNotMounted(ctx, m.clientset, namespace, pvcName); err != nil {
+			return err
+		}
+	}
+
+	sessionKey := restoreSessionKey(req.RestoreID)
+	sessionHash, err := newSessionHash(req.RestoreID, drive)
+	if err != nil {
+		return fmt.Errorf("generate session hash: %w", err)
+	}
+
+	sess := &backupSession{
+		restoreID:       req.RestoreID,
+		isRestore:       true,
+		sessionHash:     sessionHash,
+		namespace:       namespace,
+		originalPVCName: pvcName,
+		podCreatedCh:    make(chan struct{}),
+		readyCh:         make(chan struct{}),
+	}
+
 	m.mu.Lock()
-	sess, ok := m.sessions[backupID]
+	if _, exists := m.sessions[sessionKey]; exists {
+		m.mu.Unlock()
+		return fmt.Errorf("restore session %s is already active", req.RestoreID)
+	}
+	m.sessions[sessionKey] = sess
+	m.mu.Unlock()
+
+	success := false
+	defer func() {
+		if !success {
+			cleanupCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			if cerr := m.CleanupRestore(cleanupCtx, req.RestoreID); cerr != nil {
+				log.Error(cerr, "failed rolling back PVC restore session", "restoreID", req.RestoreID)
+			}
+		}
+	}()
+
+	podSpec := BuildPVCRestoreWorkerPod(m.workerCfg(), PVCRestoreWorkerPodOptions{
+		Namespace:   namespace,
+		PVCName:     pvcName,
+		RestoreID:   req.RestoreID,
+		SessionHash: sessionHash,
+		SrcPath:     req.SrcPath,
+		DestSubpath: destSubpath,
+		RestoreMode: req.Mode,
+	})
+
+	createdPod, err := m.clientset.CoreV1().Pods(namespace).Create(ctx, podSpec, metav1.CreateOptions{})
+	if err != nil {
+		return fmt.Errorf("create restore worker pod %s/%s: %w", namespace, podSpec.Name, err)
+	}
+	sess.setPod(createdPod.Name, string(createdPod.UID))
+
+	log.Info("created ephemeral PVC restore worker pod",
+		"pod", namespace+"/"+createdPod.Name,
+		"pvc", namespace+"/"+pvcName,
+		"subpath", destSubpath,
+		"restoreID", req.RestoreID)
+
+	if err := m.waitForWorkerReady(ctx, sess); err != nil {
+		return err
+	}
+
+	success = true
+	return nil
+}
+
+func checkPVCNotMounted(ctx context.Context, clientset kubernetes.Interface, namespace, pvcName string) error {
+	pods, err := clientset.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return fmt.Errorf("list pods in %s checking PVC %s usage: %w", namespace, pvcName, err)
+	}
+	var inUseBy []string
+	for _, pod := range pods.Items {
+		if pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed {
+			continue
+		}
+		for _, vol := range pod.Spec.Volumes {
+			if vol.PersistentVolumeClaim != nil && vol.PersistentVolumeClaim.ClaimName == pvcName {
+				inUseBy = append(inUseBy, pod.Name)
+				break
+			}
+		}
+	}
+	if len(inUseBy) > 0 {
+		return fmt.Errorf("cannot restore RWO/RWOP PVC %s/%s while mounted by active pod(s): %s; scale down those pods or restore into an unused PVC",
+			namespace, pvcName, strings.Join(inUseBy, ", "))
+	}
+	return nil
+}
+
+func (m *SessionManager) startDatabaseRestore(ctx context.Context, drive string, req fswire.RestoreReq) error {
+	if m.dbLookup == nil {
+		return errors.New("database targets are not configured")
+	}
+	dbTarget, ok := m.dbLookup(drive)
+	if !ok {
+		return fmt.Errorf("database target %q not found", drive)
+	}
+	if dbTarget.ValidationErr != "" {
+		return fmt.Errorf("database target %s is invalid: %s", drive, dbTarget.ValidationErr)
+	}
+	if !dbTarget.RestoreEnabled {
+		return fmt.Errorf("restore is disabled on DatabaseBackupTarget %s", drive)
+	}
+
+	srcDB := strings.TrimSpace(req.SourceDatabase)
+	destDB := strings.TrimSpace(req.DestinationDatabase)
+	if srcDB == "" && destDB == "" && dbTarget.Scope == "database" && dbTarget.Database != "" {
+		destDB = dbTarget.Database
+	}
+
+	sessionKey := restoreSessionKey(req.RestoreID)
+	sessionHash, err := newSessionHash(req.RestoreID, drive)
+	if err != nil {
+		return fmt.Errorf("generate session hash: %w", err)
+	}
+
+	sess := &backupSession{
+		restoreID:    req.RestoreID,
+		isRestore:    true,
+		sessionHash:  sessionHash,
+		namespace:    dbTarget.Namespace,
+		isDatabase:   true,
+		dbTarget:     dbTarget,
+		podCreatedCh: make(chan struct{}),
+		readyCh:      make(chan struct{}),
+	}
+
+	m.mu.Lock()
+	if _, exists := m.sessions[sessionKey]; exists {
+		m.mu.Unlock()
+		return fmt.Errorf("restore session %s is already active", req.RestoreID)
+	}
+	m.sessions[sessionKey] = sess
+	m.mu.Unlock()
+
+	var startErr error
+	success := false
+	defer func() {
+		if !success {
+			if startErr != nil {
+				sess.mu.Lock()
+				sess.outcomeErr = startErr.Error()
+				sess.mu.Unlock()
+			}
+			cleanupCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			if cerr := m.CleanupRestore(cleanupCtx, req.RestoreID); cerr != nil {
+				log.Error(cerr, "failed rolling back database restore session", "restoreID", req.RestoreID)
+			}
+		}
+	}()
+
+	if dbTarget.StagingStorageClass != "" {
+		pvcName, pvcErr := m.createDBStagingPVC(ctx, dbTarget, sessionHash, "restore-pvc", RestoreIDAnnotation, "pbs-rstage-", req.RestoreID)
+		if pvcErr != nil {
+			startErr = pvcErr
+			return pvcErr
+		}
+		sess.stagingPVCName = pvcName
+	}
+
+	podSpec := BuildDatabaseRestoreWorkerPod(m.workerCfg(), DatabaseRestoreWorkerPodOptions{
+		Target:              dbTarget,
+		RestoreID:           req.RestoreID,
+		SessionHash:         sessionHash,
+		SourceDatabase:      srcDB,
+		DestinationDatabase: destDB,
+		ReplaceExisting:     req.ReplaceExisting,
+		StagingPVCName:      sess.stagingPVCName,
+	})
+
+	createdPod, err := m.clientset.CoreV1().Pods(dbTarget.Namespace).Create(ctx, podSpec, metav1.CreateOptions{})
+	if err != nil {
+		startErr = fmt.Errorf("create database restore worker pod %s/%s: %w", dbTarget.Namespace, podSpec.Name, err)
+		return startErr
+	}
+	sess.setPod(createdPod.Name, string(createdPod.UID))
+
+	if m.onDBRestoreStatus != nil {
+		m.onDBRestoreStatus(ctx, dbTarget, "Running", "database restore worker running")
+	}
+
+	log.Info("created ephemeral database restore worker pod",
+		"pod", dbTarget.Namespace+"/"+createdPod.Name,
+		"target", dbTarget.Key(),
+		"engine", dbTarget.Engine,
+		"restoreID", req.RestoreID)
+
+	if err := m.waitForWorkerReady(ctx, sess); err != nil {
+		startErr = err
+		return err
+	}
+
+	success = true
+	return nil
+}
+
+// CleanupRestore terminates the relay bridge and deletes the restore worker Pod and any staging PVC.
+func (m *SessionManager) CleanupRestore(ctx context.Context, restoreID string) error {
+	sessionKey := restoreSessionKey(restoreID)
+	m.mu.Lock()
+	sess, ok := m.sessions[sessionKey]
+	if ok {
+		delete(m.sessions, sessionKey)
+	}
 	m.mu.Unlock()
 	if !ok {
-		return fmt.Errorf("no active backup session for %s", backupID)
+		return nil
+	}
+
+	sess.closeBridge()
+
+	var errs []error
+	sess.mu.Lock()
+	podName := sess.workerPodName
+	errMsg := sess.outcomeErr
+	sess.mu.Unlock()
+
+	if podName != "" {
+		if sess.isDatabase && errMsg == "" {
+			if pod, gErr := m.clientset.CoreV1().Pods(sess.namespace).Get(ctx, podName, metav1.GetOptions{}); gErr == nil {
+				if termErr := checkPodTerminatedError(pod); termErr != nil {
+					errMsg = termErr.Error()
+				}
+			}
+		}
+		if err := m.clientset.CoreV1().Pods(sess.namespace).Delete(ctx, podName, metav1.DeleteOptions{
+			GracePeriodSeconds: new(int64(10)),
+		}); err != nil && !k8serrors.IsNotFound(err) {
+			errs = append(errs, fmt.Errorf("delete restore worker pod %s/%s: %w", sess.namespace, podName, err))
+		}
+	}
+
+	if sess.stagingPVCName != "" {
+		if err := m.clientset.CoreV1().PersistentVolumeClaims(sess.namespace).Delete(ctx, sess.stagingPVCName, metav1.DeleteOptions{}); err != nil && !k8serrors.IsNotFound(err) {
+			errs = append(errs, fmt.Errorf("delete restore staging PVC %s/%s: %w", sess.namespace, sess.stagingPVCName, err))
+		}
+	}
+
+	if sess.isDatabase {
+		if m.onDBRestoreStatus != nil {
+			if errMsg != "" {
+				m.onDBRestoreStatus(ctx, sess.dbTarget, "Failed", errMsg)
+			} else {
+				m.onDBRestoreStatus(ctx, sess.dbTarget, "Succeeded", "target registered with PBS Plus")
+			}
+		}
+		log.Info("cleaned up database restore session", "restoreID", restoreID, "target", sess.dbTarget.Key())
+		return errors.Join(errs...)
+	}
+
+	log.Info("cleaned up PVC restore session", "restoreID", restoreID, "pvc", sess.namespace+"/"+sess.originalPVCName)
+	return errors.Join(errs...)
+}
+
+// OnStreamClosed implements RelayStreamCloseNotifier. For restore sessions it waits briefly
+// for the worker Pod to exit (capturing termination errors) and tears down session resources.
+func (m *SessionManager) OnStreamClosed(sessionKey string) {
+	if !strings.HasPrefix(sessionKey, restoreKeyPrefix) {
+		return
+	}
+	restoreID := strings.TrimPrefix(sessionKey, restoreKeyPrefix)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+
+		m.mu.Lock()
+		sess, ok := m.sessions[sessionKey]
+		m.mu.Unlock()
+		if !ok {
+			return
+		}
+
+		sess.mu.Lock()
+		podName := sess.workerPodName
+		sess.mu.Unlock()
+
+		if podName != "" {
+			waitCtx, waitCancel := context.WithTimeout(ctx, 10*time.Second)
+			ticker := time.NewTicker(250 * time.Millisecond)
+			for {
+				pod, err := m.clientset.CoreV1().Pods(sess.namespace).Get(waitCtx, podName, metav1.GetOptions{})
+				if err != nil {
+					break
+				}
+				if termErr := checkPodTerminatedError(pod); termErr != nil {
+					sess.mu.Lock()
+					if sess.outcomeErr == "" {
+						sess.outcomeErr = termErr.Error()
+					}
+					sess.mu.Unlock()
+					break
+				}
+				if pod.Status.Phase == corev1.PodSucceeded {
+					break
+				}
+				select {
+				case <-waitCtx.Done():
+					goto doneWait
+				case <-ticker.C:
+				}
+			}
+		doneWait:
+			ticker.Stop()
+			waitCancel()
+		}
+
+		if err := m.CleanupRestore(ctx, restoreID); err != nil {
+			log.Error(err, "failed cleaning up finished restore session", "restoreID", restoreID)
+		}
+	}()
+}
+
+// AuthorizeWorker implements RelaySessionLookup. It verifies that the authenticated pod matches the active session.
+func (m *SessionManager) AuthorizeWorker(ctx context.Context, sessionKey string, id VerifiedWorkerIdentity) error {
+	m.mu.Lock()
+	sess, ok := m.sessions[sessionKey]
+	m.mu.Unlock()
+	if !ok {
+		return fmt.Errorf("no active session for %s", sessionKey)
 	}
 
 	select {
@@ -383,9 +790,9 @@ func (m *SessionManager) AuthorizeWorker(ctx context.Context, backupID string, i
 }
 
 // MarkStreamConnected implements RelaySessionLookup.
-func (m *SessionManager) MarkStreamConnected(backupID string, closeFn func()) {
+func (m *SessionManager) MarkStreamConnected(sessionKey string, closeFn func()) {
 	m.mu.Lock()
-	sess, ok := m.sessions[backupID]
+	sess, ok := m.sessions[sessionKey]
 	m.mu.Unlock()
 	if !ok {
 		if closeFn != nil {
@@ -453,18 +860,25 @@ func (m *SessionManager) CleanupBackup(ctx context.Context, backupID string) err
 	return errors.Join(errs...)
 }
 
-// CleanupAll tears down every active backup session during graceful shutdown.
+// CleanupAll tears down every active backup and restore session during graceful shutdown.
 func (m *SessionManager) CleanupAll(ctx context.Context) {
 	m.mu.Lock()
-	ids := make([]string, 0, len(m.sessions))
-	for id := range m.sessions {
-		ids = append(ids, id)
+	keys := make([]string, 0, len(m.sessions))
+	for k := range m.sessions {
+		keys = append(keys, k)
 	}
 	m.mu.Unlock()
 
-	for _, id := range ids {
-		if err := m.CleanupBackup(ctx, id); err != nil {
-			log.Error(err, "failed cleaning up session on shutdown", "backupID", id)
+	for _, key := range keys {
+		if strings.HasPrefix(key, restoreKeyPrefix) {
+			id := strings.TrimPrefix(key, restoreKeyPrefix)
+			if err := m.CleanupRestore(ctx, id); err != nil {
+				log.Error(err, "failed cleaning up restore session on shutdown", "restoreID", id)
+			}
+			continue
+		}
+		if err := m.CleanupBackup(ctx, key); err != nil {
+			log.Error(err, "failed cleaning up session on shutdown", "backupID", key)
 		}
 	}
 }
@@ -490,16 +904,24 @@ func (m *SessionManager) SweepOrphans(ctx context.Context, watchNamespace string
 		log.Error(err, "orphan sweep failed listing pods")
 	} else {
 		for _, pod := range pods.Items {
-			if pod.Labels[ComponentLabel] != "backup-worker" {
+			var sessionKey string
+			switch pod.Labels[ComponentLabel] {
+			case "backup-worker":
+				sessionKey = pod.Annotations[BackupIDAnnotation]
+			case "restore-worker":
+				if rid := pod.Annotations[RestoreIDAnnotation]; rid != "" {
+					sessionKey = restoreSessionKey(rid)
+				}
+			default:
 				continue
 			}
-			if isActive(pod.Annotations[BackupIDAnnotation]) {
+			if isActive(sessionKey) {
 				continue
 			}
 			if gracePeriod > 0 && now.Sub(pod.CreationTimestamp.Time) < gracePeriod {
 				continue
 			}
-			log.Info("sweeping orphan backup worker pod", "pod", pod.Namespace+"/"+pod.Name)
+			log.Info("sweeping orphan worker pod", "pod", pod.Namespace+"/"+pod.Name)
 			if err := m.clientset.CoreV1().Pods(pod.Namespace).Delete(ctx, pod.Name, metav1.DeleteOptions{}); err != nil && !k8serrors.IsNotFound(err) {
 				log.Error(err, "failed sweeping orphan pod", "pod", pod.Namespace+"/"+pod.Name)
 			}
@@ -511,16 +933,24 @@ func (m *SessionManager) SweepOrphans(ctx context.Context, watchNamespace string
 		log.Error(err, "orphan sweep failed listing PVCs")
 	} else {
 		for _, pvc := range pvcs.Items {
-			if pvc.Labels[ComponentLabel] != "backup-pvc" {
+			var sessionKey string
+			switch pvc.Labels[ComponentLabel] {
+			case "backup-pvc":
+				sessionKey = pvc.Annotations[BackupIDAnnotation]
+			case "restore-pvc":
+				if rid := pvc.Annotations[RestoreIDAnnotation]; rid != "" {
+					sessionKey = restoreSessionKey(rid)
+				}
+			default:
 				continue
 			}
-			if isActive(pvc.Annotations[BackupIDAnnotation]) {
+			if isActive(sessionKey) {
 				continue
 			}
 			if gracePeriod > 0 && now.Sub(pvc.CreationTimestamp.Time) < gracePeriod {
 				continue
 			}
-			log.Info("sweeping orphan restored PVC", "pvc", pvc.Namespace+"/"+pvc.Name)
+			log.Info("sweeping orphan temporary PVC", "pvc", pvc.Namespace+"/"+pvc.Name)
 			if err := m.clientset.CoreV1().PersistentVolumeClaims(pvc.Namespace).Delete(ctx, pvc.Name, metav1.DeleteOptions{}); err != nil && !k8serrors.IsNotFound(err) {
 				log.Error(err, "failed sweeping orphan PVC", "pvc", pvc.Namespace+"/"+pvc.Name)
 			}
@@ -573,7 +1003,7 @@ func (m *SessionManager) waitForWorkerReady(ctx context.Context, sess *backupSes
 	}
 }
 
-func checkWorkerPodFailure(pod *corev1.Pod) error {
+func checkPodTerminatedError(pod *corev1.Pod) error {
 	for _, cs := range append(slicesCloneStatuses(pod.Status.InitContainerStatuses), pod.Status.ContainerStatuses...) {
 		if cs.State.Waiting != nil {
 			switch cs.State.Waiting.Reason {
@@ -592,8 +1022,15 @@ func checkWorkerPodFailure(pod *corev1.Pod) error {
 	if pod.Status.Phase == corev1.PodFailed {
 		return fmt.Errorf("worker pod %s/%s failed: %s", pod.Namespace, pod.Name, pod.Status.Message)
 	}
+	return nil
+}
+
+func checkWorkerPodFailure(pod *corev1.Pod) error {
+	if err := checkPodTerminatedError(pod); err != nil {
+		return err
+	}
 	if pod.Status.Phase == corev1.PodSucceeded {
-		return fmt.Errorf("worker pod %s/%s exited before backup stream became ready", pod.Namespace, pod.Name)
+		return fmt.Errorf("worker pod %s/%s exited before stream became ready", pod.Namespace, pod.Name)
 	}
 	return nil
 }

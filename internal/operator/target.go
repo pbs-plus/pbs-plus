@@ -21,6 +21,7 @@ import (
 
 const (
 	BackupAnnotation              = "pbs-plus.io/backup"
+	RestoreAnnotation             = "pbs-plus.io/restore"
 	SnapshotAnnotation            = "pbs-plus.io/snapshot"
 	VolumeSnapshotClassAnnotation = "pbs-plus.io/volumesnapshotclass"
 
@@ -30,6 +31,7 @@ const (
 	SessionLabel   = "pbs-plus.io/session"
 
 	BackupIDAnnotation       = "pbs-plus.io/backup-id"
+	RestoreIDAnnotation      = "pbs-plus.io/restore-id"
 	OriginalPVCAnnotation    = "pbs-plus.io/original-pvc"
 	DatabaseTargetAnnotation = "pbs-plus.io/database-target"
 	RestoredPVCAnnotation    = "pbs-plus.io/restored-pvc"

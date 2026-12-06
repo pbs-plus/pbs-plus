@@ -53,12 +53,17 @@ type (
 	}
 
 	RestoreReq struct {
-		RestoreID      string `cbor:"job_id"`
-		SrcPath        string `cbor:"src_path"`
-		DestPath       string `cbor:"dest_path"`
-		Mode           int    `cbor:"mode"`
-		IdempotencyKey string `cbor:"idempotency_key,omitempty"`
-		Extras         string `cbor:"extras,omitempty"`
+		RestoreID           string `cbor:"job_id"`
+		SrcPath             string `cbor:"src_path"`
+		DestPath            string `cbor:"dest_path"`
+		Mode                int    `cbor:"mode"`
+		IdempotencyKey      string `cbor:"idempotency_key,omitempty"`
+		Extras              string `cbor:"extras,omitempty"`
+		Drive               string `cbor:"drive,omitempty"`
+		Subpath             string `cbor:"subpath,omitempty"`
+		SourceDatabase      string `cbor:"source_database,omitempty"`
+		DestinationDatabase string `cbor:"destination_database,omitempty"`
+		ReplaceExisting     bool   `cbor:"replace_existing,omitempty"`
 	}
 
 	RestoreCloseReq struct {

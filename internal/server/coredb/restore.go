@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/pbs-plus/pbs-plus/internal/conf"
@@ -582,7 +583,9 @@ func (db *Store) storeRestoreDatabaseOptions(q *corequery.Queries, restore Resto
 	if err != nil {
 		return fmt.Errorf("error fetching destination target: %w", err)
 	}
-	if TargetType(target.TargetType) != TargetTypePostgreSQL && TargetType(target.TargetType) != TargetTypeMySQL && TargetType(target.TargetType) != TargetTypeLDAP {
+	targetType := TargetType(target.TargetType)
+	isAgentDB := target.FilesystemAccess == string(FilesystemAccessAgent) && strings.HasPrefix(target.VolumeID.String, "db/")
+	if targetType != TargetTypePostgreSQL && targetType != TargetTypeMySQL && targetType != TargetTypeLDAP && !isAgentDB {
 		return q.DeleteRestoreDatabaseOptions(db.ctx, restore.ID)
 	}
 	return q.UpsertRestoreDatabaseOptions(db.ctx, corequery.UpsertRestoreDatabaseOptionsParams{

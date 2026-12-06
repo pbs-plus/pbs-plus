@@ -34,8 +34,24 @@ const (
 )
 
 type relayAuthRequest struct {
-	BackupID string `json:"backup_id"`
-	Token    string `json:"token"`
+	BackupID  string `json:"backup_id,omitempty"`
+	RestoreID string `json:"restore_id,omitempty"`
+	Kind      string `json:"kind,omitempty"`
+	Token     string `json:"token"`
+}
+
+func (r relayAuthRequest) sessionKey() (string, string) {
+	if strings.EqualFold(r.Kind, "restore") || r.RestoreID != "" {
+		id := r.RestoreID
+		if id == "" {
+			id = r.BackupID
+		}
+		if id == "" {
+			return "", ""
+		}
+		return restoreSessionKey(id), id
+	}
+	return r.BackupID, r.BackupID
 }
 
 type relayAuthResponse struct {
@@ -126,10 +142,15 @@ func firstExtra(extra map[string]authv1.ExtraValue, key string) string {
 	return vals[0]
 }
 
-// RelaySessionLookup validates an incoming worker against active backup sessions and registers the bridge closer.
+// RelaySessionLookup validates an incoming worker against active sessions and registers the bridge closer.
 type RelaySessionLookup interface {
-	AuthorizeWorker(ctx context.Context, backupID string, id VerifiedWorkerIdentity) error
-	MarkStreamConnected(backupID string, closeFn func())
+	AuthorizeWorker(ctx context.Context, sessionKey string, id VerifiedWorkerIdentity) error
+	MarkStreamConnected(sessionKey string, closeFn func())
+}
+
+// RelayStreamCloseNotifier is an optional hook notified when a bridged stream finishes.
+type RelayStreamCloseNotifier interface {
+	OnStreamClosed(sessionKey string)
 }
 
 // Relay terminates internal TLS connections from ephemeral worker pods, authenticates them via TokenReview,
@@ -256,8 +277,9 @@ func (r *Relay) handleConn(ctx context.Context, workerConn net.Conn) {
 		writeRelayAuthResp(workerConn, relayAuthResponse{OK: false, Error: "invalid auth payload"})
 		return
 	}
-	if authReq.BackupID == "" {
-		writeRelayAuthResp(workerConn, relayAuthResponse{OK: false, Error: "missing backup_id"})
+	sessionKey, jobID := authReq.sessionKey()
+	if sessionKey == "" {
+		writeRelayAuthResp(workerConn, relayAuthResponse{OK: false, Error: "missing session identifier"})
 		return
 	}
 
@@ -265,16 +287,16 @@ func (r *Relay) handleConn(ctx context.Context, workerConn net.Conn) {
 	id, err := r.verifier.VerifyWorkerToken(verifyCtx, authReq.Token)
 	cancel()
 	if err != nil {
-		log.Warn("relay worker authentication failed", "backupID", authReq.BackupID, "error", err.Error())
+		log.Warn("relay worker authentication failed", "session", sessionKey, "error", err.Error())
 		writeRelayAuthResp(workerConn, relayAuthResponse{OK: false, Error: "authentication failed"})
 		return
 	}
 
 	authzCtx, authzCancel := context.WithTimeout(ctx, 10*time.Second)
-	err = r.sessions.AuthorizeWorker(authzCtx, authReq.BackupID, id)
+	err = r.sessions.AuthorizeWorker(authzCtx, sessionKey, id)
 	authzCancel()
 	if err != nil {
-		log.Warn("relay worker authorization failed", "backupID", authReq.BackupID, "pod", id.Namespace+"/"+id.PodName, "error", err.Error())
+		log.Warn("relay worker authorization failed", "session", sessionKey, "pod", id.Namespace+"/"+id.PodName, "error", err.Error())
 		writeRelayAuthResp(workerConn, relayAuthResponse{OK: false, Error: err.Error()})
 		return
 	}
@@ -283,7 +305,7 @@ func (r *Relay) handleConn(ctx context.Context, workerConn net.Conn) {
 	upstreamConn, err := r.dialUpstream(dialCtx)
 	dialCancel()
 	if err != nil {
-		log.Error(err, "relay failed dialing PBS Plus upstream", "backupID", authReq.BackupID)
+		log.Error(err, "relay failed dialing PBS Plus upstream", "session", sessionKey)
 		writeRelayAuthResp(workerConn, relayAuthResponse{OK: false, Error: "upstream connection failed"})
 		return
 	}
@@ -305,9 +327,12 @@ func (r *Relay) handleConn(ctx context.Context, workerConn net.Conn) {
 			_ = upstreamConn.Close()
 		})
 	}
-	r.sessions.MarkStreamConnected(authReq.BackupID, closeBoth)
+	r.sessions.MarkStreamConnected(sessionKey, closeBoth)
+	if notifier, ok := r.sessions.(RelayStreamCloseNotifier); ok {
+		defer notifier.OnStreamClosed(sessionKey)
+	}
 
-	log.Info("relay bridging worker stream to PBS Plus", "backupID", authReq.BackupID, "pod", id.Namespace+"/"+id.PodName)
+	log.Info("relay bridging worker stream to PBS Plus", "jobID", jobID, "pod", id.Namespace+"/"+id.PodName)
 
 	// Wrap workerConn so any bytes already buffered in br are drained first.
 	workerReader := &bufferedConn{Conn: workerConn, r: br}
@@ -335,7 +360,7 @@ func (r *Relay) handleConn(ctx context.Context, workerConn net.Conn) {
 	case <-done:
 	}
 
-	log.Info("relay stream closed", "backupID", authReq.BackupID, "pod", id.Namespace+"/"+id.PodName)
+	log.Info("relay stream closed", "jobID", jobID, "pod", id.Namespace+"/"+id.PodName)
 }
 
 func writeRelayAuthResp(w io.Writer, resp relayAuthResponse) bool {

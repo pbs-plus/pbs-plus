@@ -163,6 +163,16 @@ func (b *restoreJob) cleanup() {
 	if ok {
 		agentRPC.Close()
 	}
+	if b.job.DestTarget.IsAgent() && b.app.Agents != nil {
+		cleanReq := fswire.RestoreCloseReq{RestoreID: b.job.ID}
+		cleanCtx, cleanCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if qSess, qOk := b.app.Agents.GetQuicPipe(b.job.DestTarget.GetHostname()); qOk {
+			_, _ = qSess.CallMessage(cleanCtx, "cleanup_restore", &cleanReq)
+		} else if tSess, tOk := b.app.Agents.GetStreamPipe(b.job.DestTarget.GetHostname()); tOk {
+			_, _ = tSess.CallMessage(cleanCtx, "cleanup_restore", &cleanReq)
+		}
+		cleanCancel()
+	}
 
 	if b.localClient != nil {
 		if err := b.localClient.Close(); err != nil {
@@ -315,11 +325,16 @@ func (b *restoreJob) agentExecute(ctx context.Context, idempotencyKey string) er
 	}
 
 	restoreReq := fswire.RestoreReq{
-		RestoreID:      b.job.ID,
-		SrcPath:        srcPath,
-		DestPath:       destPath,
-		Mode:           b.job.Mode,
-		IdempotencyKey: idempotencyKey,
+		RestoreID:           b.job.ID,
+		SrcPath:             srcPath,
+		DestPath:            destPath,
+		Mode:                b.job.Mode,
+		IdempotencyKey:      idempotencyKey,
+		Drive:               b.job.DestTarget.VolumeID,
+		Subpath:             b.job.DestSubpath,
+		SourceDatabase:      b.job.SourceDatabase,
+		DestinationDatabase: b.job.DestinationDatabase,
+		ReplaceExisting:     b.job.ReplaceExisting,
 	}
 
 	b.app.Agents.Expect(b.job.GetStreamID())
@@ -508,8 +523,13 @@ func (b *restoreJob) waitForTransfer(ctx context.Context) error {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-b.remoteServer.DoneCh:
-			b.receivedDone.Store(true)
-			b.task.WriteString("received done signal from agent")
+			if ferr := b.remoteServer.FatalErr(); ferr != nil {
+				b.task.WriteString(fmt.Sprintf("agent restore failed: %s", ferr.Error()))
+				b.err = ferr
+			} else {
+				b.receivedDone.Store(true)
+				b.task.WriteString("received done signal from agent")
+			}
 		case <-pipeCloseCh:
 			// The agent's client.Close() sends pxar.Done as a synchronous RPC
 			// (server closes DoneCh and ACKs) and only closes the pipe after
@@ -518,8 +538,13 @@ func (b *restoreJob) waitForTransfer(ctx context.Context) error {
 			// that was already received always wins; only treat the close as
 			select {
 			case <-b.remoteServer.DoneCh:
-				b.receivedDone.Store(true)
-				b.task.WriteString("received done signal from agent")
+				if ferr := b.remoteServer.FatalErr(); ferr != nil {
+					b.task.WriteString(fmt.Sprintf("agent restore failed: %s", ferr.Error()))
+					b.err = ferr
+				} else {
+					b.receivedDone.Store(true)
+					b.task.WriteString("received done signal from agent")
+				}
 			default:
 				if !b.receivedDone.Load() {
 					b.task.WriteString("agent disconnected")

@@ -66,8 +66,12 @@ func runWorkerCLI(ctx context.Context, args []string) error {
 	relayAddr := fs.String("relay-addr", "", "Operator internal TLS relay address (host:port)")
 	relayCAFP := fs.String("relay-ca-fingerprint", "", "Expected SHA-256 hex fingerprint of operator relay certificate")
 	backupID := fs.String("backup-id", "", "PBS Plus backup job ID")
+	restoreID := fs.String("restore-id", "", "PBS Plus restore job ID")
 	readMode := fs.String("read-mode", "standard", "File read mode (standard or mmap)")
-	root := fs.String("root", operator.WorkerMountPath, "Mounted backup directory root")
+	root := fs.String("root", operator.WorkerMountPath, "Mounted backup/restore directory root")
+	srcPath := fs.String("src-path", "/", "Snapshot source path for PVC restore")
+	destSubpath := fs.String("dest-subpath", "", "Relative destination subpath inside PVC for restore")
+	restoreMode := fs.Int("restore-mode", 0, "PXAR restore mode (0=normal, 1=zip, 2=noattr)")
 	tokenFile := fs.String("token-file", operator.WorkerTokenFile, "Path to projected ServiceAccount token")
 
 	stagingDir := fs.String("staging-dir", operator.WorkerStagingPath, "Database staging directory")
@@ -84,6 +88,9 @@ func runWorkerCLI(ctx context.Context, args []string) error {
 	dbCAFile := fs.String("db-ca-file", "", "Optional path to mounted CA certificate")
 	dbClientDir := fs.String("db-client-dir", "", "Optional explicit database client binary directory")
 	dbVersionPolicy := fs.String("db-version-policy", "bestEffort", "Client/server version policy (bestEffort or strict)")
+	dbSourceDatabase := fs.String("db-source-database", "", "Source database to extract when restoring")
+	dbDestinationDatabase := fs.String("db-destination-database", "", "Destination database name when restoring")
+	dbReplaceExisting := fs.Bool("db-replace-existing", false, "Replace existing destination databases when restoring")
 
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -99,7 +106,8 @@ func runWorkerCLI(ctx context.Context, args []string) error {
 		Version:            Version,
 	}
 
-	if *mode == operator.WorkerModeDatabase {
+	switch *mode {
+	case operator.WorkerModeDatabase:
 		log.Info("starting PBS Plus Kubernetes database backup worker", "version", Version, "backupID", *backupID, "engine", *dbEngine)
 		return operator.RunDatabaseWorker(ctx, operator.DatabaseWorkerRuntimeConfig{
 			WorkerRuntimeConfig: baseCfg,
@@ -118,10 +126,47 @@ func runWorkerCLI(ctx context.Context, args []string) error {
 			ClientDir:           *dbClientDir,
 			VersionPolicy:       *dbVersionPolicy,
 		})
+	case operator.WorkerModePVCRestore:
+		log.Info("starting PBS Plus Kubernetes PVC restore worker", "version", Version, "restoreID", *restoreID, "destSubpath", *destSubpath)
+		return operator.RunPVCRestoreWorker(ctx, operator.PVCRestoreWorkerRuntimeConfig{
+			RelayAddr:          *relayAddr,
+			RelayCAFingerprint: *relayCAFP,
+			RestoreID:          *restoreID,
+			SrcPath:            *srcPath,
+			DestSubpath:        *destSubpath,
+			RestoreMode:        *restoreMode,
+			Root:               *root,
+			TokenFile:          *tokenFile,
+			Version:            Version,
+		})
+	case operator.WorkerModeDatabaseRestore:
+		log.Info("starting PBS Plus Kubernetes database restore worker", "version", Version, "restoreID", *restoreID, "engine", *dbEngine)
+		return operator.RunDatabaseRestoreWorker(ctx, operator.DatabaseRestoreWorkerRuntimeConfig{
+			RelayAddr:           *relayAddr,
+			RelayCAFingerprint:  *relayCAFP,
+			RestoreID:           *restoreID,
+			TokenFile:           *tokenFile,
+			Version:             Version,
+			StagingDir:          *stagingDir,
+			Engine:              *dbEngine,
+			Host:                *dbHost,
+			Port:                *dbPort,
+			TLSMode:             *dbTLSMode,
+			SecretDir:           *dbSecretDir,
+			Username:            *dbUsername,
+			UsernameKey:         *dbUsernameKey,
+			PasswordKey:         *dbPasswordKey,
+			CAFile:              *dbCAFile,
+			ClientDir:           *dbClientDir,
+			VersionPolicy:       *dbVersionPolicy,
+			SourceDatabase:      *dbSourceDatabase,
+			DestinationDatabase: *dbDestinationDatabase,
+			ReplaceExisting:     *dbReplaceExisting,
+		})
+	default:
+		log.Info("starting PBS Plus Kubernetes backup worker", "version", Version, "backupID", *backupID)
+		return operator.RunWorker(ctx, baseCfg)
 	}
-
-	log.Info("starting PBS Plus Kubernetes backup worker", "version", Version, "backupID", *backupID)
-	return operator.RunWorker(ctx, baseCfg)
 }
 
 func runControllerCLI(ctx context.Context, args []string) error {

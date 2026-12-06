@@ -37,34 +37,49 @@ var DatabaseBackupTargetGVR = schema.GroupVersionResource{
 
 // DatabaseTargetInfo holds the parsed and validated spec of a DatabaseBackupTarget CR.
 type DatabaseTargetInfo struct {
-	Namespace           string
-	Name                string
-	Generation          int64
-	Engine              string
-	Host                string
-	Port                int
-	TLSMode             string
-	CASecretName        string
-	CASecretKey         string
-	SecretName          string
-	Username            string
-	UsernameKey         string
-	PasswordKey         string
-	Scope               string
-	Database            string
-	TimeoutSeconds      int64
-	ClientImage         string
-	ClientDir           string
-	VersionPolicy       string
-	StagingSizeLimit    string
-	StagingStorageClass string
-	StagingSize         string
-	ServiceAccountName  string
-	PodLabels           map[string]string
-	RunAsUser           *int64
-	FSGroup             *int64
-	Resources           *corev1.ResourceRequirements
-	ValidationErr       string
+	Namespace             string
+	Name                  string
+	Generation            int64
+	Engine                string
+	Host                  string
+	Port                  int
+	TLSMode               string
+	CASecretName          string
+	CASecretKey           string
+	SecretName            string
+	Username              string
+	UsernameKey           string
+	PasswordKey           string
+	Scope                 string
+	Database              string
+	TimeoutSeconds        int64
+	ClientImage           string
+	ClientDir             string
+	VersionPolicy         string
+	StagingSizeLimit      string
+	StagingStorageClass   string
+	StagingSize           string
+	ServiceAccountName    string
+	PodLabels             map[string]string
+	RunAsUser             *int64
+	FSGroup               *int64
+	Resources             *corev1.ResourceRequirements
+	RestoreEnabled        bool
+	RestoreSecretName     string
+	RestoreUsername       string
+	RestoreUsernameKey    string
+	RestorePasswordKey    string
+	RestoreTimeoutSeconds int64
+	ValidationErr         string
+}
+
+// EffectiveRestoreCredentials returns the Secret name, optional literal username,
+// and Secret keys to use when restoring into this database target.
+func (d DatabaseTargetInfo) EffectiveRestoreCredentials() (secretName, username, usernameKey, passwordKey string) {
+	if d.RestoreSecretName != "" {
+		return d.RestoreSecretName, d.RestoreUsername, d.RestoreUsernameKey, d.RestorePasswordKey
+	}
+	return d.SecretName, d.Username, d.UsernameKey, d.PasswordKey
 }
 
 // Key returns the PBS Plus VolumeID / drive identifier for this database target.
@@ -244,6 +259,33 @@ func ParseDatabaseTarget(obj *unstructured.Unstructured) DatabaseTargetInfo {
 		info.Resources = reqs
 	}
 
+	info.RestoreEnabled = true
+	if enabled, found, err := unstructured.NestedBool(spec, "restore", "enabled"); err != nil {
+		errs = append(errs, fmt.Sprintf("invalid spec.restore.enabled: %v", err))
+	} else if found {
+		info.RestoreEnabled = enabled
+	}
+	info.RestoreSecretName = strings.TrimSpace(nestedStr(spec, "restore", "credentials", "secretName"))
+	if info.RestoreSecretName != "" {
+		info.RestoreUsername = strings.TrimSpace(nestedStr(spec, "restore", "credentials", "username"))
+		info.RestoreUsernameKey = strings.TrimSpace(nestedStr(spec, "restore", "credentials", "usernameKey"))
+		if info.RestoreUsername == "" && info.RestoreUsernameKey == "" {
+			info.RestoreUsernameKey = "username"
+		}
+		info.RestorePasswordKey = strings.TrimSpace(nestedStr(spec, "restore", "credentials", "passwordKey"))
+		if info.RestorePasswordKey == "" {
+			info.RestorePasswordKey = "password"
+		}
+	}
+	rTimeout, rTimeoutFound, rTimeoutErr := unstructured.NestedInt64(spec, "restore", "timeoutSeconds")
+	if rTimeoutErr != nil {
+		errs = append(errs, fmt.Sprintf("invalid spec.restore.timeoutSeconds: %v", rTimeoutErr))
+	} else if rTimeoutFound && rTimeout > 0 {
+		info.RestoreTimeoutSeconds = rTimeout
+	} else {
+		info.RestoreTimeoutSeconds = info.TimeoutSeconds
+	}
+
 	if len(errs) > 0 {
 		info.ValidationErr = strings.Join(errs, "; ")
 	}
@@ -385,6 +427,12 @@ func databaseTargetEqual(a, b DatabaseTargetInfo) bool {
 		a.StagingStorageClass != b.StagingStorageClass ||
 		a.StagingSize != b.StagingSize ||
 		a.ServiceAccountName != b.ServiceAccountName ||
+		a.RestoreEnabled != b.RestoreEnabled ||
+		a.RestoreSecretName != b.RestoreSecretName ||
+		a.RestoreUsername != b.RestoreUsername ||
+		a.RestoreUsernameKey != b.RestoreUsernameKey ||
+		a.RestorePasswordKey != b.RestorePasswordKey ||
+		a.RestoreTimeoutSeconds != b.RestoreTimeoutSeconds ||
 		a.ValidationErr != b.ValidationErr ||
 		!ptrInt64Equal(a.RunAsUser, b.RunAsUser) ||
 		!ptrInt64Equal(a.FSGroup, b.FSGroup) ||
@@ -434,12 +482,40 @@ func resourceListEqual(a, b corev1.ResourceList) bool {
 	return true
 }
 
-// UpdateDatabaseTargetStatus updates status subresource fields on a DatabaseBackupTarget CR with conflict retry.
+// UpdateDatabaseTargetStatus updates backup status subresource fields on a DatabaseBackupTarget CR.
 func UpdateDatabaseTargetStatus(
 	ctx context.Context,
 	dynamicClient dynamic.Interface,
 	d DatabaseTargetInfo,
 	clusterName string,
+	lastStatus string,
+	lastTime *time.Time,
+	msg string,
+) error {
+	return updateDatabaseTargetStatusFields(ctx, dynamicClient, d, clusterName, "lastBackupStatus", "lastBackupTime", "BackupFailed", lastStatus, lastTime, msg)
+}
+
+// UpdateDatabaseTargetRestoreStatus updates restore status subresource fields on a DatabaseBackupTarget CR.
+func UpdateDatabaseTargetRestoreStatus(
+	ctx context.Context,
+	dynamicClient dynamic.Interface,
+	d DatabaseTargetInfo,
+	clusterName string,
+	lastRestoreStatus string,
+	lastRestoreTime *time.Time,
+	msg string,
+) error {
+	return updateDatabaseTargetStatusFields(ctx, dynamicClient, d, clusterName, "lastRestoreStatus", "lastRestoreTime", "RestoreFailed", lastRestoreStatus, lastRestoreTime, msg)
+}
+
+func updateDatabaseTargetStatusFields(
+	ctx context.Context,
+	dynamicClient dynamic.Interface,
+	d DatabaseTargetInfo,
+	clusterName string,
+	statusField string,
+	timeField string,
+	failedReason string,
 	lastStatus string,
 	lastTime *time.Time,
 	msg string,
@@ -460,7 +536,7 @@ func UpdateDatabaseTargetStatus(
 		statusMessage = msg
 	}
 	if lastStatus == "Failed" && msg != "" {
-		reason = "BackupFailed"
+		reason = failedReason
 	}
 
 	targetName := ""
@@ -490,10 +566,10 @@ func UpdateDatabaseTargetStatus(
 			statusMap["targetName"] = targetName
 		}
 		if lastStatus != "" {
-			statusMap["lastBackupStatus"] = lastStatus
+			statusMap[statusField] = lastStatus
 		}
 		if lastTime != nil {
-			statusMap["lastBackupTime"] = lastTime.UTC().Format(time.RFC3339)
+			statusMap[timeField] = lastTime.UTC().Format(time.RFC3339)
 		}
 
 		conds, _, _ := unstructured.NestedSlice(statusMap, "conditions")
