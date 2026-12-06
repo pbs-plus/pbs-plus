@@ -151,8 +151,13 @@ func ParseDatabaseTarget(obj *unstructured.Unstructured) DatabaseTargetInfo {
 		} else {
 			info.TLSMode = "preferred"
 		}
-	} else if err := validateDatabaseTLSMode(info.Engine, info.TLSMode); err != nil {
-		errs = append(errs, err.Error())
+	} else {
+		mode, err := normalizeDatabaseTLSMode(info.Engine, info.TLSMode)
+		if err != nil {
+			errs = append(errs, err.Error())
+		} else {
+			info.TLSMode = mode
+		}
 	}
 
 	info.SecretName = strings.TrimSpace(nestedStr(spec, "credentials", "secretName"))
@@ -245,27 +250,53 @@ func ParseDatabaseTarget(obj *unstructured.Unstructured) DatabaseTargetInfo {
 	return info
 }
 
-func validateDatabaseTLSMode(engine, mode string) error {
+func normalizeDatabaseTLSMode(engine, mode string) (string, error) {
 	switch engine {
 	case DBEnginePostgreSQL:
 		switch mode {
-		case "disable", "allow", "prefer", "require", "verify-ca", "verify-full":
-			return nil
+		case "disable", "disabled":
+			return "disable", nil
+		case "allow":
+			return "allow", nil
+		case "prefer", "preferred":
+			return "prefer", nil
+		case "require", "required":
+			return "require", nil
+		case "verify-ca", "verify_ca":
+			return "verify-ca", nil
+		case "verify-full", "verify-identity", "verify_identity":
+			return "verify-full", nil
 		}
 	case DBEngineMySQL:
 		switch mode {
-		case "disabled", "preferred", "required", "verify_ca", "verify-ca", "verify_identity", "verify-identity":
-			return nil
+		case "disable", "disabled":
+			return "disabled", nil
+		case "prefer", "preferred":
+			return "preferred", nil
+		case "require", "required":
+			return "required", nil
+		case "verify-ca", "verify_ca":
+			return "verify_ca", nil
+		case "verify-full", "verify-identity", "verify_identity":
+			return "verify_identity", nil
 		}
 	case DBEngineMariaDB:
 		switch mode {
-		case "disabled", "preferred", "required", "verify-identity", "verify_identity":
-			return nil
+		case "disable", "disabled":
+			return "disabled", nil
+		case "prefer", "preferred":
+			return "preferred", nil
+		case "require", "required":
+			return "required", nil
+		case "verify-ca", "verify_ca":
+			return "verify-ca", nil
+		case "verify-full", "verify-identity", "verify_identity":
+			return "verify-identity", nil
 		}
 	default:
-		return nil
+		return mode, nil
 	}
-	return fmt.Errorf("unsupported tlsMode %q for engine %s", mode, engine)
+	return "", fmt.Errorf("unsupported tlsMode %q for engine %s", mode, engine)
 }
 
 func parseResourceRequirements(spec map[string]any) (*corev1.ResourceRequirements, error) {

@@ -548,7 +548,7 @@ spec:
   connection:
     host: mariadb-test.test-app.svc.cluster.local
     port: 3306
-    tlsMode: disable
+    tlsMode: disabled
   credentials:
     secretName: mariadb-creds
     username: root
@@ -578,7 +578,9 @@ PG_SERVER_SNAP=$(snapshot_dirs "$PG_SERVER_JOB" | tail -1)
 [ -n "$PG_SERVER_SNAP" ] || die "expected snapshot for $PG_SERVER_JOB"
 PG_SERVER_CAT=$(dump_catalog "$PG_SERVER_JOB" "$PG_SERVER_SNAP")
 grep -q "manifest.json" <<<"$PG_SERVER_CAT" || die "pg-server catalog missing manifest.json"
-grep -q "databases/appdb.sql" <<<"$PG_SERVER_CAT" || die "pg-server catalog missing databases/appdb.sql"
+grep -q "roles.sql" <<<"$PG_SERVER_CAT" || die "pg-server catalog missing roles.sql"
+grep -q "globals.sql" <<<"$PG_SERVER_CAT" || die "pg-server catalog missing globals.sql"
+grep -Eq 'databases/[0-9]+-appdb\.sql' <<<"$PG_SERVER_CAT" || die "pg-server catalog missing appdb sql dump"
 
 run_and_wait_backup "$PG_STRICT_JOB"
 PG_STRICT_SNAP=$(snapshot_dirs "$PG_STRICT_JOB" | tail -1)
@@ -592,11 +594,18 @@ MDB_SERVER_SNAP=$(snapshot_dirs "$MDB_SERVER_JOB" | tail -1)
 [ -n "$MDB_SERVER_SNAP" ] || die "expected snapshot for $MDB_SERVER_JOB"
 MDB_SERVER_CAT=$(dump_catalog "$MDB_SERVER_JOB" "$MDB_SERVER_SNAP")
 grep -q "manifest.json" <<<"$MDB_SERVER_CAT" || die "mariadb-server catalog missing manifest.json"
-grep -q "databases/appdb.sql" <<<"$MDB_SERVER_CAT" || die "mariadb-server catalog missing databases/appdb.sql"
+grep -q "grants.sql" <<<"$MDB_SERVER_CAT" || die "mariadb-server catalog missing grants.sql"
+grep -Eq 'databases/[0-9]+-appdb\.sql' <<<"$MDB_SERVER_CAT" || die "mariadb-server catalog missing appdb sql dump"
+
+dbtarget_succeeded() {
+	local cr="$1"
+	local status_val
+	status_val=$(kubectl -n test-app get dbtarget "$cr" -o jsonpath='{.status.ready}:{.status.lastBackupStatus}')
+	[ "$status_val" = "true:Succeeded" ]
+}
 
 for cr in pg-server pg-strict mariadb-server; do
-	status_val=$(kubectl -n test-app get dbtarget "$cr" -o jsonpath='{.status.ready}:{.status.lastBackupStatus}')
-	[ "$status_val" = "true:Succeeded" ] || die "expected dbtarget $cr status true:Succeeded, got $status_val"
+	wait_for "dbtarget ${cr} status true:Succeeded" 30 dbtarget_succeeded "$cr"
 done
 echo "  PASS: PostgreSQL (bundled + custom strict image) and MariaDB database backups succeeded"
 assert_no_orphans

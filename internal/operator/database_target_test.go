@@ -625,3 +625,63 @@ esac
 		t.Fatal("worker did not exit after bridge close")
 	}
 }
+
+func TestParseDatabaseTargetNormalizesTLSModes(t *testing.T) {
+	cases := []struct {
+		name     string
+		engine   string
+		tlsMode  string
+		wantMode string
+		wantErr  bool
+	}{
+		{name: "mariadb disable alias", engine: DBEngineMariaDB, tlsMode: "disable", wantMode: "disabled"},
+		{name: "mariadb require alias", engine: DBEngineMariaDB, tlsMode: "require", wantMode: "required"},
+		{name: "mariadb verify-full alias", engine: DBEngineMariaDB, tlsMode: "verify-full", wantMode: "verify-identity"},
+		{name: "mysql disable alias", engine: DBEngineMySQL, tlsMode: "disable", wantMode: "disabled"},
+		{name: "mysql verify-ca alias", engine: DBEngineMySQL, tlsMode: "verify-ca", wantMode: "verify_ca"},
+		{name: "mysql verify-full alias", engine: DBEngineMySQL, tlsMode: "verify-full", wantMode: "verify_identity"},
+		{name: "postgres disabled alias", engine: DBEnginePostgreSQL, tlsMode: "disabled", wantMode: "disable"},
+		{name: "postgres required alias", engine: DBEnginePostgreSQL, tlsMode: "required", wantMode: "require"},
+		{name: "postgres verify_identity alias", engine: DBEnginePostgreSQL, tlsMode: "verify_identity", wantMode: "verify-full"},
+		{name: "invalid tls mode", engine: DBEngineMariaDB, tlsMode: "bogus", wantErr: true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			obj := &unstructured.Unstructured{
+				Object: map[string]any{
+					"apiVersion": "pbs-plus.io/v1alpha1",
+					"kind":       "DatabaseBackupTarget",
+					"metadata": map[string]any{
+						"name":      "db-test",
+						"namespace": "databases",
+					},
+					"spec": map[string]any{
+						"engine": tc.engine,
+						"connection": map[string]any{
+							"host":    "db.databases.svc",
+							"tlsMode": tc.tlsMode,
+						},
+						"credentials": map[string]any{
+							"secretName": "db-creds",
+						},
+					},
+				},
+			}
+
+			got := ParseDatabaseTarget(obj)
+			if tc.wantErr {
+				if got.ValidationErr == "" {
+					t.Fatalf("expected validation error for tlsMode %q", tc.tlsMode)
+				}
+				return
+			}
+			if got.ValidationErr != "" {
+				t.Fatalf("unexpected validation error for %s/%s: %s", tc.engine, tc.tlsMode, got.ValidationErr)
+			}
+			if got.TLSMode != tc.wantMode {
+				t.Fatalf("TLSMode = %q, want %q", got.TLSMode, tc.wantMode)
+			}
+		})
+	}
+}

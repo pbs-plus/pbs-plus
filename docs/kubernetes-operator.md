@@ -155,7 +155,7 @@ spec:
   connection:
     host: app-mariadb.databases.svc.cluster.local
     port: 3306
-    tlsMode: require
+    tlsMode: required
   credentials:
     secretName: app-mariadb-root
     username: root
@@ -177,7 +177,7 @@ spec:
   connection:
     host: analytics-mysql.analytics.svc.cluster.local
     port: 3306
-    tlsMode: require
+    tlsMode: required
   credentials:
     secretName: analytics-mysql-creds
   client:
