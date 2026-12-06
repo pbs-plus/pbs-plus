@@ -94,16 +94,15 @@ func Bootstrap() error {
 	req.Header.Add("Content-Type", "application/json")
 	req.Header.Add("Authorization", fmt.Sprintf("Bearer %s", strings.TrimSpace(token.Value)))
 
-	if httpClient == nil {
-		httpClient = &http.Client{
-			Timeout: time.Second * 30,
-			Transport: &http.Transport{
-				TLSClientConfig: bootstrapTLSConfig(),
-			},
-		}
+	bootstrapClient := &http.Client{
+		Timeout: time.Second * 30,
+		Transport: &http.Transport{
+			TLSClientConfig: bootstrapTLSConfig(),
+		},
 	}
+	defer bootstrapClient.CloseIdleConnections()
 
-	resp, err := httpClient.Do(req)
+	resp, err := bootstrapClient.Do(req)
 	if err != nil {
 		return fmt.Errorf("Bootstrap: error executing http request -> %w", err)
 	}
