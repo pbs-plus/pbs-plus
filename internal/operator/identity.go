@@ -389,6 +389,57 @@ func (m *IdentityManager) SyncTargets(ctx context.Context, drives []fswire.Drive
 	return m.doAgentHTTP(ctx, http.MethodPost, "/api2/json/d2d/target/agent", body, nil)
 }
 
+// AgentRestoreRequest asks PBS Plus to create and start a one-shot restore job for a Kubernetes target.
+type AgentRestoreRequest struct {
+	ID                   string   `json:"id"`
+	Store                string   `json:"store"`
+	Namespace            string   `json:"namespace,omitempty"`
+	DestTarget           string   `json:"dest_target"`
+	SourceTarget         string   `json:"source_target,omitempty"`
+	BackupJob            string   `json:"backup_job,omitempty"`
+	Snapshot             string   `json:"snapshot,omitempty"`
+	AllowedSourceTargets []string `json:"allowed_source_targets,omitempty"`
+	SrcPath              string   `json:"src_path,omitempty"`
+	DestSubpath          string   `json:"dest_subpath,omitempty"`
+	Mode                 int      `json:"mode,omitempty"`
+	SourceDatabase       string   `json:"source_database,omitempty"`
+	DestinationDatabase  string   `json:"destination_database,omitempty"`
+	ReplaceExisting      bool     `json:"replace_existing,omitempty"`
+	Comment              string   `json:"comment,omitempty"`
+}
+
+// AgentRestoreResponse represents the state of an agent-triggered restore job on PBS Plus.
+type AgentRestoreResponse struct {
+	ID        string `json:"id"`
+	Snapshot  string `json:"snapshot"`
+	UPID      string `json:"upid,omitempty"`
+	State     string `json:"state,omitempty"`
+	JobStatus string `json:"job_status,omitempty"`
+}
+
+// TriggerAgentRestore submits a restore request to PBS Plus via the operator's authenticated mTLS channel.
+func (m *IdentityManager) TriggerAgentRestore(ctx context.Context, req AgentRestoreRequest) (AgentRestoreResponse, error) {
+	body, err := json.Marshal(&req)
+	if err != nil {
+		return AgentRestoreResponse{}, fmt.Errorf("marshal agent restore request: %w", err)
+	}
+	var resp AgentRestoreResponse
+	if err := m.doAgentHTTP(ctx, http.MethodPost, "/plus/agent/restore", body, &resp); err != nil {
+		return AgentRestoreResponse{}, err
+	}
+	return resp, nil
+}
+
+// GetAgentRestoreStatus fetches the current status of a restore job from PBS Plus.
+func (m *IdentityManager) GetAgentRestoreStatus(ctx context.Context, restoreID string) (AgentRestoreResponse, error) {
+	var resp AgentRestoreResponse
+	path := "/plus/agent/restore/" + url.PathEscape(restoreID)
+	if err := m.doAgentHTTP(ctx, http.MethodGet, path, nil, &resp); err != nil {
+		return AgentRestoreResponse{}, err
+	}
+	return resp, nil
+}
+
 func (m *IdentityManager) doAgentHTTP(ctx context.Context, method, path string, body []byte, out any) error {
 	tlsCfg, err := m.TLSConfig()
 	if err != nil {

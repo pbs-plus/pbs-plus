@@ -118,6 +118,10 @@ spec:
                       type: integer
                       minimum: 60
                       maximum: 86400
+                    allowRestoreToNamespaces:
+                      type: array
+                      items:
+                        type: string
                 client:
                   type: object
                   properties:
@@ -201,6 +205,10 @@ spec:
                       type: integer
                       minimum: 60
                       maximum: 86400
+                    allowRestoreToNamespaces:
+                      type: array
+                      items:
+                        type: string
             status:
               type: object
               properties:

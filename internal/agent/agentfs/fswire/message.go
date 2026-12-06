@@ -68,6 +68,8 @@ type (
 
 	RestoreCloseReq struct {
 		RestoreID string `cbor:"job_id"`
+		Failed    bool   `cbor:"failed,omitempty"`
+		Error     string `cbor:"error,omitempty"`
 	}
 
 	FileTreeReq struct {

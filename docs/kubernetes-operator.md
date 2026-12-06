@@ -231,16 +231,87 @@ Both PVC targets and `DatabaseBackupTarget` CRs support on-demand restores trigg
 - **Version compatibility:** Restores honor the target's `spec.client.image` and `spec.client.versionPolicy` (`bestEffort` or `strict`).
 - **Opt-out & timeouts:** Set `spec.restore.enabled: false` on a `DatabaseBackupTarget` to disallow restores, or `spec.restore.timeoutSeconds` to override `spec.backup.timeoutSeconds`. Restore outcomes are recorded in `status.lastRestoreStatus` and `status.lastRestoreTime`.
 
+## GitOps Self-Service Restores (`RestoreRequest` CRD)
+
+Developers with GitOps-only access to an application namespace can trigger restores declaratively by committing a namespaced `RestoreRequest` (`pbsrestore` / `pbsrestores`) object—without needing access to the PBS Plus web UI or API tokens.
+
+- **One-shot lifecycle:** The operator watches `RestoreRequest` resources (`Pending` -> `Running` -> `Succeeded` or `Failed`), assigns a deterministic restore job ID (`k8s-rr-<sha256>`), persists `status.phase: Running` before triggering PBS Plus, and never re-runs a `RestoreRequest` that has already reached `Succeeded` or `Failed` (even across ArgoCD/Flux re-syncs or operator restarts). To trigger another restore later, commit a new `RestoreRequest` with a new metadata name.
+- **Snapshot selection:** Set `spec.source.snapshot` to `"latest"` (default) to automatically resolve the newest snapshot matching the source target (or `spec.source.backupJob`), or specify an explicit snapshot path (`host/<job>/<epoch>`).
+- **Namespace isolation & opt-in cross-namespace restores:** By default, a `RestoreRequest` in namespace `A` can only restore snapshots whose source PVC or `DatabaseBackupTarget` is also in namespace `A` (enforced by both the operator and the PBS Plus server). To allow restoring snapshots into another namespace (for example, seeding `staging` from `prod`), explicitly opt in on the source object:
+  - **Source PVC:** annotate with `pbs-plus.io/allow-restore-to-namespaces: "staging,dev"` (or `"*"` for any namespace).
+  - **Source `DatabaseBackupTarget`:** set `spec.backup.allowRestoreToNamespaces: ["staging"]`.
+
+### Example: Same-Namespace PVC Restore
+
+```yaml
+apiVersion: pbs-plus.io/v1alpha1
+kind: RestoreRequest
+metadata:
+  name: restore-uploads-20260410
+  namespace: my-app
+spec:
+  targetRef:
+    kind: PersistentVolumeClaim
+    name: uploads-restore-target
+  source:
+    store: main-datastore
+    namespace: k8s
+    sourceTargetRef:
+      name: uploads
+    snapshot: latest
+  pvc:
+    destSubpath: recovered
+    mode: noAttr # normal | zip | noAttr
+```
+
+### Example: Cross-Namespace Database Restore (`prod` -> `staging`)
+
+On `DatabaseBackupTarget/pg-prod` in namespace `prod`:
+
+```yaml
+spec:
+  backup:
+    scope: database
+    database: appdb
+    allowRestoreToNamespaces:
+      - staging
+```
+
+In GitOps repo for namespace `staging`:
+
+```yaml
+apiVersion: pbs-plus.io/v1alpha1
+kind: RestoreRequest
+metadata:
+  name: seed-staging-db
+  namespace: staging
+spec:
+  targetRef:
+    kind: DatabaseBackupTarget
+    name: pg-staging
+  source:
+    store: main-datastore
+    namespace: k8s
+    sourceTargetRef:
+      name: pg-prod
+      namespace: prod
+    snapshot: latest
+  database:
+    destinationDatabase: appdb
+    replaceExisting: true
+```
+
 ## Configuration
 
 ### PVC Annotations
 
-| Annotation                        | Description                                                               |
-| --------------------------------- | ------------------------------------------------------------------------- |
-| `pbs-plus.io/backup=true`         | Required: registers this PVC as a PBS Plus target                         |
-| `pbs-plus.io/restore=false`       | Optional: reject restore jobs targeting this PVC while allowing backups   |
-| `pbs-plus.io/snapshot=true`       | Optional: force snapshot mode (always enabled for RWO/RWOP, opt-in RWX)   |
-| `pbs-plus.io/volumesnapshotclass` | Optional: override the `VolumeSnapshotClass` for this PVC                 |
+| Annotation                               | Description                                                                        |
+| ---------------------------------------- | ---------------------------------------------------------------------------------- |
+| `pbs-plus.io/backup=true`                | Required: registers this PVC as a PBS Plus target                                  |
+| `pbs-plus.io/restore=false`              | Optional: reject restore jobs targeting this PVC while allowing backups            |
+| `pbs-plus.io/allow-restore-to-namespaces`| Optional: comma-separated destination namespaces (or `*`) allowed via `RestoreRequest` |
+| `pbs-plus.io/snapshot=true`              | Optional: force snapshot mode (always enabled for RWO/RWOP, opt-in RWX)            |
+| `pbs-plus.io/volumesnapshotclass`        | Optional: override the `VolumeSnapshotClass` for this PVC                          |
 
 ### Bootstrap Secret Keys (`pbs-plus-operator/pbs-plus-bootstrap`)
 

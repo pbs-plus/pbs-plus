@@ -220,11 +220,13 @@ func BuildWorkerPod(cfg WorkerPodConfig, opts WorkerPodOptions) *corev1.Pod {
 		secCtx.RunAsNonRoot = new(true)
 	}
 
-	var podSecCtx *corev1.PodSecurityContext
+	podSecCtx := &corev1.PodSecurityContext{
+		SeccompProfile: &corev1.SeccompProfile{
+			Type: corev1.SeccompProfileTypeRuntimeDefault,
+		},
+	}
 	if cfg.FSGroup != nil {
-		podSecCtx = &corev1.PodSecurityContext{
-			FSGroup: new(*cfg.FSGroup),
-		}
+		podSecCtx.FSGroup = new(*cfg.FSGroup)
 	}
 
 	return &corev1.Pod{
@@ -501,11 +503,13 @@ func BuildPVCRestoreWorkerPod(cfg WorkerPodConfig, opts PVCRestoreWorkerPodOptio
 		secCtx.RunAsNonRoot = new(true)
 	}
 
-	var podSecCtx *corev1.PodSecurityContext
+	podSecCtx := &corev1.PodSecurityContext{
+		SeccompProfile: &corev1.SeccompProfile{
+			Type: corev1.SeccompProfileTypeRuntimeDefault,
+		},
+	}
 	if cfg.FSGroup != nil {
-		podSecCtx = &corev1.PodSecurityContext{
-			FSGroup: new(*cfg.FSGroup),
-		}
+		podSecCtx.FSGroup = new(*cfg.FSGroup)
 	}
 
 	podName := fmt.Sprintf("pbs-rs-%s", opts.SessionHash)
@@ -1217,6 +1221,7 @@ func RunPVCRestoreWorker(ctx context.Context, cfg PVCRestoreWorkerRuntimeConfig)
 		TokenFile:          cfg.TokenFile,
 		RestoreID:          cfg.RestoreID,
 		Version:            cfg.Version,
+		TerminationLogPath: termPath,
 	}, func(runCtx context.Context, client *pxar.Client) error {
 		log.Info("worker starting PVC restore", "restoreID", cfg.RestoreID, "srcPath", srcPath, "destDir", destDir)
 		return pxar.RestoreWithOptions(runCtx, client, []string{srcPath}, pxar.RestoreOptions{
@@ -1271,6 +1276,7 @@ func RunDatabaseRestoreWorker(ctx context.Context, cfg DatabaseRestoreWorkerRunt
 		TokenFile:          cfg.TokenFile,
 		RestoreID:          cfg.RestoreID,
 		Version:            cfg.Version,
+		TerminationLogPath: termPath,
 	}, func(runCtx context.Context, client *pxar.Client) error {
 		archiveDir, mErr := os.MkdirTemp(cfg.StagingDir, ".pbs-plus-database-restore-")
 		if mErr != nil {
@@ -1332,6 +1338,7 @@ type restoreStreamParams struct {
 	TokenFile          string
 	RestoreID          string
 	Version            string
+	TerminationLogPath string
 }
 
 func runRestoreStream(ctx context.Context, p restoreStreamParams, fn func(context.Context, *pxar.Client) error) error {
@@ -1377,6 +1384,7 @@ func runRestoreStream(ctx context.Context, p restoreStreamParams, fn func(contex
 				client := pxar.NewRemoteClient(pipe, p.RestoreID)
 				runErr := fn(ctx, client)
 				if runErr != nil {
+					writeTerminationMessage(p.TerminationLogPath, runErr)
 					_ = client.Fail(runErr)
 					runDone <- runErr
 					return

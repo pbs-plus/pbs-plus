@@ -20,6 +20,7 @@ import (
 	"github.com/pbs-plus/pbs-plus/internal/log"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/dynamic/dynamicinformer"
 	"k8s.io/client-go/informers"
@@ -279,9 +280,15 @@ func (o *Operator) runController(ctx context.Context) error {
 	})
 
 	synced := []cache.InformerSynced{pvcInformer.Informer().HasSynced}
+	dbInstalled := o.crdInstalled(DatabaseBackupTargetGVR)
+	rrInstalled := o.crdInstalled(RestoreRequestGVR)
+
 	var dynFactory dynamicinformer.DynamicSharedInformerFactory
-	if o.databaseCRDInstalled() {
+	if (dbInstalled || rrInstalled) && o.config.DynamicClient != nil {
 		dynFactory = dynamicinformer.NewFilteredDynamicSharedInformerFactory(o.config.DynamicClient, 5*time.Minute, watchNS, nil)
+	}
+
+	if dbInstalled && dynFactory != nil {
 		dbInformer := dynFactory.ForResource(DatabaseBackupTargetGVR)
 		targets.ConfigureDatabaseTargets(dbInformer.Lister(), func(statusCtx context.Context, d DatabaseTargetInfo) {
 			updateDBStatus(statusCtx, d, "", "")
@@ -292,6 +299,24 @@ func (o *Operator) runController(ctx context.Context) error {
 		synced = append(synced, dbInformer.Informer().HasSynced)
 	} else {
 		log.Info("DatabaseBackupTarget CRD not installed, watching PVCs only")
+	}
+
+	var restoreReqCtrl *RestoreRequestController
+	if rrInstalled && dynFactory != nil {
+		rrInformer := dynFactory.ForResource(RestoreRequestGVR)
+		restoreReqCtrl = NewRestoreRequestController(
+			rrInformer.Lister(),
+			o.config.DynamicClient,
+			targets,
+			identity,
+			o.connected.Load,
+		)
+		if _, err := rrInformer.Informer().AddEventHandler(restoreReqCtrl.EventHandler()); err != nil {
+			return err
+		}
+		synced = append(synced, rrInformer.Informer().HasSynced)
+	} else {
+		log.Info("RestoreRequest CRD not installed, GitOps restores disabled")
 	}
 
 	factory.Start(ctx.Done())
@@ -313,6 +338,11 @@ func (o *Operator) runController(ctx context.Context) error {
 	wg.Go(func() {
 		targets.Run(ctx, 2)
 	})
+	if restoreReqCtrl != nil {
+		wg.Go(func() {
+			restoreReqCtrl.Run(ctx, 1)
+		})
+	}
 	wg.Go(func() {
 		o.renewalLoop(ctx, identity, targets)
 	})
@@ -593,7 +623,7 @@ func buildOperatorRouter(
 			return arpc.Response{}, arpc.WrapError(err)
 		}
 		timeout := 4*time.Minute + 45*time.Second
-		drive := deriveRestoreDrive(restoreReq.Drive, restoreReq.DestPath)
+		drive, _ := deriveRestoreDriveAndSubpath(restoreReq.Drive, restoreReq.Subpath, restoreReq.DestPath)
 		if strings.HasPrefix(drive, "db/") {
 			timeout = time.Duration(defaultDBTimeoutSeconds) * time.Second
 			if dbTarget, ok := targets.GetDatabaseTarget(drive); ok && dbTarget.RestoreTimeoutSeconds > 0 {
@@ -614,9 +644,13 @@ func buildOperatorRouter(
 		if err := cbor.Unmarshal(req.Payload, &closeReq); err != nil {
 			return arpc.Response{}, arpc.WrapError(err)
 		}
+		reason := strings.TrimSpace(closeReq.Error)
+		if reason == "" && closeReq.Failed {
+			reason = "restore failed"
+		}
 		cleanCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		if err := sessions.CleanupRestore(cleanCtx, closeReq.RestoreID); err != nil {
+		if err := sessions.CleanupRestoreWithReason(cleanCtx, closeReq.RestoreID, reason); err != nil {
 			log.Error(err, "failed cleaning up restore session", "restoreID", closeReq.RestoreID)
 			return arpc.Response{}, arpc.WrapError(err)
 		}
@@ -630,13 +664,13 @@ func buildOperatorRouter(
 	return router
 }
 
-func (o *Operator) databaseCRDInstalled() bool {
-	resList, err := o.config.Clientset.Discovery().ServerResourcesForGroupVersion(DatabaseBackupTargetGVR.GroupVersion().String())
+func (o *Operator) crdInstalled(gvr schema.GroupVersionResource) bool {
+	resList, err := o.config.Clientset.Discovery().ServerResourcesForGroupVersion(gvr.GroupVersion().String())
 	if err != nil || resList == nil {
 		return false
 	}
 	for _, r := range resList.APIResources {
-		if r.Name == DatabaseBackupTargetGVR.Resource {
+		if r.Name == gvr.Resource {
 			return true
 		}
 	}

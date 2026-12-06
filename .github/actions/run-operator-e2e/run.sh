@@ -259,6 +259,7 @@ EOF
 log_step "4. Deploy pbs-plus-operator"
 kubectl apply -f deploy/kubernetes/operator.yaml
 kubectl wait --for=condition=Established crd/databasebackuptargets.pbs-plus.io --timeout=60s
+kubectl wait --for=condition=Established crd/restorerequests.pbs-plus.io --timeout=60s
 
 kubectl create secret generic pbs-plus-bootstrap \
 	--from-literal=server-url="https://pbs-plus-test:8008" \
@@ -797,6 +798,109 @@ for cr in pg-strict mariadb-server; do
 	wait_for "dbtarget ${cr} restore status true:Succeeded" 30 dbtarget_restore_succeeded "$cr"
 done
 echo "  PASS: PostgreSQL and MariaDB DatabaseBackupTarget restores succeeded"
+assert_no_orphans
+
+# 10f. GitOps self-service RestoreRequest CRD (PVC + Database + cross-namespace isolation)
+rr_phase() {
+	local ns="$1" name="$2" expected="$3"
+	local got
+	got=$(kubectl -n "$ns" get pbsrestore "$name" -o jsonpath='{.status.phase}' 2>/dev/null || true)
+	[ "$got" = "$expected" ]
+}
+
+cat <<EOF | kubectl apply -f -
+apiVersion: pbs-plus.io/v1alpha1
+kind: RestoreRequest
+metadata:
+  name: gitops-rwx-restore
+  namespace: test-app
+spec:
+  targetRef:
+    kind: PersistentVolumeClaim
+    name: rwx-data
+  source:
+    store: test
+    namespace: ${PBS_NS}
+    backupJob: ${RWX_JOB_ID}
+    sourceTargetRef:
+      name: rwx-data
+    snapshot: latest
+  pvc:
+    destSubpath: gitops-restored
+    mode: noAttr
+---
+apiVersion: pbs-plus.io/v1alpha1
+kind: RestoreRequest
+metadata:
+  name: gitops-pg-restore
+  namespace: test-app
+spec:
+  targetRef:
+    kind: DatabaseBackupTarget
+    name: pg-strict
+  source:
+    store: test
+    namespace: ${PBS_NS}
+    backupJob: ${PG_STRICT_JOB}
+    sourceTargetRef:
+      name: pg-strict
+    snapshot: latest
+  database:
+    destinationDatabase: appdb_gitops
+    replaceExisting: true
+EOF
+
+wait_for "RestoreRequest gitops-rwx-restore Succeeded" "$TIMEOUT_SECONDS" rr_phase test-app gitops-rwx-restore Succeeded
+kubectl -n test-app exec rwx-writer -- test -f /data/gitops-restored/rwx-hello.txt \
+	|| die "expected /data/gitops-restored/rwx-hello.txt after GitOps RWX restore"
+
+wait_for "RestoreRequest gitops-pg-restore Succeeded" "$TIMEOUT_SECONDS" rr_phase test-app gitops-pg-restore Succeeded
+PG_GITOPS_VAL=$(kubectl -n test-app exec deployment/pg-test -- psql -U postgres -d appdb_gitops -tAc "SELECT val FROM items WHERE id = 1;" | tr -d '[:space:]')
+[ "$PG_GITOPS_VAL" = "pg-e2e-ok" ] || die "expected pg-e2e-ok in appdb_gitops, got: $PG_GITOPS_VAL"
+
+kubectl create namespace other-app
+cat <<EOF | kubectl apply -f -
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: stolen-target
+  namespace: other-app
+  annotations:
+    pbs-plus.io/backup: "true"
+spec:
+  accessModes: ["ReadWriteOnce"]
+  storageClassName: csi-hostpath-sc
+  resources:
+    requests:
+      storage: 100Mi
+EOF
+
+OTHER_TARGET="kind-e2e - other-app/stolen-target"
+wait_for "cross-ns test target '${OTHER_TARGET}' registered in PBS Plus" 60 target_ready "$OTHER_TARGET"
+
+cat <<EOF | kubectl apply -f -
+apiVersion: pbs-plus.io/v1alpha1
+kind: RestoreRequest
+metadata:
+  name: cross-ns-denied
+  namespace: other-app
+spec:
+  targetRef:
+    kind: PersistentVolumeClaim
+    name: stolen-target
+  source:
+    store: test
+    namespace: ${PBS_NS}
+    backupJob: ${RWO_JOB_ID}
+    sourceTargetRef:
+      name: rwo-data
+      namespace: test-app
+    snapshot: latest
+EOF
+
+wait_for "RestoreRequest cross-ns-denied Failed" 60 rr_phase other-app cross-ns-denied Failed
+kubectl delete namespace other-app --wait=true
+echo "  PASS: GitOps RestoreRequest CRD (RWX PVC, PG DB, and cross-namespace isolation) succeeded"
 assert_no_orphans
 
 log_step "11. Verify operator restarts cleanly from persisted cert Secret without bootstrap Secret"

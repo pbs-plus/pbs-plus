@@ -20,10 +20,11 @@ import (
 )
 
 const (
-	BackupAnnotation              = "pbs-plus.io/backup"
-	RestoreAnnotation             = "pbs-plus.io/restore"
-	SnapshotAnnotation            = "pbs-plus.io/snapshot"
-	VolumeSnapshotClassAnnotation = "pbs-plus.io/volumesnapshotclass"
+	BackupAnnotation                   = "pbs-plus.io/backup"
+	RestoreAnnotation                  = "pbs-plus.io/restore"
+	AllowRestoreToNamespacesAnnotation = "pbs-plus.io/allow-restore-to-namespaces"
+	SnapshotAnnotation                 = "pbs-plus.io/snapshot"
+	VolumeSnapshotClassAnnotation      = "pbs-plus.io/volumesnapshotclass"
 
 	ManagedByLabel = "app.kubernetes.io/managed-by"
 	ManagedByValue = "pbs-plus-operator"
@@ -41,16 +42,17 @@ const (
 
 // PVCInfo holds the cached state of an annotated PVC eligible for backup.
 type PVCInfo struct {
-	Namespace       string
-	Name            string
-	StorageClass    string
-	Phase           corev1.PersistentVolumeClaimPhase
-	AccessModes     []corev1.PersistentVolumeAccessMode
-	VolumeMode      corev1.PersistentVolumeMode
-	CapacityBytes   uint64
-	UseSnapshot     bool
-	SnapshotClass   string
-	RestoreDisabled bool
+	Namespace                string
+	Name                     string
+	StorageClass             string
+	Phase                    corev1.PersistentVolumeClaimPhase
+	AccessModes              []corev1.PersistentVolumeAccessMode
+	VolumeMode               corev1.PersistentVolumeMode
+	CapacityBytes            uint64
+	UseSnapshot              bool
+	SnapshotClass            string
+	RestoreDisabled          bool
+	AllowRestoreToNamespaces []string
 }
 
 // Key returns the "<namespace>/<name>" target identifier used as the PBS Plus drive ID.
@@ -508,17 +510,81 @@ func buildPVCInfo(pvc *corev1.PersistentVolumeClaim) PVCInfo {
 	accessModes := slices.Clone(pvc.Spec.AccessModes)
 
 	return PVCInfo{
-		Namespace:       pvc.Namespace,
-		Name:            pvc.Name,
-		StorageClass:    sc,
-		Phase:           pvc.Status.Phase,
-		AccessModes:     accessModes,
-		VolumeMode:      volMode,
-		CapacityBytes:   capacity,
-		UseSnapshot:     requiresSnapshot(accessModes) || forceSnapshot,
-		SnapshotClass:   strings.TrimSpace(pvc.Annotations[VolumeSnapshotClassAnnotation]),
-		RestoreDisabled: strings.EqualFold(strings.TrimSpace(pvc.Annotations[RestoreAnnotation]), "false"),
+		Namespace:                pvc.Namespace,
+		Name:                     pvc.Name,
+		StorageClass:             sc,
+		Phase:                    pvc.Status.Phase,
+		AccessModes:              accessModes,
+		VolumeMode:               volMode,
+		CapacityBytes:            capacity,
+		UseSnapshot:              requiresSnapshot(accessModes) || forceSnapshot,
+		SnapshotClass:            strings.TrimSpace(pvc.Annotations[VolumeSnapshotClassAnnotation]),
+		RestoreDisabled:          strings.EqualFold(strings.TrimSpace(pvc.Annotations[RestoreAnnotation]), "false"),
+		AllowRestoreToNamespaces: parseNamespaceAllowlist(pvc.Annotations[AllowRestoreToNamespacesAnnotation]),
 	}
+}
+
+func parseNamespaceAllowlist(raw string) []string {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	seen := make(map[string]struct{})
+	var out []string
+	for part := range strings.SplitSeq(raw, ",") {
+		ns := strings.TrimSpace(part)
+		if ns == "" {
+			continue
+		}
+		if _, ok := seen[ns]; !ok {
+			seen[ns] = struct{}{}
+			out = append(out, ns)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+func namespaceAllowed(srcNS, destNS string, allowlist []string) bool {
+	if srcNS != "" && srcNS == destNS {
+		return true
+	}
+	for _, entry := range allowlist {
+		if entry == "*" || entry == destNS {
+			return true
+		}
+	}
+	return false
+}
+
+// AllowedSourceTargetsForNamespace returns the PBS Plus target names whose snapshots a RestoreRequest
+// in destNS is permitted to read, honoring same-namespace isolation plus explicit allowlists.
+func (t *TargetTracker) AllowedSourceTargetsForNamespace(clusterName, destNS string, wantDB bool) []string {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+
+	var keys []string
+	if wantDB {
+		for _, dbInfo := range t.dbTargets {
+			if dbInfo.ValidationErr != "" {
+				continue
+			}
+			if namespaceAllowed(dbInfo.Namespace, destNS, dbInfo.AllowRestoreToNamespaces) {
+				keys = append(keys, dbInfo.Key())
+			}
+		}
+	} else {
+		for _, pvcInfo := range t.pvcs {
+			if namespaceAllowed(pvcInfo.Namespace, destNS, pvcInfo.AllowRestoreToNamespaces) {
+				keys = append(keys, pvcInfo.Key())
+			}
+		}
+	}
+	sort.Strings(keys)
+	out := make([]string, 0, len(keys))
+	for _, k := range keys {
+		out = append(out, clusterName+" - "+k)
+	}
+	return out
 }
 
 func requiresSnapshot(modes []corev1.PersistentVolumeAccessMode) bool {
@@ -536,5 +602,6 @@ func pvcInfoEqual(a, b PVCInfo) bool {
 		a.UseSnapshot == b.UseSnapshot &&
 		a.SnapshotClass == b.SnapshotClass &&
 		a.RestoreDisabled == b.RestoreDisabled &&
+		slices.Equal(a.AllowRestoreToNamespaces, b.AllowRestoreToNamespaces) &&
 		slices.Equal(a.AccessModes, b.AccessModes)
 }

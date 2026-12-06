@@ -1074,3 +1074,108 @@ func TestRunDatabaseRestoreWorkerLoopback(t *testing.T) {
 		}
 	})
 }
+
+func TestEdgeCasesSeccompCleanupReasonSubpathAndFailFast(t *testing.T) {
+	// Fix #2: Both PVC backup and PVC restore pods enforce RuntimeDefault seccomp profile.
+	cfg := WorkerPodConfig{
+		Image:              "operator:test",
+		RelayAdvertiseAddr: "relay:9443",
+		RelayCAFingerprint: "abc",
+	}
+	bkPod := BuildWorkerPod(cfg, WorkerPodOptions{Namespace: "app", PVCName: "data", BackupID: "bk-1", SessionHash: "0011223344556677"})
+	if bkPod.Spec.SecurityContext == nil || bkPod.Spec.SecurityContext.SeccompProfile == nil || bkPod.Spec.SecurityContext.SeccompProfile.Type != corev1.SeccompProfileTypeRuntimeDefault {
+		t.Fatalf("backup worker pod missing RuntimeDefault seccomp profile: %+v", bkPod.Spec.SecurityContext)
+	}
+	rsPod := BuildPVCRestoreWorkerPod(cfg, PVCRestoreWorkerPodOptions{Namespace: "app", PVCName: "data", RestoreID: "rs-1", SessionHash: "0011223344556677"})
+	if rsPod.Spec.SecurityContext == nil || rsPod.Spec.SecurityContext.SeccompProfile == nil || rsPod.Spec.SecurityContext.SeccompProfile.Type != corev1.SeccompProfileTypeRuntimeDefault {
+		t.Fatalf("restore worker pod missing RuntimeDefault seccomp profile: %+v", rsPod.Spec.SecurityContext)
+	}
+
+	// Fix #5: Derive fallback subpath cleanly when Drive is omitted by legacy servers.
+	drive, sub := deriveRestoreDriveAndSubpath("", "", "app/my-pvc/sub/dir")
+	if drive != "app/my-pvc" || sub != "sub/dir" {
+		t.Fatalf("deriveRestoreDriveAndSubpath = (%q, %q), want (app/my-pvc, sub/dir)", drive, sub)
+	}
+
+	// Fix #1: CleanupRestoreWithReason preserves explicit failure reason even if pod is not terminated yet.
+	ctx := context.Background()
+	cs := fake.NewSimpleClientset()
+	sm := NewSessionManager(cs, nil, func() WorkerPodConfig { return cfg })
+	var (
+		gotStatus string
+		gotMsg    string
+	)
+	sm.ConfigureDatabaseRestore(func(_ context.Context, _ DatabaseTargetInfo, status, msg string) {
+		gotStatus = status
+		gotMsg = msg
+	})
+	sm.sessions[restoreSessionKey("rs-reason")] = &backupSession{
+		restoreID:     "rs-reason",
+		isRestore:     true,
+		namespace:     "databases",
+		workerPodName: "pbs-dbrs-running",
+		isDatabase:    true,
+		dbTarget:      DatabaseTargetInfo{Namespace: "databases", Name: "pg"},
+	}
+	if err := sm.CleanupRestoreWithReason(ctx, "rs-reason", "server reported fatal sql error"); err != nil {
+		t.Fatal(err)
+	}
+	if gotStatus != "Failed" || gotMsg != "server reported fatal sql error" {
+		t.Fatalf("got status=(%q, %q), want (Failed, server reported fatal sql error)", gotStatus, gotMsg)
+	}
+
+	// Fix #4: Unschedulable pod and FailedMount event fail fast in waitForWorkerReady.
+	smFast := NewSessionManager(cs, nil, func() WorkerPodConfig { return cfg })
+	smFast.podPollInterval = 10 * time.Millisecond
+	smFast.unschedulableGrace = 20 * time.Millisecond
+	smFast.mountFailGrace = 20 * time.Millisecond
+
+	_, err := cs.CoreV1().Pods("app").Create(ctx, &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "unsched-pod", Namespace: "app"},
+		Status: corev1.PodStatus{
+			Phase: corev1.PodPending,
+			Conditions: []corev1.PodCondition{{
+				Type:    corev1.PodScheduled,
+				Status:  corev1.ConditionFalse,
+				Reason:  "Unschedulable",
+				Message: "0/3 nodes are available: Insufficient cpu",
+			}},
+		},
+	}, metav1.CreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	unschedErr := smFast.waitForWorkerReady(ctx, &backupSession{
+		namespace:     "app",
+		workerPodName: "unsched-pod",
+		readyCh:       make(chan struct{}),
+	})
+	if unschedErr == nil || !strings.Contains(unschedErr.Error(), "unschedulable") {
+		t.Fatalf("expected unschedulable fail-fast error, got: %v", unschedErr)
+	}
+
+	_, err = cs.CoreV1().Pods("app").Create(ctx, &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "mount-pod", Namespace: "app"},
+		Status:     corev1.PodStatus{Phase: corev1.PodPending},
+	}, metav1.CreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = cs.CoreV1().Events("app").Create(ctx, &corev1.Event{
+		ObjectMeta:     metav1.ObjectMeta{Name: "ev-1", Namespace: "app"},
+		InvolvedObject: corev1.ObjectReference{Name: "mount-pod", Namespace: "app"},
+		Reason:         "FailedMount",
+		Message:        `secret "missing-db-secret" not found`,
+	}, metav1.CreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mountErr := smFast.waitForWorkerReady(ctx, &backupSession{
+		namespace:     "app",
+		workerPodName: "mount-pod",
+		readyCh:       make(chan struct{}),
+	})
+	if mountErr == nil || !strings.Contains(mountErr.Error(), "missing-db-secret") {
+		t.Fatalf("expected FailedMount fail-fast error, got: %v", mountErr)
+	}
+}

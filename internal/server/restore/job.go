@@ -165,6 +165,18 @@ func (b *restoreJob) cleanup() {
 	}
 	if b.job.DestTarget.IsAgent() && b.app.Agents != nil {
 		cleanReq := fswire.RestoreCloseReq{RestoreID: b.job.ID}
+		errMsg := ""
+		if b.err != nil {
+			errMsg = b.err.Error()
+		} else if b.remoteServer != nil {
+			if ferr := b.remoteServer.FatalErr(); ferr != nil {
+				errMsg = ferr.Error()
+			}
+		}
+		if errMsg != "" {
+			cleanReq.Failed = true
+			cleanReq.Error = errMsg
+		}
 		cleanCtx, cleanCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		if qSess, qOk := b.app.Agents.GetQuicPipe(b.job.DestTarget.GetHostname()); qOk {
 			_, _ = qSess.CallMessage(cleanCtx, "cleanup_restore", &cleanReq)
@@ -295,7 +307,13 @@ func (b *restoreJob) agentExecute(ctx context.Context, idempotencyKey string) er
 			&fswire.TargetStatusReq{Drive: b.job.DestTarget.VolumeID, Restore: true},
 		)
 	}
-	if statusErr != nil || !strings.HasPrefix(respMsg, "reachable") {
+	if statusErr != nil {
+		return fmt.Errorf("%w: %s: %v", jobs.ErrTargetUnreachable, b.job.DestTarget.Name, statusErr)
+	}
+	if !strings.HasPrefix(respMsg, "reachable") {
+		if respMsg != "" {
+			return fmt.Errorf("%w: %s: %s", jobs.ErrTargetUnreachable, b.job.DestTarget.Name, respMsg)
+		}
 		return fmt.Errorf("%w: %s", jobs.ErrTargetUnreachable, b.job.DestTarget.Name)
 	}
 

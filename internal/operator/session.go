@@ -81,13 +81,15 @@ func (s *backupSession) closeBridge() {
 
 // SessionManager coordinates on-demand backup and restore sessions, worker readiness, cleanup, and orphan sweeping.
 type SessionManager struct {
-	clientset         kubernetes.Interface
-	snapshotMgr       *SnapshotManager
-	workerCfg         func() WorkerPodConfig
-	podPollInterval   time.Duration
-	dbLookup          func(string) (DatabaseTargetInfo, bool)
-	onDBStatus        func(context.Context, DatabaseTargetInfo, string, string)
-	onDBRestoreStatus func(context.Context, DatabaseTargetInfo, string, string)
+	clientset          kubernetes.Interface
+	snapshotMgr        *SnapshotManager
+	workerCfg          func() WorkerPodConfig
+	podPollInterval    time.Duration
+	unschedulableGrace time.Duration
+	mountFailGrace     time.Duration
+	dbLookup           func(string) (DatabaseTargetInfo, bool)
+	onDBStatus         func(context.Context, DatabaseTargetInfo, string, string)
+	onDBRestoreStatus  func(context.Context, DatabaseTargetInfo, string, string)
 
 	mu       sync.Mutex
 	sessions map[string]*backupSession
@@ -99,11 +101,13 @@ func NewSessionManager(
 	workerCfg func() WorkerPodConfig,
 ) *SessionManager {
 	return &SessionManager{
-		clientset:       clientset,
-		snapshotMgr:     snapshotMgr,
-		workerCfg:       workerCfg,
-		podPollInterval: 2 * time.Second,
-		sessions:        make(map[string]*backupSession),
+		clientset:          clientset,
+		snapshotMgr:        snapshotMgr,
+		workerCfg:          workerCfg,
+		podPollInterval:    2 * time.Second,
+		unschedulableGrace: 30 * time.Second,
+		mountFailGrace:     20 * time.Second,
+		sessions:           make(map[string]*backupSession),
 	}
 }
 
@@ -377,30 +381,34 @@ func (m *SessionManager) StartRestore(ctx context.Context, req fswire.RestoreReq
 	if strings.TrimSpace(req.RestoreID) == "" {
 		return errors.New("restore ID is required")
 	}
-	drive := deriveRestoreDrive(req.Drive, req.DestPath)
+	drive, subpath := deriveRestoreDriveAndSubpath(req.Drive, req.Subpath, req.DestPath)
+	req.Subpath = subpath
 	if strings.HasPrefix(drive, "db/") {
 		return m.startDatabaseRestore(ctx, drive, req)
 	}
 	return m.startPVCRestore(ctx, drive, req)
 }
 
-func deriveRestoreDrive(drive, destPath string) string {
+func deriveRestoreDriveAndSubpath(drive, subpath, destPath string) (string, string) {
 	drive = strings.TrimSpace(drive)
 	if drive != "" {
-		return strings.Trim(drive, "/")
+		return strings.Trim(drive, "/"), subpath
 	}
 	cleaned := strings.Trim(filepath.ToSlash(strings.TrimSpace(destPath)), "/")
 	if cleaned == "" {
-		return ""
+		return "", subpath
 	}
 	parts := strings.Split(cleaned, "/")
 	if parts[0] == "db" && len(parts) >= 3 {
-		return strings.Join(parts[:3], "/")
+		return strings.Join(parts[:3], "/"), subpath
 	}
 	if len(parts) >= 2 {
-		return strings.Join(parts[:2], "/")
+		if strings.TrimSpace(subpath) == "" && len(parts) > 2 {
+			subpath = strings.Join(parts[2:], "/")
+		}
+		return strings.Join(parts[:2], "/"), subpath
 	}
-	return cleaned
+	return cleaned, subpath
 }
 
 func cleanRestoreSubpath(subpath string) (string, error) {
@@ -648,6 +656,11 @@ func (m *SessionManager) startDatabaseRestore(ctx context.Context, drive string,
 
 // CleanupRestore terminates the relay bridge and deletes the restore worker Pod and any staging PVC.
 func (m *SessionManager) CleanupRestore(ctx context.Context, restoreID string) error {
+	return m.CleanupRestoreWithReason(ctx, restoreID, "")
+}
+
+// CleanupRestoreWithReason tears down a restore session and records an explicit failure reason if supplied.
+func (m *SessionManager) CleanupRestoreWithReason(ctx context.Context, restoreID, reason string) error {
 	sessionKey := restoreSessionKey(restoreID)
 	m.mu.Lock()
 	sess, ok := m.sessions[sessionKey]
@@ -664,7 +677,10 @@ func (m *SessionManager) CleanupRestore(ctx context.Context, restoreID string) e
 	var errs []error
 	sess.mu.Lock()
 	podName := sess.workerPodName
-	errMsg := sess.outcomeErr
+	errMsg := strings.TrimSpace(reason)
+	if errMsg == "" {
+		errMsg = sess.outcomeErr
+	}
 	sess.mu.Unlock()
 
 	if podName != "" {
@@ -979,8 +995,26 @@ func (m *SessionManager) SweepOrphans(ctx context.Context, watchNamespace string
 }
 
 func (m *SessionManager) waitForWorkerReady(ctx context.Context, sess *backupSession) error {
-	ticker := time.NewTicker(m.podPollInterval)
+	pollInterval := m.podPollInterval
+	if pollInterval <= 0 {
+		pollInterval = 2 * time.Second
+	}
+	unschedGrace := m.unschedulableGrace
+	if unschedGrace <= 0 {
+		unschedGrace = 30 * time.Second
+	}
+	mountGrace := m.mountFailGrace
+	if mountGrace <= 0 {
+		mountGrace = 20 * time.Second
+	}
+
+	ticker := time.NewTicker(pollInterval)
 	defer ticker.Stop()
+
+	var (
+		pendingSince       time.Time
+		unschedulableSince time.Time
+	)
 
 	for {
 		select {
@@ -999,8 +1033,58 @@ func (m *SessionManager) waitForWorkerReady(ctx context.Context, sess *backupSes
 			if failErr := checkWorkerPodFailure(pod); failErr != nil {
 				return failErr
 			}
+
+			now := time.Now()
+			if unschedMsg := podUnschedulableMessage(pod); unschedMsg != "" {
+				if unschedulableSince.IsZero() {
+					unschedulableSince = now
+				} else if now.Sub(unschedulableSince) >= unschedGrace {
+					return fmt.Errorf("worker pod %s/%s unschedulable: %s", pod.Namespace, pod.Name, unschedMsg)
+				}
+			} else {
+				unschedulableSince = time.Time{}
+			}
+
+			if pod.Status.Phase == corev1.PodPending {
+				if pendingSince.IsZero() {
+					pendingSince = now
+				} else if now.Sub(pendingSince) >= mountGrace {
+					if mountMsg := m.checkPodMountFailure(ctx, pod); mountMsg != "" {
+						return fmt.Errorf("worker pod %s/%s mount failed: %s", pod.Namespace, pod.Name, mountMsg)
+					}
+				}
+			} else {
+				pendingSince = time.Time{}
+			}
 		}
 	}
+}
+
+func podUnschedulableMessage(pod *corev1.Pod) string {
+	for _, cond := range pod.Status.Conditions {
+		if cond.Type == corev1.PodScheduled && cond.Status == corev1.ConditionFalse && cond.Reason == "Unschedulable" {
+			if strings.TrimSpace(cond.Message) != "" {
+				return strings.TrimSpace(cond.Message)
+			}
+			return "pod could not be scheduled"
+		}
+	}
+	return ""
+}
+
+func (m *SessionManager) checkPodMountFailure(ctx context.Context, pod *corev1.Pod) string {
+	events, err := m.clientset.CoreV1().Events(pod.Namespace).List(ctx, metav1.ListOptions{
+		FieldSelector: "involvedObject.name=" + pod.Name + ",reason=FailedMount",
+	})
+	if err != nil || events == nil {
+		return ""
+	}
+	for _, ev := range events.Items {
+		if ev.Reason == "FailedMount" && strings.TrimSpace(ev.Message) != "" {
+			return strings.TrimSpace(ev.Message)
+		}
+	}
+	return ""
 }
 
 func checkPodTerminatedError(pod *corev1.Pod) error {

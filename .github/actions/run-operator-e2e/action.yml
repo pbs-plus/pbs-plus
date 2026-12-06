@@ -46,7 +46,7 @@ runs:
         kubectl -n pbs-plus-operator logs deployment/pbs-plus-operator --tail=200 || true
         echo "=== Cluster resources (pbs-plus-operator & test-app) ==="
         kubectl -n pbs-plus-operator get all,secrets,leases,events || true
-        kubectl -n test-app get all,pvc,volumesnapshots,databasebackuptargets,events -o wide || true
+        kubectl -n test-app get all,pvc,volumesnapshots,databasebackuptargets,restorerequests,events -o wide || true
         echo "=== VolumeSnapshotClasses & Contents ==="
         kubectl get volumesnapshotclasses,volumesnapshotcontents -o wide || true
         echo "=== snapshot-controller logs ==="

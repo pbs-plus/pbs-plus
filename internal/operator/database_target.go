@@ -37,40 +37,41 @@ var DatabaseBackupTargetGVR = schema.GroupVersionResource{
 
 // DatabaseTargetInfo holds the parsed and validated spec of a DatabaseBackupTarget CR.
 type DatabaseTargetInfo struct {
-	Namespace             string
-	Name                  string
-	Generation            int64
-	Engine                string
-	Host                  string
-	Port                  int
-	TLSMode               string
-	CASecretName          string
-	CASecretKey           string
-	SecretName            string
-	Username              string
-	UsernameKey           string
-	PasswordKey           string
-	Scope                 string
-	Database              string
-	TimeoutSeconds        int64
-	ClientImage           string
-	ClientDir             string
-	VersionPolicy         string
-	StagingSizeLimit      string
-	StagingStorageClass   string
-	StagingSize           string
-	ServiceAccountName    string
-	PodLabels             map[string]string
-	RunAsUser             *int64
-	FSGroup               *int64
-	Resources             *corev1.ResourceRequirements
-	RestoreEnabled        bool
-	RestoreSecretName     string
-	RestoreUsername       string
-	RestoreUsernameKey    string
-	RestorePasswordKey    string
-	RestoreTimeoutSeconds int64
-	ValidationErr         string
+	Namespace                string
+	Name                     string
+	Generation               int64
+	Engine                   string
+	Host                     string
+	Port                     int
+	TLSMode                  string
+	CASecretName             string
+	CASecretKey              string
+	SecretName               string
+	Username                 string
+	UsernameKey              string
+	PasswordKey              string
+	Scope                    string
+	Database                 string
+	TimeoutSeconds           int64
+	AllowRestoreToNamespaces []string
+	ClientImage              string
+	ClientDir                string
+	VersionPolicy            string
+	StagingSizeLimit         string
+	StagingStorageClass      string
+	StagingSize              string
+	ServiceAccountName       string
+	PodLabels                map[string]string
+	RunAsUser                *int64
+	FSGroup                  *int64
+	Resources                *corev1.ResourceRequirements
+	RestoreEnabled           bool
+	RestoreSecretName        string
+	RestoreUsername          string
+	RestoreUsernameKey       string
+	RestorePasswordKey       string
+	RestoreTimeoutSeconds    int64
+	ValidationErr            string
 }
 
 // EffectiveRestoreCredentials returns the Secret name, optional literal username,
@@ -211,6 +212,12 @@ func ParseDatabaseTarget(obj *unstructured.Unstructured) DatabaseTargetInfo {
 		info.TimeoutSeconds = timeout
 	} else {
 		info.TimeoutSeconds = defaultDBTimeoutSeconds
+	}
+
+	if allowList, allowFound, allowErr := unstructured.NestedStringSlice(spec, "backup", "allowRestoreToNamespaces"); allowErr != nil {
+		errs = append(errs, fmt.Sprintf("invalid spec.backup.allowRestoreToNamespaces: %v", allowErr))
+	} else if allowFound {
+		info.AllowRestoreToNamespaces = parseNamespaceAllowlist(strings.Join(allowList, ","))
 	}
 
 	info.ClientImage = strings.TrimSpace(nestedStr(spec, "client", "image"))
@@ -434,6 +441,7 @@ func databaseTargetEqual(a, b DatabaseTargetInfo) bool {
 		a.RestorePasswordKey != b.RestorePasswordKey ||
 		a.RestoreTimeoutSeconds != b.RestoreTimeoutSeconds ||
 		a.ValidationErr != b.ValidationErr ||
+		!slices.Equal(a.AllowRestoreToNamespaces, b.AllowRestoreToNamespaces) ||
 		!ptrInt64Equal(a.RunAsUser, b.RunAsUser) ||
 		!ptrInt64Equal(a.FSGroup, b.FSGroup) ||
 		!stringMapEqual(a.PodLabels, b.PodLabels) ||
