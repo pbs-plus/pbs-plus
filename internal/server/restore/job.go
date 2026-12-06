@@ -283,6 +283,9 @@ func (b *restoreJob) runPreScript(ctx context.Context) error {
 }
 
 func (b *restoreJob) agentExecute(ctx context.Context, idempotencyKey string) error {
+	endSetup := b.app.BeginControlSetup()
+	defer endSetup()
+
 	preCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 
@@ -383,6 +386,7 @@ func (b *restoreJob) agentExecute(ctx context.Context, idempotencyKey string) er
 	defer pipeCtxCancel()
 
 	agentRPC, err := b.app.Agents.WaitStreamPipe(pipeCtx, childKey)
+	endSetup()
 	if err != nil {
 		return err
 	}

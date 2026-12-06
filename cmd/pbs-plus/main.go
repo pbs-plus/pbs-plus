@@ -181,6 +181,12 @@ func main() {
 			services.Engine.ResumeClaiming()
 		}
 
+		setupWaitCtx, setupWaitCancel := context.WithTimeout(ctx, 30*time.Second)
+		if werr := app.WaitControlSetup(setupWaitCtx); werr != nil {
+			log.Warn("timed out waiting for in-flight control setup before reload", "error", werr.Error())
+		}
+		setupWaitCancel()
+
 		log.Info("suspending quic for reload")
 		udpFD, err := server.SuspendARPCQuic()
 		if err != nil {

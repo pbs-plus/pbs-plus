@@ -93,7 +93,7 @@ wait_for_exec_running() {
 		body=$(body_of "$resp")
 		state=$(jq -r '.data.state // empty' <<<"$body")
 		lock_count=$(docker exec pbs-plus-test sh -c 'ls -1 /var/run/pbs-plus-mount-locks/*.lock 2>/dev/null | wc -l' 2>/dev/null || echo 0)
-		if [ "$state" = "running" ] && [ "${lock_count:-0}" -ge 1 ]; then
+		if [ "$state" = "running" ] && [ "${lock_count:-0}" -ge 1 ] && docker exec pbs-plus-test pgrep -x proxmox-backup-client >/dev/null 2>&1; then
 			return 0
 		fi
 		if [ "$state" = "succeeded" ] || [ "$state" = "failed" ] || [ "$state" = "canceled" ]; then

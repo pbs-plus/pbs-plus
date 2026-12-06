@@ -5,6 +5,7 @@ package application
 import (
 	"context"
 	"fmt"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -42,8 +43,11 @@ type Runtime struct {
 	arpcFS           *safemap.Map[string, *arpcfs.ARPCFS]
 	CertManager      *mtls.CertManager
 
-	draining atomic.Bool
-	bgCancel context.CancelFunc
+	draining          atomic.Bool
+	bgCancel          context.CancelFunc
+	controlSetupMu    sync.Mutex
+	controlSetupCount int
+	controlSetupIdle  chan struct{}
 }
 
 func New(ctx context.Context, paths map[string]string) (*Runtime, error) {
@@ -121,6 +125,59 @@ func New(ctx context.Context, paths map[string]string) (*Runtime, error) {
 	go store.AlertScanner.Start(bgCtx, 1*time.Hour)
 
 	return store, nil
+}
+
+// BeginControlSetup marks an in-flight control-plane job setup (such as an
+// initial RPC and child stream establishment) so graceful reload waits briefly
+// before tearing down the QUIC control transport.
+func (s *Runtime) BeginControlSetup() func() {
+	if s == nil {
+		return func() {}
+	}
+	s.controlSetupMu.Lock()
+	if s.controlSetupCount == 0 {
+		s.controlSetupIdle = make(chan struct{})
+	}
+	s.controlSetupCount++
+	s.controlSetupMu.Unlock()
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			s.controlSetupMu.Lock()
+			if s.controlSetupCount > 0 {
+				s.controlSetupCount--
+				if s.controlSetupCount == 0 && s.controlSetupIdle != nil {
+					close(s.controlSetupIdle)
+					s.controlSetupIdle = nil
+				}
+			}
+			s.controlSetupMu.Unlock()
+		})
+	}
+}
+
+// WaitControlSetup waits until all in-flight control-plane job setups complete
+// or ctx is canceled.
+func (s *Runtime) WaitControlSetup(ctx context.Context) error {
+	if s == nil {
+		return nil
+	}
+	for {
+		s.controlSetupMu.Lock()
+		ch := s.controlSetupIdle
+		count := s.controlSetupCount
+		s.controlSetupMu.Unlock()
+
+		if count == 0 || ch == nil {
+			return nil
+		}
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 }
 
 // SetDraining marks whether this runtime belongs to an old daemon instance that

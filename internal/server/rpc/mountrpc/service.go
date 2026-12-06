@@ -169,6 +169,8 @@ func (s *Service) Backup(args *BackupArgs, reply *BackupReply) error {
 		s.Store.Agents.NotExpect(streamID)
 		return removeMountDirectory(mntPath)
 	})
+	endSetup := s.Store.BeginControlSetup()
+	defer endSetup()
 	caller := s.agent(args.TargetHostname)
 	if caller == nil {
 		reply.Status = 500
