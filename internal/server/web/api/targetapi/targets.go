@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -136,8 +137,8 @@ func D2DTargetAgentHandler(app *application.Runtime) http.HandlerFunc {
 			clientIP = strings.TrimSpace(ips[0])
 		}
 
-		if strings.Contains(clientIP, ":") {
-			clientIP = strings.Split(clientIP, ":")[0]
+		if host, _, splitErr := net.SplitHostPort(clientIP); splitErr == nil {
+			clientIP = host
 		}
 
 		tx, err := app.Target.NewTransaction()
@@ -179,6 +180,17 @@ func D2DTargetAgentHandler(app *application.Runtime) http.HandlerFunc {
 				w.WriteHeader(http.StatusInternalServerError)
 				respond.WriteErrorResponse(w, fmt.Errorf("Failed to upsert target %s: %w", targetName, err))
 				return
+			}
+		}
+
+		if authHostname != "" && clientIP != "" {
+			if host, hostErr := app.AgentHost.GetAgentHost(authHostname); hostErr == nil && host.IP != clientIP {
+				host.IP = clientIP
+				if err = app.AgentHost.UpdateAgentHost(tx, host); err != nil {
+					w.WriteHeader(http.StatusInternalServerError)
+					respond.WriteErrorResponse(w, fmt.Errorf("Failed to update agent address: %w", err))
+					return
+				}
 			}
 		}
 
