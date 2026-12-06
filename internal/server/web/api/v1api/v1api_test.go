@@ -581,10 +581,12 @@ func TestV1RestoresAndAdHocTrigger(t *testing.T) {
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("missing snapshot status = %d, want 404 (%s)", rec.Code, rec.Body.String())
 	}
+}
 
+func TestV1RestoreTriggerRollback(t *testing.T) {
 	// Engine submit failure rolls back created restore record cleanly.
 	unregEnv := newTestEnv(t, false)
-	rec = doReq(t, unregEnv.mux, adminCaller(), http.MethodPost, "/api/v1/restores/trigger", map[string]any{
+	rec := doReq(t, unregEnv.mux, adminCaller(), http.MethodPost, "/api/v1/restores/trigger", map[string]any{
 		"id":          "rollback-restore-id",
 		"store":       "store-a",
 		"dest_target": "local-src",
