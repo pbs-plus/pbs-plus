@@ -199,6 +199,7 @@ func socketIsLive(path string) bool {
 // died without running their stop function, so the directory does not grow
 // without bound across restarts.
 func ReapStaleMemcachedSockets() {
+	KillOrphanedMemcached("/proc", conf.MemcachedSocketPath)
 	entries, err := os.ReadDir(conf.MemcachedSocketPath)
 	if err != nil {
 		if !os.IsNotExist(err) {
@@ -218,6 +219,75 @@ func ReapStaleMemcachedSockets() {
 			log.Error(err, "failed to remove stale memcached socket", "path", path)
 		}
 	}
+}
+
+// KillOrphanedMemcached stops memcached instances bound under socketDir whose parent is no longer a pbs-plus process.
+func KillOrphanedMemcached(procDir, socketDir string) {
+	entries, err := os.ReadDir(procDir)
+	if err != nil {
+		log.Error(err, "failed to scan processes for orphaned memcached")
+		return
+	}
+	prefix := filepath.Clean(socketDir) + string(filepath.Separator)
+	for _, entry := range entries {
+		pid, err := strconv.Atoi(entry.Name())
+		if err != nil || pid <= 1 {
+			continue
+		}
+		if !isOrphanedMemcached(procDir, pid, prefix) {
+			continue
+		}
+		if err := syscall.Kill(pid, syscall.SIGTERM); err != nil && !errors.Is(err, syscall.ESRCH) {
+			log.Error(err, "failed to stop orphaned memcached", "pid", pid)
+			continue
+		}
+		log.Info("stopped orphaned memcached", "pid", pid)
+	}
+}
+
+func isOrphanedMemcached(procDir string, pid int, socketPrefix string) bool {
+	base := filepath.Join(procDir, strconv.Itoa(pid))
+	cmdline, err := os.ReadFile(filepath.Join(base, "cmdline"))
+	if err != nil {
+		return false
+	}
+	args := strings.Split(strings.TrimRight(string(cmdline), "\x00"), "\x00")
+	if len(args) == 0 || filepath.Base(args[0]) != "memcached" {
+		return false
+	}
+	ours := false
+	for i := 0; i+1 < len(args); i++ {
+		if args[i] == "-s" && strings.HasPrefix(args[i+1], socketPrefix) {
+			ours = true
+			break
+		}
+	}
+	if !ours {
+		return false
+	}
+	ppid, ok := parentPID(base)
+	if !ok {
+		return false
+	}
+	comm, err := os.ReadFile(filepath.Join(procDir, strconv.Itoa(ppid), "comm"))
+	return err != nil || strings.TrimSpace(string(comm)) != "pbs-plus"
+}
+
+func parentPID(procPidDir string) (int, bool) {
+	stat, err := os.ReadFile(filepath.Join(procPidDir, "stat"))
+	if err != nil {
+		return 0, false
+	}
+	end := strings.LastIndexByte(string(stat), ')')
+	if end < 0 {
+		return 0, false
+	}
+	fields := strings.Fields(string(stat)[end+1:])
+	if len(fields) < 2 {
+		return 0, false
+	}
+	ppid, err := strconv.Atoi(fields[1])
+	return ppid, err == nil
 }
 
 func waitForUnixSocket(ctx context.Context, path string) error {
