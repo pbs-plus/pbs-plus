@@ -308,7 +308,7 @@ func (b *restoreJob) agentExecute(ctx context.Context, idempotencyKey string) er
 		)
 	}
 	if statusErr != nil {
-		return fmt.Errorf("%w: %s: %v", jobs.ErrTargetUnreachable, b.job.DestTarget.Name, statusErr)
+		return fmt.Errorf("%w: %s: %w", jobs.ErrTargetUnreachable, b.job.DestTarget.Name, statusErr)
 	}
 	if !strings.HasPrefix(respMsg, "reachable") {
 		if respMsg != "" {
