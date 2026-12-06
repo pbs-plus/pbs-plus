@@ -184,6 +184,24 @@ func TestEnsureLocalCAMigratesMisnamedPrevCA(t *testing.T) {
 	}
 }
 
+func TestEnsureLocalCACrossSignsRestoredPrevKey(t *testing.T) {
+	dir := t.TempDir()
+	oldCA := writeTestCA(t, dir, 10)
+	for _, pair := range [][2]string{{"ca.crt", "ca-prev.crt"}, {"ca.key", "ca-prev.key"}} {
+		if err := os.Rename(filepath.Join(dir, pair[0]), filepath.Join(dir, pair[1])); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeTestCA(t, dir, 365)
+
+	if _, _, _, _, err := EnsureLocalCAAndServerCert(dir, "PBS Plus", "PBS Plus CA", 2048, 365); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyServerChain(t, dir, oldCA); err != nil {
+		t.Fatalf("agent trusting the restored previous CA rejects the server: %v", err)
+	}
+}
+
 func TestRotationChainSkipsMissingFiles(t *testing.T) {
 	dir := t.TempDir()
 	der, _, _, err := genCA("PBS Plus", "PBS Plus CA", 1, 2048)

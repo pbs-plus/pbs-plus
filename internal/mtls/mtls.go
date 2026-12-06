@@ -345,6 +345,9 @@ func EnsureLocalCA(outDir, org, caCN string, keySize, validDays int) (caCertPath
 	var signerKey *rsa.PrivateKey
 	if caCert, caKey, lErr := loadCAPair(caCertPath, caKeyPath); lErr == nil {
 		if time.Until(caCert.NotAfter) > conf.TLSCARotationGraceDays*24*time.Hour {
+			if err := ensureCrossSigned(caCert, caKey, crossPath, prevCertPath, prevKeyPath); err != nil {
+				return "", "", err
+			}
 			return caCertPath, caKeyPath, nil
 		}
 		if err := writePEM(prevCertPath, "CERTIFICATE", caCert.Raw, 0o644); err != nil {
@@ -385,6 +388,29 @@ func EnsureLocalCA(outDir, org, caCN string, keySize, validDays int) (caCertPath
 	return caCertPath, caKeyPath, nil
 }
 
+// ensureCrossSigned issues the cross-signed CA when a still-valid previous CA key exists, e.g. after restoring it from a backup.
+func ensureCrossSigned(active *x509.Certificate, activeKey *rsa.PrivateKey, crossPath, prevCertPath, prevKeyPath string) error {
+	prev, prevKey, err := loadCAPair(prevCertPath, prevKeyPath)
+	if err != nil || !time.Now().Before(prev.NotAfter) {
+		return nil
+	}
+	if data, rErr := os.ReadFile(crossPath); rErr == nil {
+		if block, _ := pem.Decode(data); block != nil {
+			if cross, pErr := x509.ParseCertificate(block.Bytes); pErr == nil &&
+				cross.CheckSignatureFrom(prev) == nil &&
+				activeKey.PublicKey.Equal(cross.PublicKey) {
+				return nil
+			}
+		}
+	}
+	crossDER, err := crossSignCA(active, &activeKey.PublicKey, prev, prevKey)
+	if err != nil {
+		return fmt.Errorf("cross-sign active CA: %w", err)
+	}
+	return writePEM(crossPath, "CERTIFICATE", crossDER, 0o644)
+}
+
+// CrossCAPath returns the path of the active CA cross-signed by the previous CA.
 func CrossCAPath(caCertPath string) string {
 	return filepath.Join(filepath.Dir(caCertPath), "ca-cross.crt")
 }
