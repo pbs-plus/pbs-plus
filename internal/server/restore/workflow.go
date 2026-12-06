@@ -58,7 +58,7 @@ func runWorkflow(w *jobs.WorkflowContext, app *application.Runtime, job coredb.R
 		executionID:   w.Execution.ID,
 	}
 	defer b.cleanup()
-	queued, err := tasklog.NewQueuedTask("reader", tasklog.FormatWorkerID(job.Store, "host-", job.DestTarget.GetHostname()), input.Web)
+	queued, err := tasklog.NewQueuedTask("reader", restoreWorkerID(job), input.Web)
 	if err != nil {
 		return fmt.Errorf("creating queued restore task: %w", err)
 	}
