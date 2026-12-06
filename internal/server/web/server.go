@@ -36,6 +36,7 @@ import (
 	"github.com/pbs-plus/pbs-plus/internal/server/web/api/scriptapi"
 	"github.com/pbs-plus/pbs-plus/internal/server/web/api/targetapi"
 	"github.com/pbs-plus/pbs-plus/internal/server/web/api/tokenapi"
+	"github.com/pbs-plus/pbs-plus/internal/server/web/api/v1api"
 	"github.com/pbs-plus/pbs-plus/internal/server/web/api/verificationapi"
 )
 
@@ -144,6 +145,38 @@ func NewServer(app *application.Runtime, version string) (*Server, error) {
 
 	apiMux.HandleFunc("/plus/metrics", metricsapi.PrometheusMetricsHandler(app))
 	apiMux.HandleFunc("/api2/json/plus/ca-fingerprint", ServerOnly(app, agentdist.CAFingerprintHandler(app)))
+
+	v1 := v1api.New(app, pbsapi.NewLocal())
+	apiMux.HandleFunc("/api/v1/openapi.json", CORS(app, v1.OpenAPIHandler()))
+	apiMux.HandleFunc("/api/v1/backups", ExternalAPIAuth(app, v1.BackupsHandler()))
+	apiMux.HandleFunc("/api/v1/backups/{id}", ExternalAPIAuth(app, v1.BackupSingleHandler()))
+	apiMux.HandleFunc("/api/v1/backups/{id}/runs", ExternalAPIAuth(app, v1.BackupRunsHandler()))
+	apiMux.HandleFunc("/api/v1/backups/{id}/run", ExternalAPIAuth(app, v1.BackupRunHandler()))
+	apiMux.HandleFunc("/api/v1/backups/{id}/stop", ExternalAPIAuth(app, v1.BackupStopHandler()))
+	apiMux.HandleFunc("/api/v1/restores", ExternalAPIAuth(app, v1.RestoresHandler()))
+	apiMux.HandleFunc("/api/v1/restores/trigger", ExternalAPIAuth(app, v1.RestoreTriggerHandler()))
+	apiMux.HandleFunc("/api/v1/restores/{id}", ExternalAPIAuth(app, v1.RestoreSingleHandler()))
+	apiMux.HandleFunc("/api/v1/restores/{id}/runs", ExternalAPIAuth(app, v1.RestoreRunsHandler()))
+	apiMux.HandleFunc("/api/v1/restores/{id}/run", ExternalAPIAuth(app, v1.RestoreRunHandler()))
+	apiMux.HandleFunc("/api/v1/restores/{id}/stop", ExternalAPIAuth(app, v1.RestoreStopHandler()))
+	apiMux.HandleFunc("/api/v1/verifications", ExternalAPIAuth(app, v1.VerificationsHandler()))
+	apiMux.HandleFunc("/api/v1/verifications/{id}", ExternalAPIAuth(app, v1.VerificationSingleHandler()))
+	apiMux.HandleFunc("/api/v1/verifications/{id}/results", ExternalAPIAuth(app, v1.VerificationResultsHandler()))
+	apiMux.HandleFunc("/api/v1/verifications/{id}/run", ExternalAPIAuth(app, v1.VerificationRunHandler()))
+	apiMux.HandleFunc("/api/v1/verifications/{id}/stop", ExternalAPIAuth(app, v1.VerificationStopHandler()))
+	apiMux.HandleFunc("/api/v1/mtf-jobs", ExternalAPIAuth(app, v1.MtfJobsHandler()))
+	apiMux.HandleFunc("/api/v1/mtf-jobs/{id}", ExternalAPIAuth(app, v1.MtfJobSingleHandler()))
+	apiMux.HandleFunc("/api/v1/mtf-jobs/{id}/runs", ExternalAPIAuth(app, v1.MtfJobRunsHandler()))
+	apiMux.HandleFunc("/api/v1/mtf-jobs/{id}/run", ExternalAPIAuth(app, v1.MtfJobRunHandler()))
+	apiMux.HandleFunc("/api/v1/mtf-jobs/{id}/stop", ExternalAPIAuth(app, v1.MtfJobStopHandler()))
+	apiMux.HandleFunc("/api/v1/executions", ExternalAPIAuth(app, v1.ExecutionsHandler()))
+	apiMux.HandleFunc("/api/v1/executions/{id}", ExternalAPIAuth(app, v1.ExecutionSingleHandler()))
+	apiMux.HandleFunc("/api/v1/executions/{id}/cancel", ExternalAPIAuth(app, v1.ExecutionCancelHandler()))
+	apiMux.HandleFunc("/api/v1/tasks/{upid}", ExternalAPIAuth(app, v1.TaskSingleHandler()))
+	apiMux.HandleFunc("/api/v1/tasks/{upid}/log", ExternalAPIAuth(app, v1.TaskLogHandler()))
+	apiMux.HandleFunc("/api/v1/targets", ExternalAPIAuth(app, v1.TargetsHandler()))
+	apiMux.HandleFunc("/api/v1/targets/{name...}", ExternalAPIAuth(app, v1.TargetSingleHandler()))
+	apiMux.HandleFunc("/api/v1/snapshots", ExternalAPIAuth(app, v1.SnapshotsHandler()))
 
 	agentMux.HandleFunc("/api2/json/plus/version", agentdist.VersionHandler(app, version))
 	agentMux.HandleFunc("/api2/json/plus/binary", agentdist.DownloadBinaryHandler(app, version))

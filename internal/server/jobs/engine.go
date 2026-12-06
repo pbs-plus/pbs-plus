@@ -234,6 +234,18 @@ func (e *Engine) Get(ctx context.Context, id string) (jobdb.Execution, error) {
 	return e.db.GetExecution(ctx, id)
 }
 
+func (e *Engine) GetByDedupeKey(ctx context.Context, dedupeKey string) (jobdb.Execution, error) {
+	return e.db.GetExecutionByDedupeKey(ctx, dedupeKey)
+}
+
+func (e *Engine) ListExecutions(ctx context.Context, filter jobdb.ListExecutionsFilter) ([]jobdb.Execution, error) {
+	return e.db.ListExecutions(ctx, filter)
+}
+
+func (e *Engine) ExecutionUPID(ctx context.Context, executionID string) (string, error) {
+	return e.db.ExecutionUPID(ctx, executionID)
+}
+
 func (e *Engine) ActiveDefinitions(ctx context.Context, kind string) (map[string]bool, error) {
 	return e.db.ActiveDefinitionIDs(ctx, kind)
 }

@@ -1,0 +1,24 @@
+name: Run External REST API E2E
+description: Exercise the /api/v1 REST API against live PBS Plus server and agent with real PBS API tokens
+
+inputs:
+  timeout-seconds:
+    required: false
+    default: "300"
+    description: Timeout for the External REST API E2E test script
+
+runs:
+  using: composite
+  steps:
+    - name: Run External REST API E2E tests
+      shell: bash
+      run: timeout ${{ inputs.timeout-seconds }} bash .github/actions/run-rest-api-e2e/run.sh
+
+    - name: Dump server and agent logs on failure
+      if: failure()
+      shell: bash
+      run: |
+        echo "=== pbs-plus-test logs (last 100 lines) ==="
+        docker logs pbs-plus-test 2>&1 | tail -100 || true
+        echo "=== pbs-plus-agent logs (last 100 lines) ==="
+        docker logs pbs-plus-agent 2>&1 | tail -100 || true

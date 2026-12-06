@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/pbs-plus/pbs-plus/internal/proxmox/pbsapi"
+	"github.com/pbs-plus/pbs-plus/internal/server/web/api/v1api"
 )
 
 func TestParsePBSAPIToken(t *testing.T) {
@@ -315,5 +316,122 @@ func TestAdminGate(t *testing.T) {
 	}
 	if got := probes.Load() - before; got != 0 {
 		t.Fatalf("admin probe ran %d times for a cached ticket, want 0", got)
+	}
+}
+
+func TestExternalAPIAuth(t *testing.T) {
+	sign, _ := signTicket(t)
+	validCookie, auditorCookie := sign("root@pam"), sign("auditor@pam")
+	restoreProbe := SetTicketAdminProbe(func(_ context.Context, cookie string) error {
+		if strings.HasPrefix(cookie, "PBSAuthCookie=auditor@pam") {
+			return errors.New("pbs rejected the credential")
+		}
+		return nil
+	})
+	defer restoreProbe()
+
+	var permCalls atomic.Int32
+	restorePerm := SetPBSAPITokenPermissionsVerifier(func(_ context.Context, token PBSAPIToken) (map[string]map[string]bool, error) {
+		permCalls.Add(1)
+		switch token.Secret {
+		case "admin":
+			return map[string]map[string]bool{
+				"/access": {"Permissions.Modify": false},
+			}, nil
+		case "backup-store1":
+			return map[string]map[string]bool{
+				"/datastore/store1": {"Datastore.Backup": false},
+			}, nil
+		case "noperm":
+			return map[string]map[string]bool{}, nil
+		case "down":
+			return nil, &PBSUnavailable{Err: errors.New("connection refused")}
+		default:
+			return nil, errors.New("pbs rejected the token")
+		}
+	})
+	defer restorePerm()
+
+	var gotCaller v1api.Caller
+	var gotHeader string
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, ok := v1api.CallerFromContext(r.Context())
+		if !ok {
+			t.Fatal("missing caller in context")
+		}
+		gotCaller = c
+		gotHeader = r.Header.Get(TokenAuthIDHeader)
+		w.WriteHeader(http.StatusNoContent)
+	})
+
+	handler := ExternalAPIAuth(nil, next)
+
+	tests := []struct {
+		name       string
+		remoteAddr string
+		auth       string
+		cookie     string
+		want       int
+		wantAdmin  bool
+		wantID     string
+	}{
+		{name: "admin token", remoteAddr: "192.0.2.1:1000", auth: "PBSAPIToken=root@pam!ci:admin", want: http.StatusNoContent, wantAdmin: true, wantID: "root@pam!ci"},
+		{name: "scoped token", remoteAddr: "192.0.2.1:1000", auth: "PBSAPIToken=bot@pbs!ci:backup-store1", want: http.StatusNoContent, wantAdmin: false, wantID: "bot@pbs!ci"},
+		{name: "zero perm token", remoteAddr: "192.0.2.1:1000", auth: "PBSAPIToken=bot@pbs!none:noperm", want: http.StatusForbidden},
+		{name: "invalid token", remoteAddr: "192.0.2.1:1000", auth: "PBSAPIToken=bot@pbs!bad:bad", want: http.StatusUnauthorized},
+		{name: "pbs unavailable", remoteAddr: "192.0.2.1:1000", auth: "PBSAPIToken=bot@pbs!down:down", want: http.StatusServiceUnavailable},
+		{name: "localhost", remoteAddr: "127.0.0.1:1000", want: http.StatusNoContent, wantAdmin: true, wantID: "localhost"},
+		{name: "admin ticket", remoteAddr: "192.0.2.1:1000", cookie: validCookie, want: http.StatusNoContent, wantAdmin: true, wantID: "ticket:root@pam"},
+		{name: "non-admin ticket", remoteAddr: "192.0.2.1:1000", cookie: auditorCookie, want: http.StatusForbidden},
+		{name: "unauthenticated", remoteAddr: "192.0.2.1:1000", want: http.StatusUnauthorized},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/api/v1/backups", nil)
+			req.RemoteAddr = tc.remoteAddr
+			if tc.auth != "" {
+				req.Header.Set("Authorization", tc.auth)
+			}
+			if tc.cookie != "" {
+				req.Header.Set("Cookie", tc.cookie)
+			}
+			req.Header.Set(TokenAuthIDHeader, "spoofed")
+			req.Header.Set(TokenUserHeader, "spoofed")
+
+			rec := httptest.NewRecorder()
+			gotCaller = v1api.Caller{}
+			gotHeader = ""
+			handler(rec, req)
+			if rec.Code != tc.want {
+				t.Fatalf("status = %d, want %d (%s)", rec.Code, tc.want, rec.Body.String())
+			}
+			if tc.want == http.StatusNoContent {
+				if gotCaller.IsAdmin() != tc.wantAdmin || gotCaller.Identity != tc.wantID {
+					t.Fatalf("caller = %+v, want admin=%v id=%q", gotCaller, tc.wantAdmin, tc.wantID)
+				}
+				if tc.auth != "" && gotHeader != tc.wantID {
+					t.Fatalf("TokenAuthIDHeader = %q, want %q", gotHeader, tc.wantID)
+				}
+				if tc.auth == "" && gotHeader != "" {
+					t.Fatalf("spoofed TokenAuthIDHeader not cleared: %q", gotHeader)
+				}
+			}
+		})
+	}
+
+	// Cached token should not re-query PBS.
+	before := permCalls.Load()
+	for range 3 {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/backups", nil)
+		req.RemoteAddr = "192.0.2.1:1000"
+		req.Header.Set("Authorization", "PBSAPIToken=bot@pbs!ci:backup-store1")
+		handler(httptest.NewRecorder(), req)
+	}
+	if got := permCalls.Load() - before; got != 0 {
+		t.Fatalf("verifier called %d times for cached token, want 0", got)
+	}
+	if !gotCaller.CanTriggerBackup("store1") || gotCaller.CanTriggerBackup("store2") || gotCaller.CanTriggerRestore("store1") {
+		t.Fatalf("unexpected scoped permissions on %+v", gotCaller)
 	}
 }

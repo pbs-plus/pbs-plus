@@ -44,7 +44,7 @@ Job edits made while a job is running are preserved: the running task is not dis
 
 ### Scheduling
 
-Schedules use a custom calendar expression format (parsed by `internal/calendar/`). Jobs without a schedule can be triggered manually from the UI or API.
+Schedules use a custom calendar expression format (parsed by `internal/calendar/`). Jobs without a schedule can be triggered manually from the UI or the [External REST API](rest-api.md).
 
 ### Exclusions
 

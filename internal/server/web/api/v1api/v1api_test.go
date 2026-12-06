@@ -1,0 +1,857 @@
+//go:build linux
+
+package v1api
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/pbs-plus/pbs-plus/internal/arpc"
+	"github.com/pbs-plus/pbs-plus/internal/proxmox/pbsapi"
+	"github.com/pbs-plus/pbs-plus/internal/proxmox/tasklog"
+	"github.com/pbs-plus/pbs-plus/internal/server/application"
+	"github.com/pbs-plus/pbs-plus/internal/server/coredb"
+	"github.com/pbs-plus/pbs-plus/internal/server/jobs"
+	"github.com/pbs-plus/pbs-plus/internal/server/jobs/jobdb"
+	"github.com/pbs-plus/pbs-plus/internal/server/mtf/mtfdb"
+)
+
+type testEnv struct {
+	app            *application.Runtime
+	api            *API
+	mux            *http.ServeMux
+	pbsServer      *httptest.Server
+	backupGateMu   sync.Mutex
+	backupGate     chan struct{}
+	backupStarted  chan string
+	restoreStarted chan string
+}
+
+func newTestEnv(t *testing.T, registerAll bool) *testEnv {
+	t.Helper()
+
+	restoreTask := tasklog.UseTaskDir(t.TempDir())
+	t.Cleanup(restoreTask)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+
+	cdb, err := coredb.Initialize(ctx, filepath.Join(t.TempDir(), "core.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cdb.Close() })
+
+	mdb, err := mtfdb.Initialize(ctx, filepath.Join(t.TempDir(), "tapes.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = mdb.Close() })
+
+	edb, err := jobdb.Open(filepath.Join(t.TempDir(), "jobs.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = edb.Close() })
+
+	engine, err := jobs.NewEngine(edb, jobs.EngineConfig{
+		Owner:         "test-node",
+		LeaseDuration: 30 * time.Second,
+		PollInterval:  20 * time.Millisecond,
+		MaxConcurrent: 4,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(engine.Close)
+
+	env := &testEnv{
+		backupStarted:  make(chan string, 16),
+		restoreStarted: make(chan string, 16),
+	}
+
+	if registerAll {
+		if err := engine.Register(jobs.WorkflowBackup, func(w *jobs.WorkflowContext) error {
+			_, err := w.Activity("start", json.RawMessage(`{}`), func(context.Context, jobs.ActivityInfo) (json.RawMessage, error) {
+				wt, wtErr := tasklog.NewWorkerTask("pbsplus", "backup", w.Execution.DefinitionID)
+				if wtErr != nil {
+					return nil, wtErr
+				}
+				wt.LogString("backup started")
+				upid := wt.UPID()
+				wt.CloseOK()
+				return json.Marshal(map[string]string{"upid": upid})
+			})
+			if err != nil {
+				return err
+			}
+			select {
+			case env.backupStarted <- w.Execution.ID:
+			default:
+			}
+			env.backupGateMu.Lock()
+			gate := env.backupGate
+			env.backupGateMu.Unlock()
+			if gate != nil {
+				select {
+				case <-gate:
+				case <-w.Context.Done():
+					return w.Context.Err()
+				}
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := engine.RegisterVersion(jobs.WorkflowRestore, "1", func(w *jobs.WorkflowContext) error {
+			_, err := w.Activity("start-task", json.RawMessage(`{}`), func(context.Context, jobs.ActivityInfo) (json.RawMessage, error) {
+				wt, wtErr := tasklog.NewWorkerTask("pbsplus", "reader", w.Execution.DefinitionID)
+				if wtErr != nil {
+					return nil, wtErr
+				}
+				upid := wt.UPID()
+				wt.CloseOK()
+				return json.Marshal(map[string]string{"upid": upid})
+			})
+			select {
+			case env.restoreStarted <- w.Execution.ID:
+			default:
+			}
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := engine.Register(jobs.WorkflowVerification, func(w *jobs.WorkflowContext) error {
+			return w.Step("verify", func(context.Context) error { return nil })
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := engine.Register(jobs.WorkflowMtfMigration, func(w *jobs.WorkflowContext) error {
+			return w.Step("migrate", func(context.Context) error { return nil })
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := engine.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	pbsSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/api2/json/admin/datastore/store-a/snapshots" {
+			_, _ = w.Write([]byte(`{"data":[
+				{"backup-type":"host","backup-id":"bkp-a","backup-time":1700000100,"size":1024,"comment":"older","files":[{"filename":"local-src.pxar.didx"}]},
+				{"backup-type":"host","backup-id":"bkp-a","backup-time":1700000200,"size":2048,"comment":"newest","protected":true,"verification":{"state":"ok"},"files":[{"filename":"local-src.pxar.didx"}]},
+				{"backup-type":"host","backup-id":"bkp-other","backup-time":1700000300,"size":4096,"files":[{"filename":"other-src.pxar.didx"}]}
+			]}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"data":[]}`))
+	}))
+	t.Cleanup(pbsSrv.Close)
+
+	agentsManager := arpc.NewAgentsManager()
+	app := &application.Runtime{
+		Ctx:          ctx,
+		CoreDB:       cdb,
+		MtfDB:        mdb,
+		Agents:       agentsManager,
+		Backup:       application.NewBackupService(cdb),
+		Restore:      application.NewRestoreService(cdb),
+		Target:       application.NewTargetService(cdb, agentsManager),
+		Verification: application.NewVerificationService(cdb),
+		Engine:       engine,
+	}
+
+	api := New(app, pbsapi.New(pbsSrv.URL, nil))
+	api.SetAuthRequestFactory(func(ctx context.Context, _ *http.Request) (*http.Request, error) {
+		return http.NewRequestWithContext(ctx, http.MethodGet, "/", nil)
+	})
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v1/openapi.json", api.OpenAPIHandler())
+	mux.HandleFunc("/api/v1/backups", api.BackupsHandler())
+	mux.HandleFunc("/api/v1/backups/{id}", api.BackupSingleHandler())
+	mux.HandleFunc("/api/v1/backups/{id}/runs", api.BackupRunsHandler())
+	mux.HandleFunc("/api/v1/backups/{id}/run", api.BackupRunHandler())
+	mux.HandleFunc("/api/v1/backups/{id}/stop", api.BackupStopHandler())
+	mux.HandleFunc("/api/v1/restores", api.RestoresHandler())
+	mux.HandleFunc("/api/v1/restores/trigger", api.RestoreTriggerHandler())
+	mux.HandleFunc("/api/v1/restores/{id}", api.RestoreSingleHandler())
+	mux.HandleFunc("/api/v1/restores/{id}/runs", api.RestoreRunsHandler())
+	mux.HandleFunc("/api/v1/restores/{id}/run", api.RestoreRunHandler())
+	mux.HandleFunc("/api/v1/restores/{id}/stop", api.RestoreStopHandler())
+	mux.HandleFunc("/api/v1/verifications", api.VerificationsHandler())
+	mux.HandleFunc("/api/v1/verifications/{id}", api.VerificationSingleHandler())
+	mux.HandleFunc("/api/v1/verifications/{id}/results", api.VerificationResultsHandler())
+	mux.HandleFunc("/api/v1/verifications/{id}/run", api.VerificationRunHandler())
+	mux.HandleFunc("/api/v1/verifications/{id}/stop", api.VerificationStopHandler())
+	mux.HandleFunc("/api/v1/mtf-jobs", api.MtfJobsHandler())
+	mux.HandleFunc("/api/v1/mtf-jobs/{id}", api.MtfJobSingleHandler())
+	mux.HandleFunc("/api/v1/mtf-jobs/{id}/runs", api.MtfJobRunsHandler())
+	mux.HandleFunc("/api/v1/mtf-jobs/{id}/run", api.MtfJobRunHandler())
+	mux.HandleFunc("/api/v1/mtf-jobs/{id}/stop", api.MtfJobStopHandler())
+	mux.HandleFunc("/api/v1/executions", api.ExecutionsHandler())
+	mux.HandleFunc("/api/v1/executions/{id}", api.ExecutionSingleHandler())
+	mux.HandleFunc("/api/v1/executions/{id}/cancel", api.ExecutionCancelHandler())
+	mux.HandleFunc("/api/v1/tasks/{upid}", api.TaskSingleHandler())
+	mux.HandleFunc("/api/v1/tasks/{upid}/log", api.TaskLogHandler())
+	mux.HandleFunc("/api/v1/targets", api.TargetsHandler())
+	mux.HandleFunc("/api/v1/targets/{name...}", api.TargetSingleHandler())
+	mux.HandleFunc("/api/v1/snapshots", api.SnapshotsHandler())
+
+	env.app = app
+	env.api = api
+	env.mux = mux
+	env.pbsServer = pbsSrv
+
+	seedFixtures(t, app)
+	return env
+}
+
+func seedFixtures(t *testing.T, app *application.Runtime) {
+	t.Helper()
+	if err := app.Target.CreateTarget(nil, coredb.Target{
+		Name:   "local-src",
+		Type:   coredb.TargetTypeFilesystem,
+		Access: coredb.FilesystemAccessLocal,
+		Path:   t.TempDir(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.Target.CreateTarget(nil, coredb.Target{
+		Name:   "other-src",
+		Type:   coredb.TargetTypeFilesystem,
+		Access: coredb.FilesystemAccessLocal,
+		Path:   t.TempDir(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.CoreDB.CreateAgentHost(nil, coredb.AgentHost{
+		Name:            "cluster-a",
+		OperatingSystem: "linux",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.Target.CreateTarget(nil, coredb.Target{
+		Name:      "kind-e2e - test-app/rwx-pvc",
+		Type:      coredb.TargetTypeFilesystem,
+		Access:    coredb.FilesystemAccessAgent,
+		AgentHost: coredb.AgentHost{Name: "cluster-a"},
+		VolumeID:  "test-app/rwx-pvc",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := app.Backup.CreateBackup(coredb.Backup{
+		ID:     "bkp-a",
+		Store:  "store-a",
+		Target: coredb.Target{Name: "local-src"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.Backup.CreateBackup(coredb.Backup{
+		ID:     "bkp-b",
+		Store:  "store-b",
+		Target: coredb.Target{Name: "other-src"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := app.Restore.CreateRestore(&coredb.Restore{
+		ID:         "rst-a",
+		Store:      "store-a",
+		Snapshot:   "host/bkp-a/1700000200",
+		SrcPath:    "/",
+		DestTarget: coredb.Target{Name: "local-src"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := app.Verification.CreateVerificationJob(coredb.VerificationJob{
+		ID:          "ver-a",
+		BackupJobID: "bkp-a",
+		Store:       "store-a",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.Verification.CreateVerificationResult(&coredb.VerificationResult{
+		VerificationJobID: "ver-a",
+		UPID:              "UPID:node1:00000001:00000002:00000003:67500000:verification:ver-a:root@pam:",
+		Snapshot:          "host/bkp-a/1700000200",
+		SnapshotTime:      1700000200,
+		TotalFiles:        10,
+		VerifiedFiles:     10,
+		Status:            "completed",
+		StartedAt:         1700000210,
+		CompletedAt:       1700000220,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := app.MtfDB.CreateMtfJob(context.Background(), mtfdb.MTFJob{
+		ID:         "mtf-a",
+		SourceKind: "cartridge",
+		SourceRef:  "cart-1",
+		Datastore:  "store-a",
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (e *testEnv) setBackupGate(ch chan struct{}) {
+	e.backupGateMu.Lock()
+	e.backupGate = ch
+	e.backupGateMu.Unlock()
+}
+
+func adminCaller() Caller {
+	return Caller{Identity: "localhost", Admin: true}
+}
+
+func doReq(t *testing.T, mux *http.ServeMux, caller Caller, method, targetPath string, body any, headers map[string]string) *httptest.ResponseRecorder {
+	t.Helper()
+	var reader *bytes.Reader
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reader = bytes.NewReader(b)
+	} else {
+		reader = bytes.NewReader(nil)
+	}
+	req := httptest.NewRequest(method, targetPath, reader)
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	req = req.WithContext(WithCaller(req.Context(), caller))
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	return rec
+}
+
+func decodeData(t *testing.T, rec *httptest.ResponseRecorder, into any) {
+	t.Helper()
+	var env struct {
+		Success bool            `json:"success"`
+		Status  int             `json:"status"`
+		Data    json.RawMessage `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
+		t.Fatalf("decode envelope (%d %s): %v", rec.Code, rec.Body.String(), err)
+	}
+	if into != nil {
+		if err := json.Unmarshal(env.Data, into); err != nil {
+			t.Fatalf("decode data %s: %v", string(env.Data), err)
+		}
+	}
+}
+
+func TestV1BackupsTriggerIdempotencyConflictWaitAndStop(t *testing.T) {
+	env := newTestEnv(t, true)
+
+	// List backups + filter.
+	rec := doReq(t, env.mux, adminCaller(), http.MethodGet, "/api/v1/backups?store=store-a", nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("list backups = %d (%s)", rec.Code, rec.Body.String())
+	}
+	var list []BackupView
+	decodeData(t, rec, &list)
+	if len(list) != 1 || list[0].ID != "bkp-a" {
+		t.Fatalf("filtered backups = %+v", list)
+	}
+
+	// Gate backup so it stays running while testing replay & conflict.
+	gate := make(chan struct{})
+	env.setBackupGate(gate)
+
+	rec = doReq(t, env.mux, adminCaller(), http.MethodPost, "/api/v1/backups/bkp-a/run", map[string]any{
+		"extra_exclusions": []string{"*.tmp"},
+	}, map[string]string{"Idempotency-Key": "run-key-1"})
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("trigger backup = %d (%s)", rec.Code, rec.Body.String())
+	}
+	var trig1 TriggerResponse
+	decodeData(t, rec, &trig1)
+	if trig1.Replayed || trig1.JobID != "bkp-a" || trig1.Execution.ID == "" {
+		t.Fatalf("trig1 = %+v", trig1)
+	}
+
+	select {
+	case <-env.backupStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for backup execution to start")
+	}
+
+	// Same Idempotency-Key while running -> 200 OK replay.
+	rec = doReq(t, env.mux, adminCaller(), http.MethodPost, "/api/v1/backups/bkp-a/run", map[string]any{
+		"idempotency_key": "run-key-1",
+	}, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("idempotent replay = %d (%s)", rec.Code, rec.Body.String())
+	}
+	var replay TriggerResponse
+	decodeData(t, rec, &replay)
+	if !replay.Replayed || replay.Execution.ID != trig1.Execution.ID {
+		t.Fatalf("replay = %+v, want exec %s", replay, trig1.Execution.ID)
+	}
+
+	// Different Idempotency-Key while active -> 409 Conflict with active_execution_id.
+	rec = doReq(t, env.mux, adminCaller(), http.MethodPost, "/api/v1/backups/bkp-a/run", map[string]any{
+		"idempotency_key": "run-key-2",
+	}, nil)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("conflict status = %d (%s)", rec.Code, rec.Body.String())
+	}
+	var errResp struct {
+		Errors map[string]string `json:"errors"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &errResp)
+	if errResp.Errors["active_execution_id"] != trig1.Execution.ID {
+		t.Fatalf("active_execution_id = %q, want %q", errResp.Errors["active_execution_id"], trig1.Execution.ID)
+	}
+
+	// Stop active backup.
+	rec = doReq(t, env.mux, adminCaller(), http.MethodPost, "/api/v1/backups/bkp-a/stop", nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("stop backup = %d (%s)", rec.Code, rec.Body.String())
+	}
+	var stopRes StopResponse
+	decodeData(t, rec, &stopRes)
+	if !stopRes.Stopped || stopRes.ExecutionID != trig1.Execution.ID {
+		t.Fatalf("stopRes = %+v", stopRes)
+	}
+	close(gate)
+
+	// Wait for canceled terminal state before next test.
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		ex, _ := env.app.Engine.Get(context.Background(), trig1.Execution.ID)
+		if isTerminalExecutionState(ex.State) {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	// Wait=true completion -> 200 OK succeeded.
+	env.setBackupGate(nil)
+	rec = doReq(t, env.mux, adminCaller(), http.MethodPost, "/api/v1/backups/bkp-a/run", BackupRunRequest{
+		IdempotencyKey:     "run-wait-ok",
+		Wait:               true,
+		WaitTimeoutSeconds: 5,
+	}, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("wait=true status = %d (%s)", rec.Code, rec.Body.String())
+	}
+	var waitRes TriggerResponse
+	decodeData(t, rec, &waitRes)
+	if waitRes.TimedOut || waitRes.Execution.State != jobdb.StateSucceeded || waitRes.Execution.UPID == "" {
+		t.Fatalf("waitRes = %+v", waitRes)
+	}
+
+	// Wait=true timeout -> 202 Accepted timed_out=true, job still finishes afterward.
+	gate2 := make(chan struct{})
+	env.setBackupGate(gate2)
+	rec = doReq(t, env.mux, adminCaller(), http.MethodPost, "/api/v1/backups/bkp-a/run", BackupRunRequest{
+		IdempotencyKey:     "run-wait-timeout",
+		Wait:               true,
+		WaitTimeoutSeconds: 1,
+	}, nil)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("wait timeout status = %d (%s)", rec.Code, rec.Body.String())
+	}
+	var timeoutRes TriggerResponse
+	decodeData(t, rec, &timeoutRes)
+	if !timeoutRes.TimedOut || timeoutRes.Execution.ID == "" {
+		t.Fatalf("timeoutRes = %+v", timeoutRes)
+	}
+	close(gate2)
+
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		ex, _ := env.app.Engine.Get(context.Background(), timeoutRes.Execution.ID)
+		if ex.State == jobdb.StateSucceeded {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	exAfter, _ := env.app.Engine.Get(context.Background(), timeoutRes.Execution.ID)
+	if exAfter.State != jobdb.StateSucceeded {
+		t.Fatalf("execution after wait timeout state = %q, want succeeded", exAfter.State)
+	}
+
+	// Single backup + runs endpoints.
+	rec = doReq(t, env.mux, adminCaller(), http.MethodGet, "/api/v1/backups/bkp-a", nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("get backup = %d", rec.Code)
+	}
+	rec = doReq(t, env.mux, adminCaller(), http.MethodGet, "/api/v1/backups/bkp-a/runs", nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("get backup runs = %d", rec.Code)
+	}
+	var runsView JobRunsView
+	decodeData(t, rec, &runsView)
+	if len(runsView.Executions) < 3 {
+		t.Fatalf("executions count = %d, want >= 3", len(runsView.Executions))
+	}
+}
+
+func TestV1RestoresAndAdHocTrigger(t *testing.T) {
+	env := newTestEnv(t, true)
+
+	// Saved restore CRUD read/run/stop.
+	rec := doReq(t, env.mux, adminCaller(), http.MethodGet, "/api/v1/restores", nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("list restores = %d", rec.Code)
+	}
+	rec = doReq(t, env.mux, adminCaller(), http.MethodGet, "/api/v1/restores/rst-a", nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("get restore = %d", rec.Code)
+	}
+	rec = doReq(t, env.mux, adminCaller(), http.MethodPost, "/api/v1/restores/rst-a/run", RestoreRunRequest{
+		Wait:               true,
+		WaitTimeoutSeconds: 5,
+	}, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("run saved restore = %d (%s)", rec.Code, rec.Body.String())
+	}
+
+	// Ad-hoc restore with snapshot="latest" + idempotency + default remove_on_success=true.
+	rec = doReq(t, env.mux, adminCaller(), http.MethodPost, "/api/v1/restores/trigger", map[string]any{
+		"store":           "store-a",
+		"dest_target":     "local-src",
+		"snapshot":        "latest",
+		"idempotency_key": "adhoc-1",
+	}, nil)
+	if rec.Code != http.StatusAccepted && rec.Code != http.StatusOK {
+		t.Fatalf("ad-hoc trigger = %d (%s)", rec.Code, rec.Body.String())
+	}
+	var adhoc TriggerResponse
+	decodeData(t, rec, &adhoc)
+	if adhoc.Snapshot != "host/bkp-a/1700000200" || adhoc.RestoreID == "" {
+		t.Fatalf("adhoc = %+v", adhoc)
+	}
+	storedRestore, err := env.app.Restore.GetRestore(adhoc.RestoreID)
+	if err != nil {
+		t.Fatalf("expected created restore %s: %v", adhoc.RestoreID, err)
+	}
+	if !storedRestore.RemoveOnSuccess {
+		t.Fatal("expected remove_on_success to default to true")
+	}
+
+	// Idempotent replay of ad-hoc trigger returns same restore without error.
+	rec = doReq(t, env.mux, adminCaller(), http.MethodPost, "/api/v1/restores/trigger", map[string]any{
+		"store":           "store-a",
+		"dest_target":     "local-src",
+		"snapshot":        "latest",
+		"idempotency_key": "adhoc-1",
+	}, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("adhoc replay = %d (%s)", rec.Code, rec.Body.String())
+	}
+	var adhocReplay TriggerResponse
+	decodeData(t, rec, &adhocReplay)
+	if !adhocReplay.Replayed || adhocReplay.RestoreID != adhoc.RestoreID {
+		t.Fatalf("adhocReplay = %+v", adhocReplay)
+	}
+
+	// Missing compatible snapshot -> 404.
+	rec = doReq(t, env.mux, adminCaller(), http.MethodPost, "/api/v1/restores/trigger", map[string]any{
+		"store":         "store-a",
+		"dest_target":   "local-src",
+		"source_target": "nonexistent-source",
+	}, nil)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("missing snapshot status = %d, want 404 (%s)", rec.Code, rec.Body.String())
+	}
+}
+
+func TestV1RestoreTriggerRollback(t *testing.T) {
+	// Engine submit failure rolls back created restore record cleanly.
+	unregEnv := newTestEnv(t, false)
+	rec := doReq(t, unregEnv.mux, adminCaller(), http.MethodPost, "/api/v1/restores/trigger", map[string]any{
+		"id":          "rollback-restore-id",
+		"store":       "store-a",
+		"dest_target": "local-src",
+		"snapshot":    "host/bkp-a/1700000200",
+	}, nil)
+	if rec.Code == http.StatusOK || rec.Code == http.StatusAccepted {
+		t.Fatalf("expected error when workflow not registered, got %d", rec.Code)
+	}
+	if _, getErr := unregEnv.app.Restore.GetRestore("rollback-restore-id"); !errors.Is(getErr, coredb.ErrRestoreNotFound) {
+		t.Fatalf("expected rollback delete of restore, got err = %v", getErr)
+	}
+}
+
+func TestV1VerificationsMtfExecutionsTasksTargetsSnapshots(t *testing.T) {
+	env := newTestEnv(t, true)
+
+	// Verifications list/get/results/run/stop.
+	rec := doReq(t, env.mux, adminCaller(), http.MethodGet, "/api/v1/verifications", nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("list verifications = %d", rec.Code)
+	}
+	rec = doReq(t, env.mux, adminCaller(), http.MethodGet, "/api/v1/verifications/ver-a/results?latest=true", nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("latest verification result = %d (%s)", rec.Code, rec.Body.String())
+	}
+	rec = doReq(t, env.mux, adminCaller(), http.MethodPost, "/api/v1/verifications/ver-a/run", map[string]any{
+		"wait": true,
+	}, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("run verification = %d (%s)", rec.Code, rec.Body.String())
+	}
+	rec = doReq(t, env.mux, adminCaller(), http.MethodPost, "/api/v1/verifications/ver-a/stop", nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("stop verification = %d", rec.Code)
+	}
+
+	// MTF jobs list/get/runs/run/stop.
+	rec = doReq(t, env.mux, adminCaller(), http.MethodGet, "/api/v1/mtf-jobs", nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("list mtf = %d", rec.Code)
+	}
+	rec = doReq(t, env.mux, adminCaller(), http.MethodPost, "/api/v1/mtf-jobs/mtf-a/run", map[string]any{
+		"wait": true,
+	}, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("run mtf = %d (%s)", rec.Code, rec.Body.String())
+	}
+	rec = doReq(t, env.mux, adminCaller(), http.MethodGet, "/api/v1/mtf-jobs/mtf-a/runs", nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("mtf runs = %d", rec.Code)
+	}
+	// MTF unavailable -> 503.
+	savedMtf := env.app.MtfDB
+	env.app.MtfDB = nil
+	rec = doReq(t, env.mux, adminCaller(), http.MethodGet, "/api/v1/mtf-jobs", nil, nil)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("mtf nil status = %d, want 503", rec.Code)
+	}
+	env.app.MtfDB = savedMtf
+
+	// Trigger a backup to test Executions + Task + TaskLog.
+	rec = doReq(t, env.mux, adminCaller(), http.MethodPost, "/api/v1/backups/bkp-a/run", BackupRunRequest{Wait: true}, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("backup run = %d", rec.Code)
+	}
+	var bkpTrig TriggerResponse
+	decodeData(t, rec, &bkpTrig)
+	upid := bkpTrig.Execution.UPID
+	if upid == "" {
+		t.Fatal("expected execution UPID to be populated")
+	}
+
+	// List executions with filters.
+	rec = doReq(t, env.mux, adminCaller(), http.MethodGet, "/api/v1/executions?kind=backup&trigger=api&limit=10", nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("list executions = %d", rec.Code)
+	}
+	// Get single execution with events.
+	rec = doReq(t, env.mux, adminCaller(), http.MethodGet, "/api/v1/executions/"+bkpTrig.Execution.ID+"?include_events=true", nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("get execution = %d", rec.Code)
+	}
+	var exView ExecutionView
+	decodeData(t, rec, &exView)
+	if len(exView.Events) == 0 || exView.Task == nil || exView.Task.UPID != upid {
+		t.Fatalf("unexpected execution view: %+v", exView)
+	}
+	// Cancel already succeeded execution -> 409 Conflict.
+	rec = doReq(t, env.mux, adminCaller(), http.MethodPost, "/api/v1/executions/"+bkpTrig.Execution.ID+"/cancel", nil, nil)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("cancel terminal execution = %d, want 409", rec.Code)
+	}
+
+	// Task status & task log.
+	rec = doReq(t, env.mux, adminCaller(), http.MethodGet, "/api/v1/tasks/"+url.PathEscape(upid), nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("get task = %d (%s)", rec.Code, rec.Body.String())
+	}
+	rec = doReq(t, env.mux, adminCaller(), http.MethodGet, "/api/v1/tasks/"+url.PathEscape(upid)+"/log?start=1&limit=1", nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("get task log = %d (%s)", rec.Code, rec.Body.String())
+	}
+	var logView TaskLogView
+	decodeData(t, rec, &logView)
+	if logView.Total < 2 || len(logView.Lines) != 1 || !logView.HasMore {
+		t.Fatalf("logView = %+v", logView)
+	}
+	rec = doReq(t, env.mux, adminCaller(), http.MethodGet, "/api/v1/tasks/"+url.PathEscape(upid)+"/log?tail=1", nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("get task log tail = %d", rec.Code)
+	}
+	missingTask := tasklog.NewTask("node1", "backup", "missing")
+	rec = doReq(t, env.mux, adminCaller(), http.MethodGet, "/api/v1/tasks/"+url.PathEscape(missingTask.UPID)+"/log", nil, nil)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("missing task log = %d, want 404", rec.Code)
+	}
+	rec = doReq(t, env.mux, adminCaller(), http.MethodGet, "/api/v1/tasks/not-a-upid/log", nil, nil)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid upid = %d, want 400", rec.Code)
+	}
+
+	// Targets list & multi-segment Kubernetes target name.
+	rec = doReq(t, env.mux, adminCaller(), http.MethodGet, "/api/v1/targets?agent_host=cluster-a", nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("list targets = %d", rec.Code)
+	}
+	var tgts []TargetView
+	decodeData(t, rec, &tgts)
+	if len(tgts) != 1 || tgts[0].Name != "kind-e2e - test-app/rwx-pvc" {
+		t.Fatalf("targets = %+v", tgts)
+	}
+	rec = doReq(t, env.mux, adminCaller(), http.MethodGet, "/api/v1/targets/kind-e2e%20-%20test-app/rwx-pvc", nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("get literal multi-segment target = %d (%s)", rec.Code, rec.Body.String())
+	}
+	rec = doReq(t, env.mux, adminCaller(), http.MethodGet, "/api/v1/targets/"+url.PathEscape("kind-e2e - test-app/rwx-pvc"), nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("get escaped multi-segment target = %d (%s)", rec.Code, rec.Body.String())
+	}
+
+	// Snapshots list + latest=true.
+	rec = doReq(t, env.mux, adminCaller(), http.MethodGet, "/api/v1/snapshots?store=store-a&target=local-src&latest=true", nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("snapshots latest = %d (%s)", rec.Code, rec.Body.String())
+	}
+	var snaps []json.RawMessage
+	decodeData(t, rec, &snaps)
+	if len(snaps) != 1 {
+		t.Fatalf("latest snapshots len = %d, want 1", len(snaps))
+	}
+}
+
+func TestV1RBACAndOpenAPI(t *testing.T) {
+	env := newTestEnv(t, true)
+
+	backupStoreACaller := Caller{
+		Identity: "bot@pbs!store-a",
+		Permissions: map[string]map[string]bool{
+			"/datastore/store-a": {"Datastore.Backup": false},
+		},
+	}
+
+	// Filtered list only sees store-a backups.
+	rec := doReq(t, env.mux, backupStoreACaller, http.MethodGet, "/api/v1/backups", nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("scoped backup list = %d", rec.Code)
+	}
+	var list []BackupView
+	decodeData(t, rec, &list)
+	if len(list) != 1 || list[0].ID != "bkp-a" {
+		t.Fatalf("scoped backup list = %+v, want only bkp-a", list)
+	}
+
+	// Can trigger store-a backup.
+	rec = doReq(t, env.mux, backupStoreACaller, http.MethodPost, "/api/v1/backups/bkp-a/run", BackupRunRequest{Wait: true}, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("trigger store-a backup = %d (%s)", rec.Code, rec.Body.String())
+	}
+
+	// Cannot read or trigger store-b backup -> 403.
+	rec = doReq(t, env.mux, backupStoreACaller, http.MethodGet, "/api/v1/backups/bkp-b", nil, nil)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("get store-b backup = %d, want 403", rec.Code)
+	}
+	rec = doReq(t, env.mux, backupStoreACaller, http.MethodPost, "/api/v1/backups/bkp-b/run", nil, nil)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("trigger store-b backup = %d, want 403", rec.Code)
+	}
+
+	// Cannot trigger store-a restore without Datastore.Read -> 403.
+	rec = doReq(t, env.mux, backupStoreACaller, http.MethodPost, "/api/v1/restores/rst-a/run", nil, nil)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("trigger store-a restore with backup-only token = %d, want 403", rec.Code)
+	}
+
+	// Admin starts a backup on store-b; store-a token cannot cancel it -> 403.
+	gate := make(chan struct{})
+	env.setBackupGate(gate)
+	rec = doReq(t, env.mux, adminCaller(), http.MethodPost, "/api/v1/backups/bkp-b/run", nil, nil)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("admin run bkp-b = %d", rec.Code)
+	}
+	var bkpB TriggerResponse
+	decodeData(t, rec, &bkpB)
+
+	rec = doReq(t, env.mux, backupStoreACaller, http.MethodPost, "/api/v1/executions/"+bkpB.Execution.ID+"/cancel", nil, nil)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("cross-store execution cancel = %d, want 403", rec.Code)
+	}
+	rec = doReq(t, env.mux, adminCaller(), http.MethodPost, "/api/v1/executions/"+bkpB.Execution.ID+"/cancel", nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("admin execution cancel = %d (%s)", rec.Code, rec.Body.String())
+	}
+	close(gate)
+
+	// OpenAPI spec validation.
+	rec = doReq(t, env.mux, Caller{}, http.MethodGet, "/api/v1/openapi.json", nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("openapi = %d", rec.Code)
+	}
+	var spec struct {
+		OpenAPI string                     `json:"openapi"`
+		Paths   map[string]json.RawMessage `json:"paths"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &spec); err != nil {
+		t.Fatalf("openapi unmarshal: %v", err)
+	}
+	if spec.OpenAPI != "3.1.0" {
+		t.Fatalf("openapi version = %q, want 3.1.0", spec.OpenAPI)
+	}
+	wantPaths := []string{
+		"/api/v1/openapi.json",
+		"/api/v1/backups",
+		"/api/v1/backups/{id}",
+		"/api/v1/backups/{id}/runs",
+		"/api/v1/backups/{id}/run",
+		"/api/v1/backups/{id}/stop",
+		"/api/v1/restores",
+		"/api/v1/restores/trigger",
+		"/api/v1/restores/{id}",
+		"/api/v1/restores/{id}/runs",
+		"/api/v1/restores/{id}/run",
+		"/api/v1/restores/{id}/stop",
+		"/api/v1/verifications",
+		"/api/v1/verifications/{id}",
+		"/api/v1/verifications/{id}/results",
+		"/api/v1/verifications/{id}/run",
+		"/api/v1/verifications/{id}/stop",
+		"/api/v1/mtf-jobs",
+		"/api/v1/mtf-jobs/{id}",
+		"/api/v1/mtf-jobs/{id}/runs",
+		"/api/v1/mtf-jobs/{id}/run",
+		"/api/v1/mtf-jobs/{id}/stop",
+		"/api/v1/executions",
+		"/api/v1/executions/{id}",
+		"/api/v1/executions/{id}/cancel",
+		"/api/v1/tasks/{upid}",
+		"/api/v1/tasks/{upid}/log",
+		"/api/v1/targets",
+		"/api/v1/targets/{name}",
+		"/api/v1/snapshots",
+	}
+	for _, p := range wantPaths {
+		if _, ok := spec.Paths[p]; !ok {
+			t.Errorf("openapi.json missing path %s", p)
+		}
+	}
+}
