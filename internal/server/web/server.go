@@ -15,6 +15,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"net/http/pprof"
@@ -494,7 +495,7 @@ func (s *Server) DupTCPListeners() (map[string]*os.File, error) {
 		if ln == nil {
 			continue
 		}
-		f, err := ln.File()
+		f, err := reload.DupNonBlock(ln, name)
 		if err != nil {
 			closeAll()
 			return nil, fmt.Errorf("dup tcp listener %s: %w", name, err)
@@ -514,15 +515,12 @@ func (s *Server) SuspendARPCQuic() (*os.File, error) {
 		s.arpcQuicMu.Unlock()
 		return nil, errors.New("arpc quic socket is not open")
 	}
-	type filer interface {
-		File() (*os.File, error)
-	}
-	fc, ok := conn.(filer)
+	sc, ok := conn.(syscall.Conn)
 	if !ok {
 		s.arpcQuicMu.Unlock()
-		return nil, fmt.Errorf("arpc quic conn %T does not support File()", conn)
+		return nil, fmt.Errorf("arpc quic conn %T does not support syscall.Conn", conn)
 	}
-	udpFile, err := fc.File()
+	udpFile, err := reload.DupNonBlock(sc, reload.ListenerARPCQUIC)
 	if err != nil {
 		s.arpcQuicMu.Unlock()
 		return nil, fmt.Errorf("dup quic udp socket: %w", err)

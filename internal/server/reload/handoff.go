@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/coreos/go-systemd/v22/daemon"
+	"golang.org/x/sys/unix"
 )
 
 const (
@@ -269,6 +270,37 @@ func cleanExecutablePath(exe string) (string, error) {
 		return "", fmt.Errorf("stat replacement executable %s: %w", cleaned, err)
 	}
 	return "", fmt.Errorf("replacement executable %s is a directory", cleaned)
+}
+
+// DupNonBlock duplicates sc with FD_CLOEXEC without clearing O_NONBLOCK on
+// the underlying kernel open file description, preventing net.Listener/Conn
+// accept loops in the parent process from blocking across exec handoff.
+func DupNonBlock(sc syscall.Conn, name string) (*os.File, error) {
+	if sc == nil {
+		return nil, errors.New("reload: nil syscall connection")
+	}
+	rc, err := sc.SyscallConn()
+	if err != nil {
+		return nil, fmt.Errorf("reload: syscall conn %s: %w", name, err)
+	}
+	var (
+		dupFD  int
+		dupErr error
+	)
+	if cerr := rc.Control(func(fd uintptr) {
+		dupFD, dupErr = unix.FcntlInt(fd, unix.F_DUPFD_CLOEXEC, 0)
+	}); cerr != nil {
+		return nil, fmt.Errorf("reload: control %s: %w", name, cerr)
+	}
+	if dupErr != nil {
+		return nil, fmt.Errorf("reload: dup %s: %w", name, dupErr)
+	}
+	f := os.NewFile(uintptr(dupFD), name)
+	if f == nil {
+		_ = unix.Close(dupFD)
+		return nil, fmt.Errorf("reload: wrap duplicated fd %d for %s", dupFD, name)
+	}
+	return f, nil
 }
 
 // SpawnReplacement launches exePath with inherited TCP/UDP listener file

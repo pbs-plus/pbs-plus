@@ -181,6 +181,7 @@ func main() {
 			services.Engine.ResumeClaiming()
 		}
 
+		log.Info("suspending quic for reload")
 		udpFD, err := server.SuspendARPCQuic()
 		if err != nil {
 			rollback()
@@ -204,6 +205,7 @@ func main() {
 			return 0, err
 		}
 
+		log.Info("spawning replacement daemon")
 		newPID, err := reload.SpawnReplacement(
 			ctx,
 			exePath,
@@ -222,15 +224,19 @@ func main() {
 		}
 		_ = udpFD.Close()
 
+		log.Info("replacement daemon ready, stopping listeners for drain", "replacementPID", newPID)
 		reloaded = true
 		app.SetDraining(true)
 		hbsHandle.StopWatching()
 		app.StopBackground()
 		serveCancel()
 
-		if err := server.StopAcceptingForDrain(ctx); err != nil {
+		drainStopCtx, drainStopCancel := context.WithTimeout(appCtx, 15*time.Second)
+		if err := server.StopAcceptingForDrain(drainStopCtx); err != nil {
 			log.Error(err, "drain listener shutdown error")
 		}
+		drainStopCancel()
+		log.Info("listeners stopped for drain", "replacementPID", newPID)
 		tasklog.CloseUnboundQueuedTasks(services.Engine.BoundTaskUPIDs())
 
 		select {

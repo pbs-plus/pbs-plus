@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/pbs-plus/pbs-plus/internal/arpc"
+	"golang.org/x/sys/unix"
 )
 
 func init() {
@@ -97,6 +98,18 @@ func runReloadHelper() {
 		// Serve briefly until parent signals or timeout, then exit cleanly.
 		time.Sleep(1500 * time.Millisecond)
 		_ = tcpLn.Close()
+		os.Exit(0)
+	case "nop_ready":
+		inh, err := AdoptFromEnv()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "helper AdoptFromEnv: %v\n", err)
+			os.Exit(2)
+		}
+		inh.CloseUnused()
+		if err := inh.NotifyReady(); err != nil {
+			fmt.Fprintf(os.Stderr, "helper NotifyReady: %v\n", err)
+			os.Exit(8)
+		}
 		os.Exit(0)
 	default:
 		fmt.Fprintf(os.Stderr, "unknown helper mode %q\n", mode)
@@ -361,5 +374,99 @@ func TestCleanExecutablePathStripsDeletedSuffix(t *testing.T) {
 	}
 	if got != bin {
 		t.Fatalf("got %q, want %q", got, bin)
+	}
+}
+
+func TestDupNonBlockPreservesNonBlockingAcceptAcrossSpawn(t *testing.T) {
+	rawLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tcpLn := rawLn.(*net.TCPListener)
+
+	stopAccept := make(chan struct{})
+	acceptDone := make(chan struct{})
+	go func() {
+		defer close(acceptDone)
+		for {
+			select {
+			case <-stopAccept:
+				return
+			default:
+			}
+			_ = tcpLn.SetDeadline(time.Now().Add(50 * time.Millisecond))
+			c, aerr := tcpLn.Accept()
+			if aerr == nil {
+				_ = c.Close()
+				continue
+			}
+			if ne, ok := aerr.(net.Error); ok && ne.Timeout() {
+				continue
+			}
+			return
+		}
+	}()
+
+	dupFile, err := DupNonBlock(tcpLn, ListenerARPCTCP)
+	if err != nil {
+		close(stopAccept)
+		_ = tcpLn.Close()
+		<-acceptDone
+		t.Fatalf("DupNonBlock: %v", err)
+	}
+	defer func() { _ = dupFile.Close() }()
+
+	t.Setenv("PBS_PLUS_RELOAD_TEST_HELPER", "1")
+	t.Setenv("PBS_PLUS_RELOAD_HELPER_MODE", "nop_ready")
+
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	if _, err := SpawnReplacement(
+		ctx,
+		exe,
+		[]string{"-test.run=^$"},
+		map[string]*os.File{ListenerARPCTCP: dupFile},
+		nil,
+		5*time.Second,
+	); err != nil {
+		close(stopAccept)
+		_ = tcpLn.Close()
+		<-acceptDone
+		t.Fatalf("SpawnReplacement: %v", err)
+	}
+
+	rc, err := tcpLn.SyscallConn()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var (
+		flags   int
+		flagErr error
+	)
+	if cerr := rc.Control(func(fd uintptr) {
+		flags, flagErr = unix.FcntlInt(fd, unix.F_GETFL, 0)
+	}); cerr != nil {
+		t.Fatal(cerr)
+	}
+	if flagErr != nil {
+		t.Fatal(flagErr)
+	}
+	if flags&unix.O_NONBLOCK == 0 {
+		t.Fatalf("expected O_NONBLOCK to remain set after SpawnReplacement, got flags=%#x", flags)
+	}
+
+	close(stopAccept)
+	_ = tcpLn.Close()
+
+	select {
+	case <-acceptDone:
+	case <-time.After(1 * time.Second):
+		t.Fatal("Accept goroutine remained blocked after Close; O_NONBLOCK was cleared")
 	}
 }
