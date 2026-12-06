@@ -157,17 +157,22 @@ func (s *Service) Backup(args *BackupArgs, reply *BackupReply) error {
 				log.Error(rerr, "release mount lock", "backupID", args.BackupID)
 			}
 		}()
+		var cleanupErr error
 		if caller := s.agent(args.TargetHostname); caller != nil {
 			if _, err := caller.CallMessage(ctx, "cleanup", &fswire.BackupReq{Drive: args.Drive, BackupID: args.BackupID}); err != nil {
-				return err
+				cleanupErr = err
 			}
 		} else if s.isDraining() {
 			if err := cleanuprpc.CleanupBackup(ctx, args.TargetHostname, args.Drive, args.BackupID); err != nil {
-				return err
+				cleanupErr = err
 			}
 		}
 		s.Store.Agents.NotExpect(streamID)
-		return removeMountDirectory(mntPath)
+		if p, ok := s.Store.Agents.GetStreamPipe(streamID); ok && p != nil {
+			p.Close()
+		}
+		rmErr := removeMountDirectory(mntPath)
+		return errors.Join(cleanupErr, rmErr)
 	})
 	endSetup := s.Store.BeginControlSetup()
 	defer endSetup()

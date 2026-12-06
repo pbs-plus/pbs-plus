@@ -175,6 +175,7 @@ func main() {
 		s3repo.StopAll()
 
 		rollback := func() {
+			app.SetDraining(false)
 			s3repo.StartAll(serveCtx)
 			outpost.StartAll(serveCtx)
 			services.Scheduler.Resume()
@@ -187,6 +188,7 @@ func main() {
 		}
 		setupWaitCancel()
 
+		app.SetDraining(true)
 		log.Info("suspending quic for reload")
 		udpFD, err := server.SuspendARPCQuic()
 		if err != nil {
@@ -232,7 +234,6 @@ func main() {
 
 		log.Info("replacement daemon ready, stopping listeners for drain", "replacementPID", newPID)
 		reloaded = true
-		app.SetDraining(true)
 		hbsHandle.StopWatching()
 		app.StopBackground()
 		serveCancel()

@@ -26,6 +26,7 @@ BACKUP_JOB_ID="reload-backup-job"
 CANCEL_JOB_ID="reload-cancel-job"
 TARGET_NAME="test-host - Root"
 SRC_DIR="/tmp/pbs-plus-reload-src"
+CANCEL_SRC_DIR="/tmp/pbs-plus-reload-cancel-src"
 RESTORE_DIR="/tmp/pbs-plus-reload-restore"
 
 cleanup() {
@@ -36,7 +37,7 @@ cleanup() {
 	done
 	docker exec pbs-plus-test proxmox-backup-manager acl update / Admin --auth-id "$ADMIN_TOKEN_ID" --delete true >/dev/null 2>&1 || true
 	docker exec pbs-plus-test proxmox-backup-manager user delete-token root@pam e2e-reload-admin >/dev/null 2>&1 || true
-	docker exec pbs-plus-agent rm -rf "$SRC_DIR" "$RESTORE_DIR" /tmp/pbs-plus-reload-chunk >/dev/null 2>&1 || true
+	docker exec pbs-plus-agent rm -rf "$SRC_DIR" "$CANCEL_SRC_DIR" "$RESTORE_DIR" /tmp/pbs-plus-reload-chunk /tmp/pbs-plus-reload-cancel-chunk >/dev/null 2>&1 || true
 	rm -f /tmp/reload-source-sha.txt /tmp/reload-restored-sha.txt
 }
 trap cleanup EXIT
@@ -93,14 +94,14 @@ wait_for_exec_running() {
 		body=$(body_of "$resp")
 		state=$(jq -r '.data.state // empty' <<<"$body")
 		lock_count=$(docker exec pbs-plus-test sh -c 'ls -1 /var/run/pbs-plus-mount-locks/*.lock 2>/dev/null | wc -l' 2>/dev/null || echo 0)
-		if [ "$state" = "running" ] && [ "${lock_count:-0}" -ge 1 ] && docker exec pbs-plus-test pgrep -x proxmox-backup-client >/dev/null 2>&1; then
+		if [ "$state" = "running" ] && [ "${lock_count:-0}" -ge 1 ] && docker exec pbs-plus-test pgrep -f '[p]roxmox-backup-client' >/dev/null 2>&1; then
 			return 0
 		fi
 		if [ "$state" = "succeeded" ] || [ "$state" = "failed" ] || [ "$state" = "canceled" ]; then
 			echo "execution $exec_id reached terminal state $state before reload trigger"
 			return 1
 		fi
-		sleep 0.2
+		sleep 0.1
 	done
 	return 1
 }
@@ -168,27 +169,34 @@ if [ "$S6_DISABLED" != "true" ]; then
 fi
 
 docker exec pbs-plus-agent sh -c "
-	rm -rf '$SRC_DIR' '$RESTORE_DIR' /tmp/pbs-plus-reload-chunk &&
-	mkdir -p '$SRC_DIR/files' &&
+	rm -rf '$SRC_DIR' '$CANCEL_SRC_DIR' '$RESTORE_DIR' /tmp/pbs-plus-reload-chunk /tmp/pbs-plus-reload-cancel-chunk &&
+	mkdir -p '$SRC_DIR/files' '$CANCEL_SRC_DIR/files' &&
 	head -c 12582912 /dev/urandom > /tmp/pbs-plus-reload-chunk &&
 	split -b 4096 -a 5 /tmp/pbs-plus-reload-chunk '$SRC_DIR/files/f_' &&
 	rm -f /tmp/pbs-plus-reload-chunk &&
-	head -c 33554432 /dev/urandom > '$SRC_DIR/blob.bin' &&
-	printf 'graceful-reload-marker\n' > '$SRC_DIR/marker.txt'
+	head -c 67108864 /dev/urandom > '$SRC_DIR/blob.bin' &&
+	printf 'graceful-reload-marker\n' > '$SRC_DIR/marker.txt' &&
+	head -c 25165824 /dev/urandom > /tmp/pbs-plus-reload-cancel-chunk &&
+	split -b 4096 -a 5 /tmp/pbs-plus-reload-cancel-chunk '$CANCEL_SRC_DIR/files/f_' &&
+	rm -f /tmp/pbs-plus-reload-cancel-chunk &&
+	head -c 134217728 /dev/urandom > '$CANCEL_SRC_DIR/blob.bin' &&
+	printf 'graceful-reload-cancel-marker\n' > '$CANCEL_SRC_DIR/marker.txt'
 "
-if docker exec pbs-plus-agent test -f "$SRC_DIR/marker.txt"; then
-	ok "created high-entropy dataset in agent ($SRC_DIR)"
+if docker exec pbs-plus-agent test -f "$SRC_DIR/marker.txt" && docker exec pbs-plus-agent test -f "$CANCEL_SRC_DIR/marker.txt"; then
+	ok "created high-entropy datasets in agent ($SRC_DIR and $CANCEL_SRC_DIR)"
 else
-	fail "failed to create test dataset in agent"
+	fail "failed to create test datasets in agent"
 	exit 1
 fi
 
-for job in "$BACKUP_JOB_ID" "$CANCEL_JOB_ID"; do
+for job_spec in "$BACKUP_JOB_ID:$SRC_DIR" "$CANCEL_JOB_ID:$CANCEL_SRC_DIR"; do
+	job="${job_spec%%:*}"
+	job_subpath="${job_spec#*:}"
 	CREATE_CODE=$(docker exec pbs-plus-test curl -k -sS -o /dev/null -w '%{http_code}' -X POST "$PBS_API/api2/extjs/config/disk-backup" \
 		-H "Content-Type: application/x-www-form-urlencoded" \
 		-d "id=$job" \
 		-d "target=$TARGET_NAME" \
-		-d "subpath=$SRC_DIR" \
+		-d "subpath=$job_subpath" \
 		-d "store=test" \
 		-d "ns=test" \
 		-d "schedule=" \
@@ -389,7 +397,7 @@ fi
 LOCK_LEAKS=$(docker exec pbs-plus-test sh -c 'ls -1 /var/run/pbs-plus-mount-locks/*.lock 2>/dev/null | wc -l')
 MOUNT_LEAKS=$(docker exec pbs-plus-test sh -c 'ls -1A /mnt/pbs-plus-mounts 2>/dev/null | wc -l')
 SOCK_LIST=$(docker exec pbs-plus-test sh -c 'ls -1 /var/run/pbs_agent_mount_*.sock 2>/dev/null || true')
-AGENT_CHILD_COUNT=$(docker exec pbs-plus-agent sh -c 'pgrep -fc "cmdMode=backup" 2>/dev/null || echo 0')
+AGENT_CHILD_COUNT=$(docker exec pbs-plus-agent pgrep -f '[c]mdMode=backup' 2>/dev/null | wc -l)
 
 if [ "${LOCK_LEAKS:-0}" -eq 0 ] && [ "${MOUNT_LEAKS:-0}" -eq 0 ]; then
 	ok "no leaked mount locks or mount directories"

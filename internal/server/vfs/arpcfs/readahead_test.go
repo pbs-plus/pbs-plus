@@ -154,8 +154,8 @@ func TestDirectReadsCostOneRoundTripEach(t *testing.T) {
 }
 
 func TestSequentialReadsOverlapAgentRoundTrips(t *testing.T) {
-	const size = 32 << 20
-	const latency = 4 * time.Millisecond
+	const size = 16 << 20
+	const latency = 12 * time.Millisecond
 	a := &fakeAgent{data: testData(size), latency: latency}
 	fh := newTestHandle(t, a)
 

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"net/rpc"
+	"time"
 
 	"github.com/pbs-plus/pbs-plus/internal/agent/agentfs/fswire"
 	"github.com/pbs-plus/pbs-plus/internal/conf"
@@ -31,11 +32,16 @@ type Reply struct {
 	Message string
 }
 
-func callCleanup(ctx context.Context, method string, args any) error {
+var (
+	cleanupRetryInterval = 250 * time.Millisecond
+	cleanupRetryWindow   = 10 * time.Second
+)
+
+func callCleanupOnce(ctx context.Context, method string, args any) (int, error) {
 	var d net.Dialer
 	conn, err := d.DialContext(ctx, "unix", conf.JobMutateSocketPath)
 	if err != nil {
-		return fmt.Errorf("dial jobrpc cleanup %s: %w", method, err)
+		return 0, fmt.Errorf("dial jobrpc cleanup %s: %w", method, err)
 	}
 	client := rpc.NewClient(conn)
 	stop := context.AfterFunc(ctx, func() {
@@ -47,14 +53,38 @@ func callCleanup(ctx context.Context, method string, args any) error {
 	var reply Reply
 	if err := client.Call(ServiceName+"."+method, args, &reply); err != nil {
 		if ctx.Err() != nil {
-			return ctx.Err()
+			return 0, ctx.Err()
 		}
-		return fmt.Errorf("call jobrpc %s: %w", method, err)
+		return 0, fmt.Errorf("call jobrpc %s: %w", method, err)
 	}
 	if reply.Status != 0 && reply.Status != 200 {
-		return errors.New(reply.Message)
+		return reply.Status, errors.New(reply.Message)
 	}
-	return nil
+	return reply.Status, nil
+}
+
+func callCleanup(ctx context.Context, method string, args any) error {
+	deadline := time.Now().Add(cleanupRetryWindow)
+	for {
+		status, err := callCleanupOnce(ctx, method, args)
+		if err == nil {
+			return nil
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		retryable := status == 404 || status == 503 || status == 0
+		if !retryable || !time.Now().Before(deadline) {
+			return err
+		}
+		timer := time.NewTimer(cleanupRetryInterval)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
 }
 
 // CleanupBackup asks the active daemon over JobMutateSocketPath to send a
