@@ -1,0 +1,26 @@
+name: Run Graceful Reload E2E
+description: Exercise seamless draining reload during active backups, cross-process cancel, and post-reload health/leak checks
+
+inputs:
+  timeout-seconds:
+    required: false
+    default: "300"
+    description: Timeout for the Graceful Reload E2E test script
+
+runs:
+  using: composite
+  steps:
+    - name: Run Graceful Reload E2E tests
+      shell: bash
+      run: timeout ${{ inputs.timeout-seconds }} bash .github/actions/run-graceful-reload-e2e/run.sh
+
+    - name: Dump server and agent logs on failure
+      if: failure()
+      shell: bash
+      run: |
+        echo "=== pbs-plus-test processes ==="
+        docker exec pbs-plus-test ps aux 2>&1 || true
+        echo "=== pbs-plus-test logs (last 150 lines) ==="
+        docker logs pbs-plus-test 2>&1 | tail -150 || true
+        echo "=== pbs-plus-agent logs (last 100 lines) ==="
+        docker logs pbs-plus-agent 2>&1 | tail -100 || true

@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/pbs-plus/pbs-plus/internal/log"
@@ -19,24 +20,30 @@ import (
 )
 
 type EngineConfig struct {
-	Owner         string
-	LeaseDuration time.Duration
-	PollInterval  time.Duration
-	MaxConcurrent int
+	Owner              string
+	LeaseDuration      time.Duration
+	PollInterval       time.Duration
+	CancelPollInterval time.Duration
+	MaxConcurrent      int
 }
 
 type Engine struct {
-	db            *jobdb.Store
-	owner         string
-	leaseDuration time.Duration
-	pollInterval  time.Duration
-	slots         chan struct{}
-	wake          chan struct{}
+	db                 *jobdb.Store
+	owner              string
+	leaseDuration      time.Duration
+	pollInterval       time.Duration
+	cancelPollInterval time.Duration
+	slots              chan struct{}
+	wake               chan struct{}
 
 	runnersMu sync.RWMutex
 	runners   map[string]map[string]Workflow
 	current   map[string]string
 	running   sync.Map
+
+	claimMu  sync.Mutex
+	draining atomic.Bool
+	activeWg sync.WaitGroup
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -116,6 +123,9 @@ func NewEngine(db *jobdb.Store, config EngineConfig) (*Engine, error) {
 	if config.PollInterval >= config.LeaseDuration {
 		return nil, errors.New("workflow poll interval must be shorter than the lease duration")
 	}
+	if config.CancelPollInterval <= 0 {
+		config.CancelPollInterval = time.Second
+	}
 	if config.Owner == "" {
 		hostname, err := os.Hostname()
 		if err != nil {
@@ -124,14 +134,15 @@ func NewEngine(db *jobdb.Store, config EngineConfig) (*Engine, error) {
 		config.Owner = fmt.Sprintf("%s:%d", hostname, os.Getpid())
 	}
 	return &Engine{
-		db:            db,
-		owner:         config.Owner,
-		leaseDuration: config.LeaseDuration,
-		pollInterval:  config.PollInterval,
-		slots:         make(chan struct{}, config.MaxConcurrent),
-		wake:          make(chan struct{}, 1),
-		runners:       make(map[string]map[string]Workflow),
-		current:       make(map[string]string),
+		db:                 db,
+		owner:              config.Owner,
+		leaseDuration:      config.LeaseDuration,
+		pollInterval:       config.PollInterval,
+		cancelPollInterval: config.CancelPollInterval,
+		slots:              make(chan struct{}, config.MaxConcurrent),
+		wake:               make(chan struct{}, 1),
+		runners:            make(map[string]map[string]Workflow),
+		current:            make(map[string]string),
 	}, nil
 }
 
@@ -180,6 +191,74 @@ func (e *Engine) Close() {
 		return true
 	})
 	e.wg.Wait()
+}
+
+// PauseClaiming stops this engine from claiming new executions while allowing
+// already claimed executions to finish and renew their leases.
+func (e *Engine) PauseClaiming() {
+	e.claimMu.Lock()
+	e.draining.Store(true)
+	e.claimMu.Unlock()
+}
+
+// ResumeClaiming re-enables claiming after a failed reload rollback.
+func (e *Engine) ResumeClaiming() {
+	e.claimMu.Lock()
+	e.draining.Store(false)
+	e.claimMu.Unlock()
+	e.signal()
+}
+
+// IsDraining reports whether the engine is paused for drain.
+func (e *Engine) IsDraining() bool {
+	return e.draining.Load()
+}
+
+// ActiveCount returns the number of currently executing workflows in this engine.
+func (e *Engine) ActiveCount() int {
+	count := 0
+	e.running.Range(func(_, _ any) bool {
+		count++
+		return true
+	})
+	return count
+}
+
+// WaitActive blocks until all actively running executions in this engine finish
+// or ctx is canceled.
+func (e *Engine) WaitActive(ctx context.Context) error {
+	done := make(chan struct{})
+	go func() {
+		e.activeWg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// BoundTaskUPIDs returns the UPIDs of worker tasks currently bound to active
+// executions in this engine.
+func (e *Engine) BoundTaskUPIDs() map[string]bool {
+	upids := make(map[string]bool)
+	e.running.Range(func(execIDAny, _ any) bool {
+		execID, ok := execIDAny.(string)
+		if !ok {
+			return true
+		}
+		if v, ok := e.boundTasks.Load(execID); ok {
+			if u, ok := v.(interface{ UPID() string }); ok {
+				if upid := u.UPID(); upid != "" {
+					upids[upid] = true
+				}
+			}
+		}
+		return true
+	})
+	return upids
 }
 
 func (e *Engine) Submit(ctx context.Context, request jobdb.SubmitRequest) (jobdb.Execution, bool, error) {
@@ -371,25 +450,38 @@ func (e *Engine) run() {
 
 func (e *Engine) dispatch() bool {
 	for {
+		e.claimMu.Lock()
+		if e.draining.Load() {
+			e.claimMu.Unlock()
+			return true
+		}
 		select {
 		case <-e.ctx.Done():
+			e.claimMu.Unlock()
 			return false
 		case e.slots <- struct{}{}:
 		default:
+			e.claimMu.Unlock()
 			return true
 		}
 
 		execution, claimed, err := e.db.Claim(e.ctx, e.owner, time.Now(), time.Now().Add(e.leaseDuration))
 		if err != nil {
 			<-e.slots
+			e.claimMu.Unlock()
 			log.Error(err, "workflow engine claim failed")
 			return true
 		}
 		if !claimed {
 			<-e.slots
+			e.claimMu.Unlock()
 			return true
 		}
+		e.activeWg.Add(1)
+		e.claimMu.Unlock()
+
 		e.wg.Go(func() {
+			defer e.activeWg.Done()
 			defer func() { <-e.slots }()
 			e.runExecution(execution)
 		})
@@ -421,6 +513,9 @@ func (e *Engine) runExecution(execution jobdb.Execution) {
 
 	heartbeat := time.NewTicker(e.leaseDuration / 3)
 	defer heartbeat.Stop()
+	cancelPoll := time.NewTicker(e.cancelPollInterval)
+	defer cancelPoll.Stop()
+	canceledByPoll := false
 	for {
 		select {
 		case err := <-done:
@@ -435,6 +530,13 @@ func (e *Engine) runExecution(execution jobdb.Execution) {
 			if err := e.db.RenewLease(e.ctx, execution.ID, e.owner, execution.Attempt, time.Now().Add(e.leaseDuration)); err != nil {
 				cancel()
 				log.Error(err, "workflow engine lease renewal failed", "executionID", execution.ID)
+			}
+		case <-cancelPoll.C:
+			if !canceledByPoll {
+				if cur, err := e.db.GetExecution(e.ctx, execution.ID); err == nil && cur.CancelRequested {
+					canceledByPoll = true
+					cancel()
+				}
 			}
 		case <-e.ctx.Done():
 			cancel()

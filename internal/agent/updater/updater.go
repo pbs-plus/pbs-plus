@@ -18,6 +18,7 @@ import (
 	"os"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Masterminds/semver"
@@ -34,8 +35,9 @@ var (
 
 	ErrAlreadyLatest = errors.New("already on latest version")
 
-	defaultMu      sync.Mutex
-	defaultUpdater *Updater
+	defaultMu       sync.Mutex
+	defaultUpdater  *Updater
+	deferredTrigger atomic.Bool
 )
 
 const (
@@ -45,21 +47,27 @@ const (
 )
 
 type Config struct {
-	MinConstraint  string
-	PollInterval   time.Duration
-	FetchOnStart   bool
-	SystemdUnit    string
-	UpgradeConfirm func(newVersion string) bool
-	Exit           func(error)
-	Service        service.Service
-	Context        context.Context
-	BootstrapReady <-chan struct{}
+	MinConstraint   string
+	PollInterval    time.Duration
+	FetchOnStart    bool
+	SystemdUnit     string
+	UpgradeConfirm  func(newVersion string) bool
+	Exit            func(error)
+	Service         service.Service
+	Context         context.Context
+	BootstrapReady  <-chan struct{}
+	HasActiveJobs   func() bool
+	TryBeginRestart func() bool
+	CancelRestart   func()
 }
 
 type Updater struct {
-	cfg    Config
-	cancel context.CancelFunc
-	mu     sync.Mutex
+	cfg              Config
+	cancel           context.CancelFunc
+	mu               sync.Mutex
+	deferred         atomic.Bool
+	fetchVersionFunc func() (string, bool, error)
+	applyUpdateFunc  func(version string, embedded bool) error
 }
 
 type VersionResp struct {
@@ -84,6 +92,15 @@ func New(cfg Config) (*Updater, error) {
 			}
 			os.Exit(0)
 		}
+	}
+	if cfg.HasActiveJobs == nil {
+		cfg.HasActiveJobs = HasActiveJobs
+	}
+	if cfg.TryBeginRestart == nil {
+		cfg.TryBeginRestart = TryBeginRestart
+	}
+	if cfg.CancelRestart == nil {
+		cfg.CancelRestart = CancelRestart
 	}
 
 	if err := cleanUp(); err != nil {
@@ -110,7 +127,7 @@ func New(cfg Config) (*Updater, error) {
 					return
 				}
 			}
-			if err := up.CheckNow(); err != nil && !errors.Is(err, ErrAlreadyLatest) {
+			if err := up.CheckNow(); err != nil && !errors.Is(err, ErrAlreadyLatest) && !errors.Is(err, ErrUpdateDeferred) {
 				log.Error(err, "initial update check failed")
 			}
 		}()
@@ -131,7 +148,7 @@ func (u *Updater) poll(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if err := u.CheckNow(); err != nil && !errors.Is(err, ErrAlreadyLatest) {
+			if err := u.CheckNow(); err != nil && !errors.Is(err, ErrAlreadyLatest) && !errors.Is(err, ErrUpdateDeferred) {
 				log.Debug("scheduled update check failed", "error", err.Error())
 			}
 		}
@@ -152,8 +169,41 @@ func CheckOnReconnect() {
 
 	go func() {
 		defer up.mu.Unlock()
-		if err := up.checkNow(); err != nil && !errors.Is(err, ErrAlreadyLatest) {
+		if err := up.checkNow(); err != nil && !errors.Is(err, ErrAlreadyLatest) && !errors.Is(err, ErrUpdateDeferred) {
 			log.Debug("reconnect update check failed", "error", err.Error())
+		}
+	}()
+}
+
+// NotifyJobsIdle triggers a deferred update check if an earlier poll,
+// reconnect, or push update was postponed while jobs were active.
+func NotifyJobsIdle() {
+	defaultMu.Lock()
+	up := defaultUpdater
+	defaultMu.Unlock()
+
+	if up == nil {
+		if deferredTrigger.Swap(false) {
+			go func() {
+				if err := TriggerUpdate(); err != nil && !errors.Is(err, ErrAlreadyLatest) && !errors.Is(err, ErrUpdateDeferred) {
+					log.Debug("deferred push update check failed", "error", err.Error())
+				}
+			}()
+		}
+		return
+	}
+
+	if !up.deferred.Load() {
+		return
+	}
+	if !up.mu.TryLock() {
+		return
+	}
+
+	go func() {
+		defer up.mu.Unlock()
+		if err := up.checkNow(); err != nil && !errors.Is(err, ErrAlreadyLatest) && !errors.Is(err, ErrUpdateDeferred) {
+			log.Debug("deferred update check failed", "error", err.Error())
 		}
 	}()
 }
@@ -175,8 +225,11 @@ func TriggerUpdate() error {
 	// one-shot updater that reuses the same check/apply logic without
 	// starting any background goroutines.
 	up = &Updater{cfg: Config{
-		MinConstraint:  ">= 0.52.0",
-		UpgradeConfirm: func(string) bool { return true },
+		MinConstraint:   ">= 0.52.0",
+		UpgradeConfirm:  func(string) bool { return true },
+		HasActiveJobs:   HasActiveJobs,
+		TryBeginRestart: TryBeginRestart,
+		CancelRestart:   CancelRestart,
 		Exit: func(err error) {
 			if err != nil {
 				log.Error(err, "updater exit with error")
@@ -184,7 +237,11 @@ func TriggerUpdate() error {
 			os.Exit(0)
 		},
 	}}
-	return up.CheckNow()
+	err := up.CheckNow()
+	if errors.Is(err, ErrUpdateDeferred) {
+		deferredTrigger.Store(true)
+	}
+	return err
 }
 
 type ecdsaSig struct {
@@ -197,19 +254,57 @@ func (u *Updater) CheckNow() error {
 	return u.checkNow()
 }
 
+func (u *Updater) hasActiveJobs() bool {
+	if u.cfg.HasActiveJobs != nil {
+		return u.cfg.HasActiveJobs()
+	}
+	return HasActiveJobs()
+}
+
+func (u *Updater) tryBeginRestart() bool {
+	if u.cfg.TryBeginRestart != nil {
+		return u.cfg.TryBeginRestart()
+	}
+	return TryBeginRestart()
+}
+
+func (u *Updater) cancelRestart() {
+	if u.cfg.CancelRestart != nil {
+		u.cfg.CancelRestart()
+		return
+	}
+	CancelRestart()
+}
+
 func (u *Updater) checkNow() error {
+	if u.hasActiveJobs() {
+		u.deferred.Store(true)
+		log.Info("updater: deferring update check while agent jobs are active")
+		return ErrUpdateDeferred
+	}
+
 	if mgr, err := binswap.NewFromExecutable(); err == nil {
 		if mgr.HasPending() {
 			return fmt.Errorf("updater: update to %s still pending health confirmation", mgr.PendingVersion())
 		}
 	}
 
-	version, embedded, err := u.fetchLatestVersion()
+	var (
+		version  string
+		embedded bool
+		err      error
+	)
+	if u.fetchVersionFunc != nil {
+		version, embedded, err = u.fetchVersionFunc()
+	} else {
+		version, embedded, err = u.fetchLatestVersion()
+	}
 	if err != nil {
 		return fmt.Errorf("updater: fetch latest version: %w", err)
 	}
 
 	if version == "" || version == conf.Version {
+		u.deferred.Store(false)
 		return fmt.Errorf("%w: server=%q current=%q", ErrAlreadyLatest, version, conf.Version)
 	}
 
@@ -227,17 +322,29 @@ func (u *Updater) checkNow() error {
 
 	currentVer, cverErr := semver.NewVersion(conf.Version)
 	if cverErr == nil && !vs.GreaterThan(currentVer) {
+		u.deferred.Store(false)
 		return fmt.Errorf("updater: version %s is not newer than current version %s", version, conf.Version)
 	}
 
 	if !u.cfg.UpgradeConfirm(version) {
+		u.deferred.Store(false)
 		return nil
 	}
 
-	if err := u.applyUpdate(version, embedded); err != nil {
+	if u.applyUpdateFunc != nil {
+		err = u.applyUpdateFunc(version, embedded)
+	} else {
+		err = u.applyUpdate(version, embedded)
+	}
+	if err != nil {
+		if errors.Is(err, ErrUpdateDeferred) {
+			u.deferred.Store(true)
+			return err
+		}
 		return fmt.Errorf("updater: apply update: %w", err)
 	}
 
+	u.deferred.Store(false)
 	return nil
 }
 func (u *Updater) applyUpdate(version string, embedded bool) error {
@@ -292,27 +399,38 @@ func (u *Updater) applyUpdate(version string, embedded bool) error {
 		}
 	}
 
+	if !u.tryBeginRestart() {
+		u.deferred.Store(true)
+		log.Info("updater: deferring binary swap because jobs became active during download", "version", version)
+		return ErrUpdateDeferred
+	}
+
 	mgr, err := binswap.NewFromExecutable()
 	if err != nil {
+		u.cancelRestart()
 		return fmt.Errorf("get executable path: %w", err)
 	}
 
 	if err := mgr.Stage(binary); err != nil {
+		u.cancelRestart()
 		return fmt.Errorf("stage new binary: %w", err)
 	}
 
 	if err := mgr.SnapshotCurrent(); err != nil {
 		mgr.Prune()
+		u.cancelRestart()
 		return fmt.Errorf("snapshot previous binary: %w", err)
 	}
 
 	if err := mgr.MarkPending(version); err != nil {
 		mgr.Prune()
+		u.cancelRestart()
 		return fmt.Errorf("write pending marker: %w", err)
 	}
 
 	if err := mgr.Swap(); err != nil {
 		mgr.ClearPending()
+		u.cancelRestart()
 		return fmt.Errorf("swap binary: %w", err)
 	}
 

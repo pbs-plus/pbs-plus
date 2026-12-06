@@ -228,12 +228,14 @@ func (v *verificationJob) verifyCandidates(ctx context.Context, backups []coredb
 		type caller interface {
 			CallMessage(ctx context.Context, method string, payload any) (string, error)
 		}
+		endSetup := v.app.BeginControlSetup()
 		var controlSess caller
 		if sess, ok := v.app.Agents.GetQuicPipe(hostname); ok {
 			controlSess = sess
 		} else if sess, ok := v.app.Agents.GetStreamPipe(hostname); ok {
 			controlSess = sess
 		} else {
+			endSetup()
 			vTask.WriteString(fmt.Sprintf("skipping backup job '%s': agent '%s' not connected", backup.ID, hostname))
 			lastStartupErr = ErrAgentNotConnected
 			consumed()
@@ -250,6 +252,7 @@ func (v *verificationJob) verifyCandidates(ctx context.Context, backups []coredb
 		_, forkErr := controlSess.CallMessage(forkCtx, "verify_start", &verifyReq)
 		forkCancel()
 		if forkErr != nil {
+			endSetup()
 			v.app.Agents.NotExpect(streamID)
 			vTask.WriteString(fmt.Sprintf("skipping backup job '%s': failed to fork verification worker: %v", backup.ID, forkErr))
 			lastStartupErr = forkErr
@@ -261,6 +264,7 @@ func (v *verificationJob) verifyCandidates(ctx context.Context, backups []coredb
 		agentTCP, waitErr := v.app.Agents.WaitStreamPipe(pipeCtx, streamID)
 		pipeCancel()
 		if waitErr != nil {
+			endSetup()
 			v.app.Agents.NotExpect(streamID)
 			vTask.WriteString(fmt.Sprintf("skipping backup job '%s': verification worker did not connect: %v", backup.ID, waitErr))
 			lastStartupErr = waitErr
@@ -268,6 +272,7 @@ func (v *verificationJob) verifyCandidates(ctx context.Context, backups []coredb
 			continue
 		}
 		v.app.Agents.NotExpect(streamID)
+		endSetup()
 
 		vTask.WriteString(fmt.Sprintf("verification worker connected via TCP for job '%s'", backup.ID))
 

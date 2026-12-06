@@ -3,6 +3,7 @@ package arpc
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -12,6 +13,52 @@ import (
 	"github.com/pbs-plus/pbs-plus/internal/log"
 	"github.com/xtaci/smux"
 )
+
+type deadlineListener interface {
+	SetDeadline(time.Time) error
+}
+
+type tlsTCPListener struct {
+	raw *net.TCPListener
+	tls net.Listener
+}
+
+func (l *tlsTCPListener) Accept() (net.Conn, error)     { return l.tls.Accept() }
+func (l *tlsTCPListener) Close() error                  { return l.tls.Close() }
+func (l *tlsTCPListener) Addr() net.Addr                { return l.raw.Addr() }
+func (l *tlsTCPListener) SetDeadline(t time.Time) error { return l.raw.SetDeadline(t) }
+
+// ListenRaw binds a raw TCP listener whose file descriptor can later be duped
+// for graceful reload handoff.
+func ListenRaw(addr string) (*net.TCPListener, error) {
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return nil, fmt.Errorf("tcp listen failed: %w", err)
+	}
+	tcpLn, ok := ln.(*net.TCPListener)
+	if !ok {
+		_ = ln.Close()
+		return nil, fmt.Errorf("unexpected listener type %T", ln)
+	}
+	return tcpLn, nil
+}
+
+// WrapTLSListener wraps a raw TCP listener with the aRPC TLS configuration while
+// preserving deadline support for accept loops.
+func WrapTLSListener(raw *net.TCPListener, tlsConfig *tls.Config) (net.Listener, error) {
+	if raw == nil {
+		return nil, errors.New("missing tcp listener")
+	}
+	if tlsConfig == nil {
+		return nil, fmt.Errorf("missing tls config")
+	}
+	arpcTls := tlsConfig.Clone()
+	arpcTls.NextProtos = []string{"pbsarpc"}
+	return &tlsTCPListener{
+		raw: raw,
+		tls: tls.NewListener(raw, arpcTls),
+	}, nil
+}
 
 func dialServerContext(ctx context.Context, serverAddr string, tlsConfig *tls.Config) (net.Conn, error) {
 	if tlsConfig == nil {
@@ -59,18 +106,25 @@ func Listen(ctx context.Context, addr string, tlsConfig *tls.Config) (net.Listen
 func Serve(ctx context.Context, agentsManager *AgentsManager, listener net.Listener, router Router) error {
 	var wg sync.WaitGroup
 	defer wg.Wait()
+	return ServeAccept(ctx, ctx, &wg, agentsManager, listener, router)
+}
 
-	tcpListener, hasDeadline := listener.(*net.TCPListener)
+// ServeAccept accepts incoming TLS aRPC connections until acceptCtx is canceled
+// or listener is closed, while tying established connection lifetimes to connCtx
+// and tracking them on connWg. This lets a draining reload stop accepting new
+// connections without tearing down active job data pipes.
+func ServeAccept(acceptCtx, connCtx context.Context, connWg *sync.WaitGroup, agentsManager *AgentsManager, listener net.Listener, router Router) error {
+	dlListener, hasDeadline := listener.(deadlineListener)
 
 	for {
 		select {
-		case <-ctx.Done():
-			return ctx.Err()
+		case <-acceptCtx.Done():
+			return acceptCtx.Err()
 		default:
 		}
 
 		if hasDeadline {
-			_ = tcpListener.SetDeadline(time.Now().Add(2 * time.Second))
+			_ = dlListener.SetDeadline(time.Now().Add(2 * time.Second))
 		}
 
 		conn, err := listener.Accept()
@@ -78,24 +132,28 @@ func Serve(ctx context.Context, agentsManager *AgentsManager, listener net.Liste
 			if hasDeadline {
 				if netErr, ok := err.(net.Error); ok && netErr.Timeout() {
 					select {
-					case <-ctx.Done():
-						return ctx.Err()
+					case <-acceptCtx.Done():
+						return acceptCtx.Err()
 					default:
 						continue
 					}
 				}
 			}
 			select {
-			case <-ctx.Done():
-				return ctx.Err()
+			case <-acceptCtx.Done():
+				return acceptCtx.Err()
 			default:
 				return err
 			}
 		}
 
-		wg.Add(1)
+		if connWg != nil {
+			connWg.Add(1)
+		}
 		go func(c net.Conn) {
-			defer wg.Done()
+			if connWg != nil {
+				defer connWg.Done()
+			}
 			defer func() { _ = c.Close() }()
 
 			tlsConn, ok := c.(*tls.Conn)
@@ -133,7 +191,7 @@ func Serve(ctx context.Context, agentsManager *AgentsManager, listener net.Liste
 				return
 			}
 
-			pCtx, pCan := context.WithCancel(ctx)
+			pCtx, pCan := context.WithCancel(connCtx)
 			defer pCan()
 
 			pipe, id, err := agentsManager.registerStreamPipe(pCtx, smuxS, c, reqHeaders)

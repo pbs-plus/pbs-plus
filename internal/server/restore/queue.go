@@ -29,7 +29,7 @@ func PrepareQueue(app *application.Runtime, job coredb.Restore, web bool) error 
 	if err != nil {
 		return err
 	}
-	workerID := tasklog.FormatWorkerID(job.Store, "host-", job.DestTarget.GetHostname())
+	workerID := restoreWorkerID(job)
 	queued, err := tasklog.NewQueuedTask("reader", workerID, web)
 	if err != nil {
 		return err
@@ -66,7 +66,7 @@ func CancelQueued(app *application.Runtime, job coredb.Restore) error {
 	if exec.State != jobdb.StateCanceled {
 		return nil
 	}
-	workerID := tasklog.FormatWorkerID(job.Store, "host-", job.DestTarget.GetHostname())
+	workerID := restoreWorkerID(job)
 	queued, err := tasklog.NewQueuedTask("reader", workerID, false)
 	if err != nil {
 		return err

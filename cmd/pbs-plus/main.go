@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	stdlog "log"
@@ -11,6 +12,7 @@ import (
 	"net/rpc"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
@@ -23,7 +25,10 @@ import (
 	"github.com/pbs-plus/pbs-plus/internal/server/application"
 	"github.com/pbs-plus/pbs-plus/internal/server/backup"
 	"github.com/pbs-plus/pbs-plus/internal/server/bootstrap"
+	"github.com/pbs-plus/pbs-plus/internal/server/outpost"
+	"github.com/pbs-plus/pbs-plus/internal/server/reload"
 	"github.com/pbs-plus/pbs-plus/internal/server/rpc/jobrpc"
+	"github.com/pbs-plus/pbs-plus/internal/server/s3repo"
 	"github.com/pbs-plus/pbs-plus/internal/server/web"
 )
 
@@ -46,8 +51,11 @@ func (i *arrayFlags) Set(value string) error {
 }
 
 func main() {
-	mainCtx, mainCancel := context.WithCancel(context.Background())
-	defer mainCancel()
+	appCtx, appCancel := context.WithCancel(context.Background())
+	defer appCancel()
+
+	serveCtx, serveCancel := context.WithCancel(appCtx)
+	defer serveCancel()
 
 	var extExclusions arrayFlags
 	var backupsRun arrayFlags
@@ -66,6 +74,10 @@ func main() {
 		runCleanTaskLogs()
 		return
 	}
+	if len(argsWithoutProg) > 0 && argsWithoutProg[0] == "reload" {
+		runReloadCommand()
+		return
+	}
 
 	if err := crypto.AssertFIPS(); err != nil {
 		log.Error(err, "FIPS assertion failed")
@@ -78,7 +90,7 @@ func main() {
 	}
 	_ = cli.GetToken()
 
-	app, err := application.New(mainCtx, nil)
+	app, err := application.New(appCtx, nil)
 	if err != nil {
 		log.Error(err, "failed to initialize store")
 		return
@@ -89,51 +101,266 @@ func main() {
 		return
 	}
 
+	// Isolate mountrpc Unix socket per daemon PID so an upgrading replacement
+	// never overwrites the socket used by a draining predecessor's active mounts.
+	conf.MountSocketPath = fmt.Sprintf("/var/run/pbs_agent_mount_%d.sock", os.Getpid())
+
+	inherited, err := reload.AdoptFromEnv()
+	if err != nil {
+		log.Error(err, "failed to adopt reload listeners")
+		os.Exit(1)
+	}
+
 	if err := validateEnvironment(); err != nil {
 		log.Error(err, "")
+		if inherited.IsReload() {
+			os.Exit(1)
+		}
 		return
 	}
 
-	if err := web.ModifyPBSHandlebars(
+	hbsHandle, err := web.ModifyPBSHandlebars(
 		"/usr/share/javascript/proxmox-backup/index.hbs",
 		"/usr/share/javascript/proxmox-backup/js",
-	); err != nil {
+	)
+	if err != nil {
 		log.Error(err, "failed to mount modified proxmox-backup-gui.js")
+		if inherited.IsReload() {
+			os.Exit(1)
+		}
 		return
 	}
 
 	// Bootstrap: cert generation, secret key, token manager, mount cleanup,
 	// queue cleanup, scheduler, and RPC servers.
-	_, _, err = bootstrap.Run(mainCtx, app)
+	services, err := bootstrap.Run(appCtx, serveCtx, app)
 	if err != nil {
 		log.Error(err, "bootstrap failed")
+		if inherited.IsReload() {
+			os.Exit(1)
+		}
 		return
 	}
 
 	// Create and start all HTTP/ARPC servers.
-	server, err := web.NewServer(app, Version)
+	server, err := web.NewServer(app, Version, inherited)
 	if err != nil {
 		log.Error(err, "failed to create server")
+		if inherited.IsReload() {
+			os.Exit(1)
+		}
 		return
 	}
 
 	server.StartAll()
+	inherited.CloseUnused()
 
-	// Wait for shutdown signal.
-	sigCh := make(chan os.Signal, 1)
-	signal.Notify(sigCh, syscall.SIGTERM, syscall.SIGINT)
-	sig := <-sigCh
-	log.Info(fmt.Sprintf("received %s, shutting down gracefully", sig))
+	var (
+		reloadMu sync.Mutex
+		reloaded bool
+	)
+	drainCh := make(chan int, 1)
 
-	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer shutdownCancel()
+	performReload := func(ctx context.Context) (int, error) {
+		reloadMu.Lock()
+		defer reloadMu.Unlock()
+		if reloaded {
+			return 0, errors.New("reload already in progress or completed")
+		}
 
-	if err := server.Shutdown(shutdownCtx); err != nil {
-		log.Error(err, "shutdown error")
+		log.Info("starting seamless draining reload")
+		services.Engine.PauseClaiming()
+		services.Scheduler.Pause()
+		outpost.StopAll()
+		s3repo.StopAll()
+
+		rollback := func() {
+			app.SetDraining(false)
+			s3repo.StartAll(serveCtx)
+			outpost.StartAll(serveCtx)
+			services.Scheduler.Resume()
+			services.Engine.ResumeClaiming()
+		}
+
+		setupWaitCtx, setupWaitCancel := context.WithTimeout(ctx, 30*time.Second)
+		if werr := app.WaitControlSetup(setupWaitCtx); werr != nil {
+			log.Warn("timed out waiting for in-flight control setup before reload", "error", werr.Error())
+		}
+		setupWaitCancel()
+
+		app.SetDraining(true)
+		log.Info("suspending quic for reload")
+		udpFD, err := server.SuspendARPCQuic()
+		if err != nil {
+			rollback()
+			return 0, err
+		}
+
+		tcpFDs, err := server.DupTCPListeners()
+		if err != nil {
+			_ = server.ResumeARPCQuic(udpFD)
+			rollback()
+			return 0, err
+		}
+
+		exePath, err := reload.ResolveExecutablePath()
+		if err != nil {
+			for _, f := range tcpFDs {
+				_ = f.Close()
+			}
+			_ = server.ResumeARPCQuic(udpFD)
+			rollback()
+			return 0, err
+		}
+
+		log.Info("spawning replacement daemon")
+		newPID, err := reload.SpawnReplacement(
+			ctx,
+			exePath,
+			os.Args[1:],
+			tcpFDs,
+			map[string]*os.File{reload.ListenerARPCQUIC: udpFD},
+			60*time.Second,
+		)
+		for _, f := range tcpFDs {
+			_ = f.Close()
+		}
+		if err != nil {
+			_ = server.ResumeARPCQuic(udpFD)
+			rollback()
+			return 0, err
+		}
+		_ = udpFD.Close()
+
+		log.Info("replacement daemon ready, stopping listeners for drain", "replacementPID", newPID)
+		reloaded = true
+		hbsHandle.StopWatching()
+		app.StopBackground()
+		serveCancel()
+
+		drainStopCtx, drainStopCancel := context.WithTimeout(appCtx, 15*time.Second)
+		if err := server.StopAcceptingForDrain(drainStopCtx); err != nil {
+			log.Error(err, "drain listener shutdown error")
+		}
+		drainStopCancel()
+		log.Info("listeners stopped for drain", "replacementPID", newPID)
+		tasklog.CloseUnboundQueuedTasks(services.Engine.BoundTaskUPIDs())
+
+		select {
+		case drainCh <- newPID:
+		default:
+		}
+		return newPID, nil
 	}
 
-	mainCancel()
-	log.Info("shutdown complete")
+	controlDone := make(chan struct{})
+	go func() {
+		defer close(controlDone)
+		if err := reload.RunControlServer(serveCtx, conf.ReloadSocketPath, performReload); err != nil && serveCtx.Err() == nil {
+			log.Error(err, "reload control server exited")
+		}
+	}()
+
+	if err := inherited.NotifyReady(); err != nil {
+		log.Error(err, "failed to signal daemon readiness")
+	}
+
+	sigCh := make(chan os.Signal, 4)
+	signal.Notify(sigCh, syscall.SIGHUP, syscall.SIGTERM, syscall.SIGINT)
+
+	for {
+		select {
+		case sig := <-sigCh:
+			if sig == syscall.SIGHUP {
+				go func() {
+					reloadCtx, cancel := context.WithTimeout(appCtx, 90*time.Second)
+					defer cancel()
+					if newPID, err := performReload(reloadCtx); err != nil {
+						log.Error(err, "SIGHUP reload failed, continuing as primary")
+					} else {
+						log.Info("SIGHUP reload handed off to replacement daemon", "replacementPID", newPID)
+					}
+				}()
+				continue
+			}
+
+			log.Info(fmt.Sprintf("received %s, shutting down gracefully", sig))
+			hbsHandle.Cleanup()
+			app.StopBackground()
+			serveCancel()
+
+			shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 30*time.Second)
+			if err := server.Shutdown(shutdownCtx); err != nil {
+				log.Error(err, "shutdown error")
+			}
+			shutdownCancel()
+
+			appCancel()
+			waitMountExit(services.MountDone)
+			if err := app.Close(); err != nil {
+				log.Error(err, "runtime close error")
+			}
+			log.Info("shutdown complete")
+			return
+
+		case newPID := <-drainCh:
+			<-controlDone
+			log.Info("entering background drain mode", "replacementPID", newPID, "activeJobs", services.Engine.ActiveCount())
+
+			waitDone := make(chan struct{})
+			go func() {
+				_ = services.Engine.WaitActive(appCtx)
+				close(waitDone)
+			}()
+
+		drainWait:
+			for {
+				select {
+				case <-waitDone:
+					log.Info("all draining jobs finished, exiting cleanly", "replacementPID", newPID)
+					break drainWait
+				case sig := <-sigCh:
+					if sig == syscall.SIGHUP {
+						continue
+					}
+					log.Info(fmt.Sprintf("received %s while draining, stopping remaining active jobs", sig))
+					services.Engine.Close()
+					break drainWait
+				}
+			}
+
+			appCancel()
+			waitMountExit(services.MountDone)
+			if err := app.Close(); err != nil {
+				log.Error(err, "runtime close error during drain exit")
+			}
+			log.Info("drain shutdown complete")
+			return
+		}
+	}
+}
+
+func waitMountExit(done <-chan struct{}) {
+	if done == nil {
+		return
+	}
+	timer := time.NewTimer(2 * time.Second)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-timer.C:
+	}
+}
+
+func runReloadCommand() {
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	newPID, err := reload.RequestReload(ctx, conf.ReloadSocketPath)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "reload failed: %v\n", err)
+		os.Exit(1)
+	}
+	fmt.Printf("reloaded pbs-plus (new pid: %d)\n", newPID)
 }
 
 func validateEnvironment() error {

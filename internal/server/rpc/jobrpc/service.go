@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/pbs-plus/pbs-plus/internal/agent/agentfs/fswire"
 	"github.com/pbs-plus/pbs-plus/internal/log"
 	"github.com/pbs-plus/pbs-plus/internal/server/application"
 	"github.com/pbs-plus/pbs-plus/internal/server/backup"
@@ -14,6 +15,7 @@ import (
 	"github.com/pbs-plus/pbs-plus/internal/server/jobs"
 	"github.com/pbs-plus/pbs-plus/internal/server/mtf"
 	"github.com/pbs-plus/pbs-plus/internal/server/restore"
+	"github.com/pbs-plus/pbs-plus/internal/server/rpc/cleanuprpc"
 	"github.com/pbs-plus/pbs-plus/internal/server/rpcserver"
 )
 
@@ -195,6 +197,63 @@ func (s *Service) MtfQueue(args *MtfJobQueueArgs, reply *QueueReply) error {
 	}
 	reply.Status = 200
 	reply.ExecutionID = execution.ID
+	return nil
+}
+
+func (s *Service) AgentCleanupBackup(args *cleanuprpc.BackupArgs, reply *cleanuprpc.Reply) error {
+	if s.Store == nil || s.Store.Agents == nil {
+		reply.Status = 503
+		reply.Message = "agent manager unavailable"
+		return nil
+	}
+	req := &fswire.BackupReq{Drive: args.Drive, BackupID: args.BackupID}
+	callCtx, cancel := context.WithTimeout(s.ctx, 30*time.Second)
+	defer cancel()
+
+	var err error
+	if qSess, ok := s.Store.Agents.GetQuicPipe(args.TargetHostname); ok {
+		_, err = qSess.CallMessage(callCtx, "cleanup", req)
+	} else if tSess, ok := s.Store.Agents.GetStreamPipe(args.TargetHostname); ok {
+		_, err = tSess.CallMessage(callCtx, "cleanup", req)
+	} else {
+		reply.Status = 404
+		reply.Message = fmt.Sprintf("agent %q not connected", args.TargetHostname)
+		return nil
+	}
+	if err != nil {
+		reply.Status = 500
+		reply.Message = err.Error()
+		return nil
+	}
+	reply.Status = 200
+	return nil
+}
+
+func (s *Service) AgentCleanupRestore(args *cleanuprpc.RestoreArgs, reply *cleanuprpc.Reply) error {
+	if s.Store == nil || s.Store.Agents == nil {
+		reply.Status = 503
+		reply.Message = "agent manager unavailable"
+		return nil
+	}
+	callCtx, cancel := context.WithTimeout(s.ctx, 10*time.Second)
+	defer cancel()
+
+	var err error
+	if qSess, ok := s.Store.Agents.GetQuicPipe(args.TargetHostname); ok {
+		_, err = qSess.CallMessage(callCtx, "cleanup_restore", &args.Req)
+	} else if tSess, ok := s.Store.Agents.GetStreamPipe(args.TargetHostname); ok {
+		_, err = tSess.CallMessage(callCtx, "cleanup_restore", &args.Req)
+	} else {
+		reply.Status = 404
+		reply.Message = fmt.Sprintf("agent %q not connected", args.TargetHostname)
+		return nil
+	}
+	if err != nil {
+		reply.Status = 500
+		reply.Message = err.Error()
+		return nil
+	}
+	reply.Status = 200
 	return nil
 }
 

@@ -168,3 +168,24 @@ func (t *QueuedTask) Close() {
 		slog.Error("tasklog: remove queued task log", "error", err, "upid", t.UPID())
 	}
 }
+
+// CloseUnboundQueuedTasks closes any queued placeholder task whose UPID is not
+// in keepUPIDs, so slot-waiting queued tasks created by a draining process are
+// removed cleanly from tasks/active.
+func CloseUnboundQueuedTasks(keepUPIDs map[string]bool) {
+	var toClose []*QueuedTask
+	queuedTasks.Range(func(_, v any) bool {
+		q, ok := v.(*QueuedTask)
+		if !ok || q == nil || q.closed.Load() {
+			return true
+		}
+		if keepUPIDs[q.UPID()] {
+			return true
+		}
+		toClose = append(toClose, q)
+		return true
+	})
+	for _, q := range toClose {
+		q.Close()
+	}
+}

@@ -805,6 +805,10 @@ rr_phase() {
 	local ns="$1" name="$2" expected="$3"
 	local got
 	got=$(kubectl -n "$ns" get pbsrestore "$name" -o jsonpath='{.status.phase}' 2>/dev/null || true)
+	if [ "$expected" = "Succeeded" ] && [ "$got" = "Failed" ]; then
+		kubectl -n "$ns" get pbsrestore "$name" -o yaml >&2 || true
+		die "RestoreRequest $ns/$name entered Failed phase"
+	fi
 	[ "$got" = "$expected" ]
 }
 

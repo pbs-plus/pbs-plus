@@ -378,7 +378,17 @@ func NewQuicTransport(addr string, resetSecret []byte) (*quic.Transport, error) 
 		return nil, fmt.Errorf("QUIC listen on %s: %w", addr, err)
 	}
 
-	transport := &quic.Transport{Conn: udpConn}
+	return NewQuicTransportFromPacketConn(udpConn, resetSecret)
+}
+
+// NewQuicTransportFromPacketConn constructs a QUIC transport over an existing
+// PacketConn (including one adopted across a graceful reload) with the derived
+// stateless reset key.
+func NewQuicTransportFromPacketConn(conn net.PacketConn, resetSecret []byte) (*quic.Transport, error) {
+	if conn == nil {
+		return nil, fmt.Errorf("missing quic packet conn")
+	}
+	transport := &quic.Transport{Conn: conn}
 
 	if len(resetSecret) == 0 {
 		log.Warn("arpc: quic stateless reset disabled, no server secret available; " +
@@ -392,7 +402,7 @@ func NewQuicTransport(addr string, resetSecret []byte) (*quic.Transport, error) 
 		return nil, fmt.Errorf("derive quic stateless reset key: %w", err)
 	}
 	transport.StatelessResetKey = key
-	log.Info("arpc: quic stateless reset enabled", "addr", addr)
+	log.Info("arpc: quic stateless reset enabled", "addr", conn.LocalAddr().String())
 
 	return transport, nil
 }

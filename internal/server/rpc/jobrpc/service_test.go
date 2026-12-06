@@ -10,6 +10,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pbs-plus/pbs-plus/internal/agent/agentfs/fswire"
+	"github.com/pbs-plus/pbs-plus/internal/arpc"
+	"github.com/pbs-plus/pbs-plus/internal/conf"
+	"github.com/pbs-plus/pbs-plus/internal/server/application"
+	"github.com/pbs-plus/pbs-plus/internal/server/rpc/cleanuprpc"
 	"github.com/pbs-plus/pbs-plus/internal/server/rpc/jobrpc"
 	"github.com/pbs-plus/pbs-plus/internal/server/rpc/mountrpc"
 )
@@ -75,5 +80,52 @@ func TestRunServersRegisterDedicatedServices(t *testing.T) {
 				t.Fatal("RPC server did not stop")
 			}
 		})
+	}
+}
+
+func TestAgentCleanupProxyDispatch(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	origSock := conf.JobMutateSocketPath
+	conf.JobMutateSocketPath = filepath.Join(t.TempDir(), "job_mutate.sock")
+	t.Cleanup(func() { conf.JobMutateSocketPath = origSock })
+
+	app := &application.Runtime{
+		Agents: arpc.NewAgentsManager(),
+	}
+
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- jobrpc.RunServer(ctx, conf.JobMutateSocketPath, nil, app)
+	}()
+
+	var connected bool
+	for range 100 {
+		c, err := rpc.Dial("unix", conf.JobMutateSocketPath)
+		if err == nil {
+			_ = c.Close()
+			connected = true
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !connected {
+		t.Fatal("jobrpc server did not start")
+	}
+
+	err := cleanuprpc.CleanupBackup(ctx, "missing-host", "C", "bkp-1")
+	if err == nil || !strings.Contains(err.Error(), "not connected") {
+		t.Fatalf("CleanupBackup err = %v, want not connected", err)
+	}
+
+	err = cleanuprpc.CleanupRestore(ctx, "missing-host", fswire.RestoreCloseReq{RestoreID: "rst-1"})
+	if err == nil || !strings.Contains(err.Error(), "not connected") {
+		t.Fatalf("CleanupRestore err = %v, want not connected", err)
+	}
+
+	cancel()
+	if err := <-errCh; err != nil {
+		t.Fatalf("jobrpc RunServer exit error: %v", err)
 	}
 }

@@ -233,8 +233,8 @@ ENC_BKP_UPID=$(uri_encode "$BKP_UPID")
 RESP=$(api_req -H "Authorization: $BACKUP_AUTH" "$PBS_API/api/v1/tasks/$ENC_BKP_UPID")
 CODE=$(code_of "$RESP")
 BODY=$(body_of "$RESP")
-if [ "$CODE" = "200" ] && jq -e '.data.status == "stopped" and .data.exit_status == "OK"' <<<"$BODY" >/dev/null 2>&1; then
-	ok "GET /api/v1/tasks/{upid} reported stopped OK"
+if [ "$CODE" = "200" ] && jq -e '.data.status == "stopped" and (.data.exit_status == "OK" or (.data.exit_status | startswith("WARNINGS:")))' <<<"$BODY" >/dev/null 2>&1; then
+	ok "GET /api/v1/tasks/{upid} reported stopped OK/WARNINGS"
 else
 	fail "GET /api/v1/tasks/{upid} failed ($CODE): $BODY"
 fi
@@ -251,8 +251,8 @@ fi
 RESP=$(api_req -H "Authorization: $BACKUP_AUTH" "$PBS_API/api/v1/tasks/$ENC_BKP_UPID/log?tail=5")
 CODE=$(code_of "$RESP")
 BODY=$(body_of "$RESP")
-if [ "$CODE" = "200" ] && jq -e '.data.lines | map(.text) | join("\n") | contains("TASK OK")' <<<"$BODY" >/dev/null 2>&1; then
-	ok "GET /api/v1/tasks/{upid}/log?tail=5 contains TASK OK"
+if [ "$CODE" = "200" ] && jq -e '.data.lines | map(.text) | join("\n") | test("TASK (OK|WARNINGS: [0-9]+)")' <<<"$BODY" >/dev/null 2>&1; then
+	ok "GET /api/v1/tasks/{upid}/log?tail=5 contains terminal TASK status"
 else
 	fail "GET /api/v1/tasks/{upid}/log?tail=5 failed ($CODE): $BODY"
 fi

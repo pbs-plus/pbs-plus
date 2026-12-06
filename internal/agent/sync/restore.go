@@ -13,6 +13,7 @@ import (
 	"github.com/pbs-plus/pbs-plus/internal/agent/agentfs/fswire"
 	"github.com/pbs-plus/pbs-plus/internal/agent/allowedroots"
 	"github.com/pbs-plus/pbs-plus/internal/agent/cli"
+	"github.com/pbs-plus/pbs-plus/internal/agent/updater"
 	"github.com/pbs-plus/pbs-plus/internal/arpc"
 	"github.com/pbs-plus/pbs-plus/internal/log"
 )
@@ -46,9 +47,13 @@ func RestoreStartHandler(req *arpc.Request, rpcSess *arpc.StreamPipe) (arpc.Resp
 		log.Warn("restore: destination outside allowed roots", "id", reqData.RestoreID, "path", reqData.DestPath)
 		return arpc.Response{}, arpc.WrapError(err)
 	}
+	if err := updater.AcquireJob(); err != nil {
+		return arpc.Response{}, arpc.WrapError(err)
+	}
 	log.Info("forking process for restore job", "id", reqData.RestoreID)
 	cmd, err := cli.ExecRestore(reqData.RestoreID, reqData.SrcPath, reqData.DestPath, reqData.Mode)
 	if err != nil {
+		updater.ReleaseJob()
 		log.Error(err, "forking process for restore job", "id", reqData.RestoreID)
 		return arpc.Response{}, err
 	}
@@ -66,6 +71,7 @@ func RestoreStartHandler(req *arpc.Request, rpcSess *arpc.StreamPipe) (arpc.Resp
 		if current, ok := activePids.Get(reqData.RestoreID); ok && current == pid {
 			activePids.Del(reqData.RestoreID)
 		}
+		updater.ReleaseJob()
 	}()
 
 	return arpc.Response{Status: 200, Message: fmt.Sprintf("%d", pid)}, nil

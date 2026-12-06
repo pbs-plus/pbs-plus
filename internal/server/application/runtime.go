@@ -5,6 +5,8 @@ package application
 import (
 	"context"
 	"fmt"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/pbs-plus/pbs-plus/internal/arpc"
@@ -40,6 +42,12 @@ type Runtime struct {
 	OnBackupComplete func(backupJobID string) // called after backup completion to trigger pending verifications
 	arpcFS           *safemap.Map[string, *arpcfs.ARPCFS]
 	CertManager      *mtls.CertManager
+
+	draining          atomic.Bool
+	bgCancel          context.CancelFunc
+	controlSetupMu    sync.Mutex
+	controlSetupCount int
+	controlSetupIdle  chan struct{}
 }
 
 func New(ctx context.Context, paths map[string]string) (*Runtime, error) {
@@ -105,18 +113,94 @@ func New(ctx context.Context, paths map[string]string) (*Runtime, error) {
 		CertManager:  mtls.NewCertManager(),
 	}
 
+	bgCtx, bgCancel := context.WithCancel(ctx)
+	store.bgCancel = bgCancel
+
 	store.BatchTracker = notification.NewBatchTracker(db)
-	go store.BatchTracker.Run(ctx, 30*time.Second)
+	go store.BatchTracker.Run(bgCtx, 30*time.Second)
 
 	notification.InstallTemplates()
 
 	store.AlertScanner = notification.NewAlertScanner(db)
-	go store.AlertScanner.Start(ctx, 1*time.Hour)
+	go store.AlertScanner.Start(bgCtx, 1*time.Hour)
 
 	return store, nil
 }
 
+// BeginControlSetup marks an in-flight control-plane job setup (such as an
+// initial RPC and child stream establishment) so graceful reload waits briefly
+// before tearing down the QUIC control transport.
+func (s *Runtime) BeginControlSetup() func() {
+	if s == nil {
+		return func() {}
+	}
+	s.controlSetupMu.Lock()
+	if s.controlSetupCount == 0 {
+		s.controlSetupIdle = make(chan struct{})
+	}
+	s.controlSetupCount++
+	s.controlSetupMu.Unlock()
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			s.controlSetupMu.Lock()
+			if s.controlSetupCount > 0 {
+				s.controlSetupCount--
+				if s.controlSetupCount == 0 && s.controlSetupIdle != nil {
+					close(s.controlSetupIdle)
+					s.controlSetupIdle = nil
+				}
+			}
+			s.controlSetupMu.Unlock()
+		})
+	}
+}
+
+// WaitControlSetup waits until all in-flight control-plane job setups complete
+// or ctx is canceled.
+func (s *Runtime) WaitControlSetup(ctx context.Context) error {
+	if s == nil {
+		return nil
+	}
+	for {
+		s.controlSetupMu.Lock()
+		ch := s.controlSetupIdle
+		count := s.controlSetupCount
+		s.controlSetupMu.Unlock()
+
+		if count == 0 || ch == nil {
+			return nil
+		}
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
+// SetDraining marks whether this runtime belongs to an old daemon instance that
+// has handed off listening sockets to a replacement and is draining active jobs.
+func (s *Runtime) SetDraining(v bool) {
+	s.draining.Store(v)
+}
+
+// IsDraining reports whether this runtime is currently draining active jobs.
+func (s *Runtime) IsDraining() bool {
+	return s.draining.Load()
+}
+
+// StopBackground stops background notification batching and alert scanning loops
+// owned by the primary instance while allowing active jobs to continue recording results.
+func (s *Runtime) StopBackground() {
+	if s.bgCancel != nil {
+		s.bgCancel()
+	}
+}
+
 func (s *Runtime) Close() error {
+	s.StopBackground()
 	if s.Engine != nil {
 		s.Engine.Close()
 	}

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -278,6 +279,36 @@ func (sm *AgentsManager) unregisterQuicIfCurrent(clientID string, pipe *QuicPipe
 		sm.quicSessions.Del(clientID)
 		log.Info("agent QUIC disconnected", "hostname", clientID)
 		sm.rateLimiters.Del(clientID)
+	}
+}
+
+// CloseControlPipes closes all primary control connections (both QUIC and TCP)
+// so agents reconnect their control channel to a replacement server, while leaving
+// per-job data pipes (keys containing "|") untouched for draining jobs.
+func (sm *AgentsManager) CloseControlPipes() {
+	var quicPipes []*QuicPipe
+	var streamPipes []*StreamPipe
+
+	sm.regMu.Lock()
+	sm.quicSessions.ForEach(func(_ string, q *QuicPipe) bool {
+		if q != nil {
+			quicPipes = append(quicPipes, q)
+		}
+		return true
+	})
+	sm.sessions.ForEach(func(id string, s *StreamPipe) bool {
+		if !strings.Contains(id, "|") && s != nil {
+			streamPipes = append(streamPipes, s)
+		}
+		return true
+	})
+	sm.regMu.Unlock()
+
+	for _, q := range quicPipes {
+		q.Close()
+	}
+	for _, s := range streamPipes {
+		s.Close()
 	}
 }
 

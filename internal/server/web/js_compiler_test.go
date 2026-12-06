@@ -2,6 +2,8 @@ package web
 
 import (
 	"bytes"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/pbs-plus/pbs-plus/internal/server/web/ui"
@@ -431,5 +433,62 @@ func TestBackupBulkEditUsesAtomicEndpoint(t *testing.T) {
 		if !bytes.Contains(source, expected) {
 			t.Errorf("bulk edit is missing %q", expected)
 		}
+	}
+}
+
+func TestHandlebarsHandleStopWatchingVsCleanup(t *testing.T) {
+	dir := t.TempDir()
+	hbsPath := filepath.Join(dir, "index.hbs")
+	jsDir := filepath.Join(dir, "js")
+	if err := os.MkdirAll(jsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	origHBS := `<html><head><script type="text/javascript" src="/js/proxmox-backup-gui.js"></script></head><body>{{> body}}</body></html>`
+	if err := os.WriteFile(hbsPath, []byte(origHBS), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	origBackupDir := backupDir
+	backupDir = filepath.Join(dir, "backups")
+	t.Cleanup(func() { backupDir = origBackupDir })
+
+	h, err := ModifyPBSHandlebars(hbsPath, jsDir)
+	if err != nil {
+		t.Fatalf("ModifyPBSHandlebars: %v", err)
+	}
+	t.Cleanup(h.Cleanup)
+
+	modified, err := os.ReadFile(hbsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(modified, []byte("pbs-plus-custom.js")) {
+		t.Fatalf("expected modified HBS to contain pbs-plus-custom.js, got: %s", modified)
+	}
+	customJS := filepath.Join(jsDir, "pbs-plus-custom.js")
+	if _, err := os.Stat(customJS); err != nil {
+		t.Fatalf("expected custom JS file to exist: %v", err)
+	}
+
+	// StopWatching leaves modified HBS and JS files intact for replacement daemon.
+	h.StopWatching()
+	if data, err := os.ReadFile(hbsPath); err != nil || !bytes.Contains(data, []byte("pbs-plus-custom.js")) {
+		t.Fatalf("StopWatching should preserve modified HBS, err=%v", err)
+	}
+	if _, err := os.Stat(customJS); err != nil {
+		t.Fatalf("StopWatching should preserve custom JS file: %v", err)
+	}
+
+	// Cleanup restores original HBS and removes JS files.
+	h.Cleanup()
+	restored, err := os.ReadFile(hbsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(restored) != origHBS {
+		t.Fatalf("Cleanup did not restore HBS: got %q, want %q", restored, origHBS)
+	}
+	if _, err := os.Stat(customJS); !os.IsNotExist(err) {
+		t.Fatalf("Cleanup should remove custom JS file, got err=%v", err)
 	}
 }

@@ -3,6 +3,8 @@
 package restore
 
 import (
+	"strings"
+
 	"github.com/pbs-plus/pbs-plus/internal/proxmox"
 	"github.com/pbs-plus/pbs-plus/internal/proxmox/tasklog"
 	"github.com/pbs-plus/pbs-plus/internal/server/coredb"
@@ -13,9 +15,16 @@ type RestoreTask struct {
 	restore coredb.Restore
 }
 
+func restoreWorkerID(job coredb.Restore) string {
+	id := strings.TrimSpace(job.ID)
+	if id == "" {
+		id = job.DestTarget.GetHostname()
+	}
+	return tasklog.FormatWorkerID(job.Store, "host-", id)
+}
+
 func GetRestoreTask(job coredb.Restore) (*RestoreTask, error) {
-	targetName := job.DestTarget.GetHostname()
-	wid := tasklog.FormatWorkerID(job.Store, "host-", targetName)
+	wid := restoreWorkerID(job)
 	wt, err := tasklog.NewWorkerTask("pbsplus", "reader", wid)
 	if err != nil {
 		return nil, err
@@ -53,8 +62,7 @@ func (t *RestoreTask) CloseWarn(warning int) {
 }
 
 func GenerateRestoreTaskOKFile(job coredb.Restore, additionalData []string) (proxmox.Task, error) {
-	targetName := job.DestTarget.GetHostname()
-	wid := tasklog.FormatWorkerID(job.Store, "host-", targetName)
+	wid := restoreWorkerID(job)
 
 	wt, err := tasklog.NewWorkerTask("pbsplusgen-ok", "reader", wid)
 	if err != nil {

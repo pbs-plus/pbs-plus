@@ -202,6 +202,9 @@ func (s *StreamPipe) OpenStream() (*smux.Stream, error) {
 }
 
 func (s *StreamPipe) openStream(ctx context.Context) (*smux.Stream, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	type openResult struct {
 		stream *smux.Stream
 		err    error

@@ -20,6 +20,7 @@ import (
 	"github.com/fxamacker/cbor/v2"
 	"github.com/pbs-plus/pbs-plus/internal/agent"
 	"github.com/pbs-plus/pbs-plus/internal/agent/registry"
+	"github.com/pbs-plus/pbs-plus/internal/agent/updater"
 	"github.com/pbs-plus/pbs-plus/internal/agent/verification"
 	"github.com/pbs-plus/pbs-plus/internal/arpc"
 	"github.com/pbs-plus/pbs-plus/internal/conf"
@@ -128,8 +129,12 @@ func VerifyStartHandler(req *arpc.Request) (arpc.Response, error) {
 		return arpc.Response{Status: 200, Message: fmt.Sprintf("%d", cmd.Process.Pid)}, nil
 	}
 
+	if err := updater.AcquireJob(); err != nil {
+		return arpc.Response{}, arpc.WrapError(err)
+	}
 	cmd, err := ExecVerification(reqData.VerifyID)
 	if err != nil {
+		updater.ReleaseJob()
 		return arpc.Response{}, err
 	}
 	verificationRuns[key] = cmd
@@ -140,6 +145,7 @@ func VerifyStartHandler(req *arpc.Request) (arpc.Response, error) {
 			delete(verificationRuns, key)
 		}
 		verificationStarts.Unlock()
+		updater.ReleaseJob()
 	}()
 
 	return arpc.Response{Status: 200, Message: fmt.Sprintf("%d", cmd.Process.Pid)}, nil

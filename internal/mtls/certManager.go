@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/pem"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -102,6 +103,14 @@ func (c *CertManager) ServeTLS(server *http.Server) error {
 	serverKey := c.ServerKeyPath
 	c.mu.Unlock()
 	return server.ListenAndServeTLS(serverCert, serverKey)
+}
+
+func (c *CertManager) ServeTLSListener(server *http.Server, ln net.Listener) error {
+	c.mu.Lock()
+	serverCert := c.ServerCertPath
+	serverKey := c.ServerKeyPath
+	c.mu.Unlock()
+	return server.ServeTLS(ln, serverCert, serverKey)
 }
 
 func (c *CertManager) APIServerTLSConfig() (*tls.Config, error) {

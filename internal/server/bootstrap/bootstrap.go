@@ -8,6 +8,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/pbs-plus/pbs-plus/internal/conf"
@@ -27,11 +29,20 @@ import (
 	"github.com/pbs-plus/pbs-plus/internal/server/scheduler"
 	"github.com/pbs-plus/pbs-plus/internal/server/snapshotmount"
 	"github.com/pbs-plus/pbs-plus/internal/server/verification"
+	"github.com/pbs-plus/pbs-plus/internal/server/vfs"
 )
 
-// and cleanup of stale mount points and queued backups
-func Run(mainCtx context.Context, app *application.Runtime) (*scheduler.Scheduler, *jobs.Engine, error) {
-	setMemLimit(mainCtx)
+// Services groups long-lived runtime subsystems returned by bootstrap.Run.
+type Services struct {
+	Scheduler *scheduler.Scheduler
+	Engine    *jobs.Engine
+	MountDone <-chan struct{}
+}
+
+// Run starts background job execution, RPC servers, outposts, and scheduler,
+// tying primary-only endpoints to serveCtx and drainable job execution/mounts to appCtx.
+func Run(appCtx, serveCtx context.Context, app *application.Runtime) (*Services, error) {
+	setMemLimit(appCtx)
 	secKeyPath := "/etc/proxmox-backup/pbs-plus/.key"
 
 	if _, err := os.Lstat(secKeyPath); err != nil {
@@ -47,12 +58,12 @@ func Run(mainCtx context.Context, app *application.Runtime) (*scheduler.Schedule
 
 	secKey, err := os.ReadFile(secKeyPath)
 	if err != nil {
-		return nil, nil, fmt.Errorf("failed to read .key: %w", err)
+		return nil, fmt.Errorf("failed to read .key: %w", err)
 	}
 
 	err = app.CertManager.Validate()
 	if err != nil {
-		return nil, nil, fmt.Errorf("failed to generate local CA and server cert: %w", err)
+		return nil, fmt.Errorf("failed to generate local CA and server cert: %w", err)
 	}
 
 	// Initialize token manager
@@ -61,26 +72,37 @@ func Run(mainCtx context.Context, app *application.Runtime) (*scheduler.Schedule
 		SecretKey:       string(secKey),
 	})
 	if err != nil {
-		return nil, nil, fmt.Errorf("failed to initialize token manager: %w", err)
+		return nil, fmt.Errorf("failed to initialize token manager: %w", err)
 	}
 	app.CoreDB.TokenManager = tokenManager
 
 	if err := cleanupStaleMounts(); err != nil {
 		log.Error(err, "failed to cleanup stale mounts")
 	}
+	if err := cleanupStaleMountSockets(); err != nil {
+		log.Error(err, "failed to cleanup stale mount sockets")
+	}
 
+	mountDone := make(chan struct{})
 	go func() {
+		defer close(mountDone)
 		backoff := 100 * time.Millisecond
 		const maxBackoff = 30 * time.Second
 		for {
 			select {
-			case <-mainCtx.Done():
-				log.Error(mainCtx.Err(), "mount rpc server cancelled")
+			case <-appCtx.Done():
 				return
 			default:
-				if err := mountrpc.RunServer(mainCtx, conf.MountSocketPath, app); err != nil {
+				if err := mountrpc.RunServer(appCtx, conf.MountSocketPath, app); err != nil {
+					if appCtx.Err() != nil {
+						return
+					}
 					log.Error(err, "mount rpc server failed, restarting")
-					time.Sleep(backoff)
+					select {
+					case <-appCtx.Done():
+						return
+					case <-time.After(backoff):
+					}
 					backoff *= 2
 					if backoff > maxBackoff {
 						backoff = maxBackoff
@@ -94,33 +116,33 @@ func Run(mainCtx context.Context, app *application.Runtime) (*scheduler.Schedule
 
 	engineDB, err := jobdb.Open("")
 	if err != nil {
-		return nil, nil, fmt.Errorf("opening workflow engine database: %w", err)
+		return nil, fmt.Errorf("opening workflow engine database: %w", err)
 	}
 	engine, err := jobs.NewEngine(engineDB, jobs.EngineConfig{MaxConcurrent: conf.MaxConcurrentClients})
 	if err != nil {
-		return nil, nil, fmt.Errorf("creating workflow engine: %w", err)
+		return nil, fmt.Errorf("creating workflow engine: %w", err)
 	}
 	if err := registerWorkflows(engine, app); err != nil {
-		return nil, nil, fmt.Errorf("registering workflow runners: %w", err)
+		return nil, fmt.Errorf("registering workflow runners: %w", err)
 	}
-	if err := engine.Start(mainCtx); err != nil {
-		return nil, nil, fmt.Errorf("starting workflow engine: %w", err)
+	if err := engine.Start(appCtx); err != nil {
+		return nil, fmt.Errorf("starting workflow engine: %w", err)
 	}
 	app.Engine = engine
-	go snapshotmount.FollowLatestProfiles(mainCtx, engine)
+	go snapshotmount.FollowLatestProfiles(serveCtx, engine)
 	if err := s3repo.MigrateLegacyOutposts(); err != nil {
 		log.Error(err, "migrating s3 outposts to repositories")
 	}
-	s3repo.StartAll(mainCtx)
+	s3repo.StartAll(serveCtx)
 	outpost.SetAgentPlacement(outposttunnel.New(app.Agents))
-	outpost.StartAll(mainCtx)
-	go snapshotmount.ReattachOutposts(mainCtx)
+	outpost.StartAll(serveCtx)
+	go snapshotmount.ReattachOutposts(serveCtx)
 	go func() {
-		<-mainCtx.Done()
+		<-serveCtx.Done()
 		outpost.StopAll()
 		s3repo.StopAll()
 	}()
-	s := scheduler.NewScheduler(mainCtx, app)
+	s := scheduler.NewScheduler(serveCtx, app)
 	s.Start()
 	app.OnBackupComplete = s.TriggerPendingVerifications
 
@@ -129,11 +151,10 @@ func Run(mainCtx context.Context, app *application.Runtime) (*scheduler.Schedule
 		const maxBackoff = 30 * time.Second
 		for {
 			select {
-			case <-mainCtx.Done():
-				log.Error(mainCtx.Err(), "backup rpc server cancelled")
+			case <-serveCtx.Done():
 				return
 			default:
-				if err := jobrpc.RunServer(mainCtx, conf.JobMutateSocketPath, engine, app); err != nil {
+				if err := jobrpc.RunServer(serveCtx, conf.JobMutateSocketPath, engine, app); err != nil {
 					log.Error(err, "backup rpc server failed, restarting")
 					time.Sleep(backoff)
 					backoff *= 2
@@ -147,7 +168,11 @@ func Run(mainCtx context.Context, app *application.Runtime) (*scheduler.Schedule
 		}
 	}()
 
-	return s, engine, nil
+	return &Services{
+		Scheduler: s,
+		Engine:    engine,
+		MountDone: mountDone,
+	}, nil
 }
 
 func registerWorkflows(engine *jobs.Engine, app *application.Runtime) error {
@@ -173,25 +198,89 @@ func registerWorkflows(engine *jobs.Engine, app *application.Runtime) error {
 }
 
 func cleanupStaleMounts() error {
-	mountPoints, err := filepath.Glob(filepath.Join(conf.AgentMountBasePath, "*"))
-	if err != nil {
-		return fmt.Errorf("failed to find agent mount base path: %w", err)
+	return cleanupStaleMountsIn(conf.AgentMountBasePath, conf.MountLockDir, unmountMountPoint)
+}
+
+func unmountMountPoint(mountPoint string) error {
+	umount := exec.Command("umount", "-lf", mountPoint)
+	umount.Env = os.Environ()
+	return umount.Run()
+}
+
+func cleanupStaleMountsIn(mountBaseDir, lockDir string, unmount func(string) error) error {
+	if err := os.MkdirAll(mountBaseDir, 0o700); err != nil {
+		return fmt.Errorf("failed to create agent mount base path: %w", err)
 	}
 
-	for _, mountPoint := range mountPoints {
-		umount := exec.Command("umount", "-lf", mountPoint)
-		umount.Env = os.Environ()
-		if err := umount.Run(); err != nil {
-			log.Error(err, "failed to unmount some mounted agents")
+	entries, err := os.ReadDir(mountBaseDir)
+	if err != nil {
+		return fmt.Errorf("failed to read agent mount base path: %w", err)
+	}
+
+	for _, entry := range entries {
+		name := entry.Name()
+		if vfs.IsMountLocked(lockDir, name) {
+			log.Debug("skipping active locked mount during startup cleanup", "mount", name)
+			continue
+		}
+
+		mountPoint := filepath.Join(mountBaseDir, name)
+		if unmount != nil {
+			if err := unmount(mountPoint); err != nil {
+				log.Error(err, "failed to unmount stale mount", "mountPoint", mountPoint)
+			}
+		}
+		if err := os.RemoveAll(mountPoint); err != nil {
+			log.Error(err, "failed to remove stale mount directory", "mountPoint", mountPoint)
+		}
+		if lockDir != "" {
+			lockFile := filepath.Join(lockDir, name+".lock")
+			if err := os.Remove(lockFile); err != nil && !os.IsNotExist(err) {
+				log.Error(err, "failed to remove stale mount lock", "lockFile", lockFile)
+			}
 		}
 	}
 
-	if err := os.RemoveAll(conf.AgentMountBasePath); err != nil {
-		return fmt.Errorf("failed to remove directory: %w", err)
+	return nil
+}
+
+func cleanupStaleMountSockets() error {
+	return cleanupStaleMountSocketsIn(filepath.Dir(conf.MountSocketPath), func(pid int) bool {
+		_, err := os.Stat(fmt.Sprintf("/proc/%d", pid))
+		return err == nil
+	})
+}
+
+func cleanupStaleMountSocketsIn(runDir string, pidAlive func(int) bool) error {
+	entries, err := os.ReadDir(runDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return fmt.Errorf("failed to scan mount socket dir %s: %w", runDir, err)
 	}
 
-	if err := os.Mkdir(conf.AgentMountBasePath, 0700); err != nil {
-		return fmt.Errorf("failed to recreate directory: %w", err)
+	const (
+		prefix = "pbs_agent_mount_"
+		suffix = ".sock"
+	)
+	for _, entry := range entries {
+		name := entry.Name()
+		if !strings.HasPrefix(name, prefix) || !strings.HasSuffix(name, suffix) {
+			continue
+		}
+		pidStr := strings.TrimSuffix(strings.TrimPrefix(name, prefix), suffix)
+		pid, err := strconv.Atoi(pidStr)
+		if err != nil || pid <= 0 {
+			continue
+		}
+		if pidAlive != nil && pidAlive(pid) {
+			continue
+		}
+		sockPath := filepath.Join(runDir, name)
+		if err := os.Remove(sockPath); err != nil && !os.IsNotExist(err) {
+			log.Error(err, "failed to remove stale mount socket", "socket", sockPath)
+		}
 	}
 
 	return nil
