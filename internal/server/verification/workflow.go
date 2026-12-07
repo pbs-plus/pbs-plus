@@ -12,9 +12,9 @@ import (
 	"github.com/pbs-plus/pbs-plus/internal/agent/verification"
 	"github.com/pbs-plus/pbs-plus/internal/log"
 	"github.com/pbs-plus/pbs-plus/internal/proxmox"
-	"github.com/pbs-plus/pbs-plus/internal/proxmox/tasklog"
 	"github.com/pbs-plus/pbs-plus/internal/server/application"
 	"github.com/pbs-plus/pbs-plus/internal/server/coredb"
+	"github.com/pbs-plus/pbs-plus/internal/server/jobrun"
 	"github.com/pbs-plus/pbs-plus/internal/server/jobs"
 )
 
@@ -57,13 +57,12 @@ func runWorkflow(w *jobs.WorkflowContext, app *application.Runtime, job coredb.V
 		executionID: w.Execution.ID,
 	}
 	defer v.cleanup()
-	queued, err := tasklog.NewQueuedTask("verification", proxmox.EncodeToHexEscapes(job.ID), input.Web)
+	queued, err := jobrun.Begin(w, job.ID, "verification", queuedWorkerID(job), input.Web)
 	if err != nil {
 		return fmt.Errorf("creating queued verification task: %w", err)
 	}
-	w.BindTask(queued)
 
-	if err := v.updateJobStatus(false, proxmox.Task{UPID: queued.UPID()}); err != nil {
+	if err := jobrun.IgnoreFinalized(v.updateJobStatus(false, proxmox.Task{UPID: queued.UPID()})); err != nil {
 		v.logger.Error(err, "failed to assign queued task to verification job")
 	}
 
@@ -117,15 +116,8 @@ func runWorkflow(w *jobs.WorkflowContext, app *application.Runtime, job coredb.V
 	}
 
 	verifyResRaw, err := w.Activity("verify", json.RawMessage(`{}`), func(ctx context.Context, info jobs.ActivityInfo) (json.RawMessage, error) {
-		if v.task == nil {
-			vTask, err := ReopenVerificationTask(job, v.upid)
-			if err != nil {
-				return nil, err
-			}
-			v.mu.Lock()
-			v.task = vTask
-			v.mu.Unlock()
-			w.BindTask(vTask)
+		if err := v.ensureTask(func(task *VerificationTask) { w.BindTask(task) }); err != nil {
+			return nil, err
 		}
 
 		backups := make([]coredb.Backup, len(selectRes.BackupJobIDs))
@@ -176,13 +168,7 @@ func runWorkflow(w *jobs.WorkflowContext, app *application.Runtime, job coredb.V
 	v.mu.Unlock()
 
 	return w.Step("finalize", func(context.Context) error {
-		if v.task == nil {
-			if vTask, err := ReopenVerificationTask(job, v.upid); err == nil {
-				v.mu.Lock()
-				v.task = vTask
-				v.mu.Unlock()
-			}
-		}
+		_ = v.ensureTask(nil)
 		v.finalizeSuccess()
 		return nil
 	})
@@ -309,24 +295,31 @@ func (v *verificationJob) verifyCandidates(ctx context.Context, backups []coredb
 	return fmt.Errorf("no eligible backup jobs found")
 }
 
-func (v *verificationJob) finalizeFailed(w *jobs.WorkflowContext, runErr error) error {
-	if !errors.Is(runErr, context.Canceled) && !jobs.IsFinalAttempt(w.Execution) {
-		return runErr
-	}
-
-	err := w.Finalize(func(context.Context) error {
-		if v.task == nil && v.upid != "" {
-			if vTask, terr := ReopenVerificationTask(v.job, v.upid); terr == nil {
-				v.mu.Lock()
-				v.task = vTask
-				v.mu.Unlock()
-			}
+func (v *verificationJob) ensureTask(bind func(*VerificationTask)) error {
+	v.mu.RLock()
+	current, upid := v.task, v.upid
+	v.mu.RUnlock()
+	return jobrun.EnsureTask(current, upid, func(upid string) (*VerificationTask, error) {
+		return ReopenVerificationTask(v.job, upid)
+	}, func(task *VerificationTask) {
+		v.mu.Lock()
+		v.task = task
+		v.mu.Unlock()
+		if bind != nil {
+			bind(task)
 		}
-		v.finalizeFailure(runErr)
-		return nil
 	})
-	if err != nil {
-		v.logger.Error(err, "failed to run verification failure finalizer")
-	}
-	return runErr
+}
+
+func (v *verificationJob) finalizeFailed(w jobrun.Workflow, runErr error) error {
+	return jobrun.FinalizeFailed(w, runErr, jobrun.Failure{
+		Finalize: func(context.Context, error) error {
+			_ = v.ensureTask(nil)
+			v.finalizeFailure(runErr)
+			return nil
+		},
+		OnError: func(err error) {
+			v.logger.Error(err, "failed to run verification failure finalizer")
+		},
+	})
 }
