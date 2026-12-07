@@ -433,6 +433,14 @@ func (w *WorkflowContext) Invalidate(name string) error {
 	return w.db.InvalidateActivity(w.Context, w.Execution.ID, w.Execution.LeaseOwner, w.Execution.Attempt, name)
 }
 
+func (w *WorkflowContext) ExecutionID() string {
+	return w.Execution.ID
+}
+
+func (w *WorkflowContext) FinalAttempt() bool {
+	return IsFinalAttempt(w.Execution)
+}
+
 // IsFinalAttempt reports whether the running attempt is the
 // execution's last, so failure finalization can run exactly once.
 func IsFinalAttempt(execution jobdb.Execution) bool {
