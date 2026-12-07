@@ -13,6 +13,7 @@ import (
 	"github.com/pbs-plus/pbs-plus/internal/proxmox/token"
 	"github.com/pbs-plus/pbs-plus/internal/server/application"
 	"github.com/pbs-plus/pbs-plus/internal/server/coredb"
+	"github.com/pbs-plus/pbs-plus/internal/server/jobrun"
 	"github.com/pbs-plus/pbs-plus/internal/server/jobs"
 	"github.com/pbs-plus/pbs-plus/internal/server/mtf/mtfdb"
 	"github.com/pbs-plus/pbs-plus/internal/server/notification"
@@ -62,17 +63,24 @@ func newMigrationJob(jobID string, app *application.Runtime) (*mtfJob, error) {
 	}, nil
 }
 
-// reattach reopens the task log when the live handle is gone (replay
-// after a crash or retry).
-func (j *mtfJob) reattach(upid string) error {
-	wt, err := tasklog.ReopenWorkerTask(upid)
-	if err != nil {
-		return err
-	}
-	j.mu.Lock()
-	j.task = &Task{WorkerTask: wt, job: j.job}
-	j.mu.Unlock()
-	return nil
+func (j *mtfJob) ensureTask(upid string, bind func(*Task)) error {
+	j.mu.RLock()
+	current := j.task
+	j.mu.RUnlock()
+	return jobrun.EnsureTask(current, upid, func(upid string) (*Task, error) {
+		wt, err := tasklog.ReopenWorkerTask(upid)
+		if err != nil {
+			return nil, err
+		}
+		return &Task{WorkerTask: wt, job: j.job}, nil
+	}, func(task *Task) {
+		j.mu.Lock()
+		j.task = task
+		j.mu.Unlock()
+		if bind != nil {
+			bind(task)
+		}
+	})
 }
 
 func (j *mtfJob) execute(ctx context.Context) error {

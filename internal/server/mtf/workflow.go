@@ -13,6 +13,7 @@ import (
 	"github.com/pbs-plus/pbs-plus/internal/proxmox/tasklog"
 	"github.com/pbs-plus/pbs-plus/internal/server/application"
 	"github.com/pbs-plus/pbs-plus/internal/server/coredb"
+	"github.com/pbs-plus/pbs-plus/internal/server/jobrun"
 	"github.com/pbs-plus/pbs-plus/internal/server/jobs"
 )
 
@@ -35,14 +36,13 @@ func RegisterMigration(engine *jobs.Engine, app *application.Runtime) error {
 
 func runMigration(w *jobs.WorkflowContext, j *mtfJob) error {
 	defer j.cleanup()
-	j.executionID = w.Execution.ID
-	queued, err := tasklog.NewQueuedTask(mtfWorkerType, tasklog.FormatWorkerID(j.job.Datastore, "mtf-", j.job.ID), w.Execution.Trigger == "manual")
+	j.executionID = w.ExecutionID()
+	queued, err := jobrun.Begin(w, j.job.ID, mtfWorkerType, tasklog.FormatWorkerID(j.job.Datastore, "mtf-", j.job.ID), w.Execution.Trigger == "manual")
 	if err != nil {
 		return fmt.Errorf("creating queued MTF migration task: %w", err)
 	}
-	w.BindTask(queued)
 
-	if err := j.persistHistory(proxmox.Task{UPID: queued.UPID()}, coredb.JobStatusUnknown, true); err != nil && !errors.Is(err, jobs.ErrRunFinalized) {
+	if err := jobrun.IgnoreFinalized(j.persistHistory(proxmox.Task{UPID: queued.UPID()}, coredb.JobStatusUnknown, true)); err != nil {
 		j.logger.Error(err, "failed to assign queued task to MTF job")
 	}
 
@@ -73,11 +73,8 @@ func runMigration(w *jobs.WorkflowContext, j *mtfJob) error {
 		if err := info.Checkpoint(ctx, json.RawMessage(`{"started":true}`)); err != nil {
 			return nil, err
 		}
-		if j.task == nil {
-			if err := j.reattach(startRes.UPID); err != nil {
-				return nil, err
-			}
-			w.BindTask(j.task)
+		if err := j.ensureTask(startRes.UPID, func(task *Task) { w.BindTask(task) }); err != nil {
+			return nil, err
 		}
 		if err := j.execute(ctx); err != nil {
 			return nil, err
@@ -89,32 +86,25 @@ func runMigration(w *jobs.WorkflowContext, j *mtfJob) error {
 	}
 
 	return w.Step("finalize", func(context.Context) error {
-		if j.task == nil {
-			if err := j.reattach(startRes.UPID); err != nil {
-				return err
-			}
+		if err := j.ensureTask(startRes.UPID, nil); err != nil {
+			return err
 		}
 		j.finalizeSuccess()
 		return nil
 	})
 }
 
-func (j *mtfJob) finalizeFailed(w *jobs.WorkflowContext, upid string, runErr error) error {
-	if !errors.Is(runErr, context.Canceled) && !jobs.IsFinalAttempt(w.Execution) {
-		return runErr
-	}
-
-	err := w.Finalize(func(context.Context) error {
-		if j.task == nil && upid != "" {
-			_ = j.reattach(upid)
-		}
-		j.finalizeFailure(runErr)
-		return nil
+func (j *mtfJob) finalizeFailed(w jobrun.Workflow, upid string, runErr error) error {
+	return jobrun.FinalizeFailed(w, runErr, jobrun.Failure{
+		Finalize: func(context.Context, error) error {
+			_ = j.ensureTask(upid, nil)
+			j.finalizeFailure(runErr)
+			return nil
+		},
+		OnError: func(err error) {
+			j.logger.Error(err, "failed to run mtf failure finalizer")
+		},
 	})
-	if err != nil {
-		j.logger.Error(err, "failed to run mtf failure finalizer")
-	}
-	return runErr
 }
 
 // RegisterScan registers the MTF inventory scan workflow: start-task,
@@ -142,11 +132,10 @@ func RegisterScan(engine *jobs.Engine, app *application.Runtime) error {
 
 func runScan(w *jobs.WorkflowContext, app *application.Runtime, opts Options) error {
 	var task *ScanTask
-	queued, err := tasklog.NewQueuedTask("mtfscan", scanWID(opts), w.Execution.Trigger == "manual")
+	queued, err := jobrun.Begin(w, "", "mtfscan", scanWID(opts), w.Execution.Trigger == "manual")
 	if err != nil {
 		return fmt.Errorf("creating queued MTF scan task: %w", err)
 	}
-	w.BindTask(queued)
 
 	startResRaw, err := w.Activity("start-task", json.RawMessage(`{}`), func(_ context.Context, _ jobs.ActivityInfo) (json.RawMessage, error) {
 		var err error
@@ -167,13 +156,8 @@ func runScan(w *jobs.WorkflowContext, app *application.Runtime, opts Options) er
 	queued.Close()
 
 	scanResRaw, err := w.Activity("run", json.RawMessage(`{}`), func(ctx context.Context, _ jobs.ActivityInfo) (json.RawMessage, error) {
-		if task == nil {
-			wt, err := tasklog.ReopenWorkerTask(startRes.UPID)
-			if err != nil {
-				return nil, err
-			}
-			task = &ScanTask{WorkerTask: wt}
-			w.BindTask(task)
+		if err := ensureScanTask(&task, startRes.UPID, func(t *ScanTask) { w.BindTask(t) }); err != nil {
+			return nil, err
 		}
 		return runScanActivity(ctx, app, opts, task)
 	})
@@ -186,12 +170,8 @@ func runScan(w *jobs.WorkflowContext, app *application.Runtime, opts Options) er
 	}
 
 	return w.Step("finalize", func(context.Context) error {
-		if task == nil {
-			wt, err := tasklog.ReopenWorkerTask(startRes.UPID)
-			if err != nil {
-				return err
-			}
-			task = &ScanTask{WorkerTask: wt}
+		if err := ensureScanTask(&task, startRes.UPID, nil); err != nil {
+			return err
 		}
 		task.CloseOK(&scanRes)
 		return nil
@@ -215,27 +195,35 @@ func runScanActivity(ctx context.Context, app *application.Runtime, opts Options
 	return json.Marshal(res)
 }
 
-func finalizeScanFailed(w *jobs.WorkflowContext, task *ScanTask, upid string, runErr error) error {
-	if !errors.Is(runErr, context.Canceled) && !jobs.IsFinalAttempt(w.Execution) {
-		return runErr
-	}
-	if upid == "" {
-		return runErr
-	}
+func ensureScanTask(task **ScanTask, upid string, bind func(*ScanTask)) error {
+	return jobrun.EnsureTask(*task, upid, func(upid string) (*ScanTask, error) {
+		wt, err := tasklog.ReopenWorkerTask(upid)
+		if err != nil {
+			return nil, err
+		}
+		return &ScanTask{WorkerTask: wt}, nil
+	}, func(t *ScanTask) {
+		*task = t
+		if bind != nil {
+			bind(t)
+		}
+	})
+}
 
-	err := w.Finalize(func(context.Context) error {
-		if task == nil {
-			wt, err := tasklog.ReopenWorkerTask(upid)
-			if err != nil {
+func finalizeScanFailed(w jobrun.Workflow, task *ScanTask, upid string, runErr error) error {
+	failure := jobrun.Failure{
+		OnError: func(err error) {
+			log.Error(err, "failed to run MTF scan failure finalizer", "upid", upid)
+		},
+	}
+	if upid != "" {
+		failure.Finalize = func(context.Context, error) error {
+			if err := ensureScanTask(&task, upid, nil); err != nil {
 				return err
 			}
-			task = &ScanTask{WorkerTask: wt}
+			task.CloseErr(runErr)
+			return nil
 		}
-		task.CloseErr(runErr)
-		return nil
-	})
-	if err != nil {
-		log.Error(err, "failed to run MTF scan failure finalizer", "upid", upid)
 	}
-	return runErr
+	return jobrun.FinalizeFailed(w, runErr, failure)
 }
