@@ -5,15 +5,14 @@ package restore
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"sync"
 
 	"github.com/pbs-plus/pbs-plus/internal/log"
 	"github.com/pbs-plus/pbs-plus/internal/proxmox"
-	"github.com/pbs-plus/pbs-plus/internal/proxmox/tasklog"
 	"github.com/pbs-plus/pbs-plus/internal/server/application"
 	"github.com/pbs-plus/pbs-plus/internal/server/coredb"
+	"github.com/pbs-plus/pbs-plus/internal/server/jobrun"
 	"github.com/pbs-plus/pbs-plus/internal/server/jobs"
 )
 
@@ -58,13 +57,12 @@ func runWorkflow(w *jobs.WorkflowContext, app *application.Runtime, job coredb.R
 		executionID:   w.Execution.ID,
 	}
 	defer b.cleanup()
-	queued, err := tasklog.NewQueuedTask("reader", restoreWorkerID(job), input.Web)
+	queued, err := jobrun.Begin(w, job.ID, "reader", restoreWorkerID(job), input.Web)
 	if err != nil {
 		return fmt.Errorf("creating queued restore task: %w", err)
 	}
-	w.BindTask(queued)
 
-	if err := updateRestoreStatus(false, 0, job, proxmox.Task{UPID: queued.UPID()}, b.executionID, app); err != nil {
+	if err := jobrun.IgnoreFinalized(updateRestoreStatus(false, 0, job, proxmox.Task{UPID: queued.UPID()}, b.executionID, app)); err != nil {
 		b.logger.Error(err, "failed to assign queued task to restore job")
 	}
 
@@ -97,15 +95,8 @@ func runWorkflow(w *jobs.WorkflowContext, app *application.Runtime, job coredb.R
 	}
 
 	runResRaw, err := w.Activity("run", json.RawMessage(`{}`), func(ctx context.Context, info jobs.ActivityInfo) (json.RawMessage, error) {
-		if b.task == nil {
-			task, err := ReopenRestoreTask(job, b.upid)
-			if err != nil {
-				return nil, err
-			}
-			b.mu.Lock()
-			b.task = task
-			b.mu.Unlock()
-			w.BindTask(task)
+		if err := b.ensureTask(func(task *RestoreTask) { w.BindTask(task) }); err != nil {
+			return nil, err
 		}
 		if err := b.execute(ctx, info.IdempotencyKey); err != nil {
 			return nil, err
@@ -122,44 +113,35 @@ func runWorkflow(w *jobs.WorkflowContext, app *application.Runtime, job coredb.R
 	b.errCount.Store(runRes.ErrCount)
 
 	return w.Step("finalize", func(context.Context) error {
-		if b.task == nil {
-			task, err := ReopenRestoreTask(job, b.upid)
-			if err == nil {
-				b.mu.Lock()
-				b.task = task
-				b.mu.Unlock()
-			}
-		}
+		_ = b.ensureTask(nil)
 		b.finalizeSuccess()
 		return nil
 	})
 }
 
-func (b *restoreJob) finalizeFailed(w *jobs.WorkflowContext, runErr error) error {
-	if errors.Is(runErr, jobs.ErrOneInstance) {
-		return nil
-	}
-	if errors.Is(runErr, jobs.ErrMountEmpty) {
-		b.createOK(runErr)
-		return nil
-	}
-	if !errors.Is(runErr, context.Canceled) && !jobs.IsFinalAttempt(w.Execution) {
-		return runErr
-	}
-
-	err := w.Finalize(func(context.Context) error {
-		if b.task == nil && b.upid != "" {
-			if task, err := ReopenRestoreTask(b.job, b.upid); err == nil {
-				b.mu.Lock()
-				b.task = task
-				b.mu.Unlock()
-			}
+func (b *restoreJob) ensureTask(bind func(*RestoreTask)) error {
+	return jobrun.EnsureTask(b.task, b.upid, func(upid string) (*RestoreTask, error) {
+		return ReopenRestoreTask(b.job, upid)
+	}, func(task *RestoreTask) {
+		b.mu.Lock()
+		b.task = task
+		b.mu.Unlock()
+		if bind != nil {
+			bind(task)
 		}
-		b.finalizeFailure(runErr)
-		return nil
 	})
-	if err != nil {
-		b.logger.Error(err, "failed to run restore failure finalizer")
-	}
-	return runErr
+}
+
+func (b *restoreJob) finalizeFailed(w jobrun.Workflow, runErr error) error {
+	return jobrun.FinalizeFailed(w, runErr, jobrun.Failure{
+		Finalize: func(context.Context, error) error {
+			_ = b.ensureTask(nil)
+			b.finalizeFailure(runErr)
+			return nil
+		},
+		Skipped: b.createOK,
+		OnError: func(err error) {
+			b.logger.Error(err, "failed to run restore failure finalizer")
+		},
+	})
 }

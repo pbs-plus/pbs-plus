@@ -90,6 +90,17 @@ func (b *restoreJob) finalizeFailure(err error) {
 		return
 	}
 
+	if b.task == nil {
+		task, terr := GetRestoreTask(b.job)
+		if terr != nil {
+			b.logger.Error(terr, "failed to create restore task for failure report")
+			return
+		}
+		b.mu.Lock()
+		b.task = task
+		b.mu.Unlock()
+	}
+
 	b.task.WriteString("Restore job summary:")
 	b.writeStatsSummary()
 	b.task.WriteString(fmt.Sprintf("End Time: %s", time.Now().Format("Mon Jan 2 15:04:05 2006")))
