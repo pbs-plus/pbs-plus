@@ -674,7 +674,9 @@ func (db *Store) DeleteBackup(tx *Transaction, id string) (err error) {
 				if cErr := tx.Commit(); cErr != nil {
 					err = fmt.Errorf("DeleteBackup: failed to commit transaction: %w", cErr)
 					log.Error(err, "")
+					return
 				}
+				db.removeBackupLogs(id)
 			} else {
 				if rbErr := tx.Rollback(); rbErr != nil && !errors.Is(rbErr, sql.ErrTxDone) {
 					log.Error(fmt.Errorf("DeleteBackup: failed to rollback transaction: %w", rbErr), "")
@@ -700,16 +702,15 @@ func (db *Store) DeleteBackup(tx *Transaction, id string) (err error) {
 		return ErrBackupNotFound
 	}
 
-	backupLogsPath := filepath.Join(conf.BackupLogsBasePath, id)
-	if err := os.RemoveAll(backupLogsPath); err != nil && !os.IsNotExist(err) {
-		if !os.IsNotExist(err) {
-			log.Error(fmt.Errorf("DeleteBackup: failed removing backup logs: %w", err), "", "id", id)
-
-		}
-	}
-
 	commitNeeded = true
 	return nil
+}
+
+func (db *Store) removeBackupLogs(id string) {
+	backupLogsPath := filepath.Join(conf.BackupLogsBasePath, id)
+	if err := os.RemoveAll(backupLogsPath); err != nil && !os.IsNotExist(err) {
+		log.Error(fmt.Errorf("DeleteBackup: failed removing backup logs: %w", err), "", "id", id)
+	}
 }
 
 func (b *Backup) GetStreamID() string {
