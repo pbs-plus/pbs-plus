@@ -11,6 +11,7 @@ import (
 	"crypto/x509/pkix"
 	"math/big"
 	"net"
+	"slices"
 	"testing"
 	"time"
 
@@ -42,27 +43,26 @@ func newQuicPQTestCert(t *testing.T) tls.Certificate {
 	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
 }
 
-func TestQuicHybridPQHandshake(t *testing.T) {
-	if testing.Short() {
-		t.Skip("binds UDP sockets and runs a QUIC handshake")
-	}
+var quicHybridCurveIDs = map[tls.CurveID]bool{
+	tls.X25519MLKEM768:     true,
+	tls.SecP256r1MLKEM768:  true,
+	tls.SecP384r1MLKEM1024: true,
+}
 
-	cert := newQuicPQTestCert(t)
-	leaf, err := x509.ParseCertificate(cert.Certificate[0])
-	if err != nil {
-		t.Fatalf("parse certificate: %v", err)
-	}
-	roots := x509.NewCertPool()
-	roots.AddCert(leaf)
+var quicLegacyCurves = []tls.CurveID{tls.X25519, tls.CurveP256, tls.CurveP384}
 
-	serverTLS := crypto.FIPSServerTLSConfig()
+func isQuicHybridCurve(id tls.CurveID) bool {
+	return quicHybridCurveIDs[id]
+}
+
+func runQuicPQHandshake(t *testing.T, serverTLS, clientTLS *tls.Config) (serverState, clientState tls.ConnectionState) {
+	t.Helper()
+
+	serverTLS = serverTLS.Clone()
 	serverTLS.MinVersion = tls.VersionTLS13
-	serverTLS.Certificates = []tls.Certificate{cert}
 	serverTLS.NextProtos = quicNextProtos
-
-	clientTLS := crypto.FIPSClientTLSConfig(tls.VersionTLS13)
-	clientTLS.RootCAs = roots
-	clientTLS.ServerName = "localhost"
+	clientTLS = clientTLS.Clone()
+	clientTLS.MinVersion = tls.VersionTLS13
 	clientTLS.NextProtos = quicNextProtos
 
 	transport, err := NewQuicTransport("127.0.0.1:0", []byte("quic pq handshake test reset secret"))
@@ -75,6 +75,7 @@ func TestQuicHybridPQHandshake(t *testing.T) {
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
+	defer func() { _ = listener.Close() }()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -106,22 +107,91 @@ func TestQuicHybridPQHandshake(t *testing.T) {
 	}
 	defer serverConn.CloseWithError(0, "")
 
-	clientState := clientConn.ConnectionState().TLS
-	serverState := serverConn.ConnectionState().TLS
-	t.Logf("quic handshake: client version=0x%04x curve=%v; server version=0x%04x curve=%v",
-		clientState.Version, clientState.CurveID, serverState.Version, serverState.CurveID)
+	return serverConn.ConnectionState().TLS, clientConn.ConnectionState().TLS
+}
 
-	if clientState.Version != tls.VersionTLS13 {
-		t.Errorf("client version = 0x%04x, want TLS 1.3", clientState.Version)
-	}
-	if clientState.CurveID != serverState.CurveID {
-		t.Errorf("curve mismatch: client %v, server %v", clientState.CurveID, serverState.CurveID)
-	}
-	if !fips140.Enabled() && clientState.CurveID != tls.X25519MLKEM768 {
-		t.Errorf("curve = %v, want X25519MLKEM768", clientState.CurveID)
+func TestQuicHybridPQHandshake(t *testing.T) {
+	if testing.Short() {
+		t.Skip("binds UDP sockets and runs QUIC handshakes")
 	}
 
-	if err := listener.Close(); err != nil {
-		t.Fatalf("close listener: %v", err)
+	cert := newQuicPQTestCert(t)
+	leaf, err := x509.ParseCertificate(cert.Certificate[0])
+	if err != nil {
+		t.Fatalf("parse certificate: %v", err)
+	}
+	roots := x509.NewCertPool()
+	roots.AddCert(leaf)
+
+	serverTLS := func(curves []tls.CurveID) *tls.Config {
+		cfg := crypto.FIPSServerTLSConfig().Clone()
+		cfg.Certificates = []tls.Certificate{cert}
+		cfg.CurvePreferences = slices.Clone(curves)
+		return cfg
+	}
+	clientTLS := func(curves []tls.CurveID) *tls.Config {
+		cfg := crypto.FIPSClientTLSConfig(tls.VersionTLS13).Clone()
+		cfg.RootCAs = roots
+		cfg.ServerName = "localhost"
+		cfg.CurvePreferences = slices.Clone(curves)
+		return cfg
+	}
+
+	cases := []struct {
+		name         string
+		server       *tls.Config
+		client       *tls.Config
+		wantCurve    tls.CurveID
+		forbidHybrid bool
+	}{
+		{
+			name:      "new server / new client",
+			server:    serverTLS(nil),
+			client:    clientTLS(nil),
+			wantCurve: tls.X25519MLKEM768,
+		},
+		{
+			name:         "new server / legacy client",
+			server:       serverTLS(nil),
+			client:       clientTLS(quicLegacyCurves),
+			forbidHybrid: true,
+		},
+		{
+			name:         "legacy server / new client",
+			server:       serverTLS(quicLegacyCurves),
+			client:       clientTLS(nil),
+			forbidHybrid: true,
+		},
+		{
+			name:         "p-256 only server / new client (hrr)",
+			server:       serverTLS([]tls.CurveID{tls.CurveP256}),
+			client:       clientTLS(nil),
+			wantCurve:    tls.CurveP256,
+			forbidHybrid: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			serverState, clientState := runQuicPQHandshake(t, tc.server, tc.client)
+			t.Logf("quic handshake: client version=0x%04x curve=%v; server version=0x%04x curve=%v",
+				clientState.Version, clientState.CurveID, serverState.Version, serverState.CurveID)
+
+			if clientState.Version != tls.VersionTLS13 {
+				t.Errorf("client version = 0x%04x, want TLS 1.3", clientState.Version)
+			}
+			if serverState.Version != tls.VersionTLS13 {
+				t.Errorf("server version = 0x%04x, want TLS 1.3", serverState.Version)
+			}
+			if clientState.CurveID != serverState.CurveID {
+				t.Errorf("curve mismatch: client %v, server %v", clientState.CurveID, serverState.CurveID)
+			}
+			if tc.forbidHybrid && isQuicHybridCurve(clientState.CurveID) {
+				t.Errorf("negotiated hybrid curve %v, want classical", clientState.CurveID)
+			}
+			if tc.wantCurve != 0 && (!fips140.Enabled() || !isQuicHybridCurve(tc.wantCurve)) && clientState.CurveID != tc.wantCurve {
+				t.Errorf("curve = %v, want %v", clientState.CurveID, tc.wantCurve)
+			}
+		})
 	}
 }
