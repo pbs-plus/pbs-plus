@@ -564,6 +564,10 @@ func (e *Engine) runExecution(execution jobdb.Execution) {
 func (e *Engine) finish(execution jobdb.Execution, runErr error) {
 	current, err := e.lookupExecutionWithRetry(execution.ID)
 	if err != nil {
+		if e.ctx.Err() != nil {
+			log.Warn("workflow engine shutting down, leaving execution to lease expiry", "executionID", execution.ID, "error", err)
+			return
+		}
 		log.Error(err, "workflow engine state lookup failed after retries", "executionID", execution.ID)
 	} else {
 		execution = current
@@ -606,13 +610,16 @@ func (e *Engine) finish(execution jobdb.Execution, runErr error) {
 func (e *Engine) lookupExecutionWithRetry(id string) (jobdb.Execution, error) {
 	backoff := []time.Duration{200 * time.Millisecond, 500 * time.Millisecond, time.Second}
 	var lastErr error
-	for _, d := range backoff {
+	for attempt := 0; ; attempt++ {
 		execution, err := e.db.GetExecution(e.ctx, id)
 		if err == nil {
 			return execution, nil
 		}
 		lastErr = err
-		t := time.NewTimer(d)
+		if attempt == len(backoff) {
+			return jobdb.Execution{}, lastErr
+		}
+		t := time.NewTimer(backoff[attempt])
 		select {
 		case <-t.C:
 		case <-e.ctx.Done():
@@ -620,7 +627,6 @@ func (e *Engine) lookupExecutionWithRetry(id string) (jobdb.Execution, error) {
 			return jobdb.Execution{}, e.ctx.Err()
 		}
 	}
-	return jobdb.Execution{}, lastErr
 }
 
 // closeBoundTask closes the execution's bound task (queued placeholder)
