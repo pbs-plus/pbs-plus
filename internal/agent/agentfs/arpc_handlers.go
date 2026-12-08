@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"time"
 
 	"github.com/fxamacker/cbor/v2"
 	"github.com/pbs-plus/pbs-plus/internal/agent/agentfs/fswire"
@@ -296,13 +295,15 @@ func (s *Server) handleClose(req *arpc.Request) (arpc.Response, error) {
 		return arpc.Response{Status: 200}, nil
 	}
 
-	if !fh.waitForOps(30 * time.Second) {
-		log.Warn("handleClose: timeout, forcing", "handle_id", payload.HandleID)
+	busy := !fh.waitForOps(handleCloseTimeout)
+	s.handles.Del(uint64(payload.HandleID))
+	if busy {
+		log.Warn("handleClose: operations still in flight, deferring release", "handle_id", payload.HandleID)
+		go s.releaseHandleWhenIdle(fh)
+	} else {
+		s.releaseHandle(fh)
 	}
 
-	s.releaseHandle(fh)
-
-	s.handles.Del(uint64(payload.HandleID))
 	data, err := cbor.Marshal("closed")
 	if err != nil {
 		log.Error(err, "")
@@ -310,16 +311,28 @@ func (s *Server) handleClose(req *arpc.Request) (arpc.Response, error) {
 	return arpc.Response{Status: 200, Data: data}, nil
 }
 
+func (s *Server) releaseHandleWhenIdle(fh *FileHandle) {
+	if !fh.waitForOps(forceReleaseTimeout) {
+		log.Warn("agentfs: operations did not drain, forcing handle release")
+	}
+	s.releaseHandle(fh)
+}
+
 func (s *Server) releaseHandle(fh *FileHandle) {
 	fh.mu.Lock()
 	defer fh.mu.Unlock()
+
+	if fh.released {
+		return
+	}
+	fh.released = true
+
 	s.platformCloseResources(fh)
 	if fh.dirReader != nil {
 		if err := fh.dirReader.Close(); err != nil {
 			log.Error(err, "")
 		}
-	}
-	if fh.file != nil {
+	} else if fh.file != nil {
 		if err := fh.file.Close(); err != nil {
 			log.Debug("releaseHandle: file close error", "error", err)
 		}

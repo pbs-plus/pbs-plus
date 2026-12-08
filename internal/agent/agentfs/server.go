@@ -27,6 +27,12 @@ type Server struct {
 	idBuf            []byte
 }
 
+var (
+	serverCloseTimeout  = 5 * time.Second
+	handleCloseTimeout  = 30 * time.Second
+	forceReleaseTimeout = 10 * time.Minute
+)
+
 func NewServer(jobID string, readMode string, snapshot snapshots.Snapshot) *Server {
 	ctx, cancel := context.WithCancel(context.Background())
 
@@ -89,15 +95,15 @@ func (s *Server) Close() {
 
 	s.ctxCancel()
 
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(serverCloseTimeout)
 	s.handles.ForEach(func(id uint64, fh *FileHandle) bool {
-		if !fh.beginClose() {
+		s.handles.Del(id)
+		if !fh.beginClose() || fh.waitForOps(max(time.Until(deadline), 0)) {
+			s.releaseHandle(fh)
 			return true
 		}
-		wait := max(time.Until(deadline), 0)
-		fh.waitForOps(wait)
-		s.releaseHandle(fh)
-		s.handles.Del(id)
+		log.Warn("agentfs: handle still in use at shutdown, deferring release", "handle_id", id)
+		go s.releaseHandleWhenIdle(fh)
 		return true
 	})
 }
