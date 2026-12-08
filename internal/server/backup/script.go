@@ -39,7 +39,9 @@ func (b *backupJob) runPreScript(ctx context.Context) error {
 
 	envVars, err := jobs.StructToEnvVars(job)
 	if err != nil {
-		envVars = []string{}
+		err = fmt.Errorf("failed to build script env: %w", err)
+		b.logger.Error(err, "failed to build pre-backup script env")
+		return err
 	}
 
 	_, modEnvVars, err := jobs.RunShellScriptWithOutput(ctx, job.PreScript, envVars, func(line string) {
@@ -83,7 +85,9 @@ func (b *backupJob) runTargetMountScript(ctx context.Context, target coredb.Targ
 
 	envVars, err := jobs.StructToEnvVars(target)
 	if err != nil {
-		envVars = []string{}
+		err = fmt.Errorf("failed to build script env: %w", err)
+		b.logger.Error(err, "failed to build mount script env")
+		return err
 	}
 
 	scriptOut, _, err := jobs.RunShellScript(ctx, target.MountScript, envVars)
@@ -133,13 +137,14 @@ func (b *backupJob) runPostScript(success bool, warningsNum int) {
 
 	envVars, err := jobs.StructToEnvVars(job)
 	if err != nil {
+		b.logger.Error(err, "failed to build post-backup script env")
 		envVars = []string{}
 	}
 
 	envVars = append(envVars, fmt.Sprintf("PBS_PLUS__JOB_SUCCESS=%t", success))
 	envVars = append(envVars, fmt.Sprintf("PBS_PLUS__JOB_WARNINGS=%d", warningsNum))
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	ctx, cancel := context.WithTimeout(b.app.Ctx, 5*time.Minute)
 	defer cancel()
 
 	_, _, err = jobs.RunShellScriptWithOutput(ctx, job.PostScript, envVars, func(line string) {
