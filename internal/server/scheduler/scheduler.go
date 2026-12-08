@@ -2,6 +2,7 @@ package scheduler
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync/atomic"
@@ -13,6 +14,7 @@ import (
 	"github.com/pbs-plus/pbs-plus/internal/server/backup"
 	"github.com/pbs-plus/pbs-plus/internal/server/coredb"
 	"github.com/pbs-plus/pbs-plus/internal/server/jobs"
+	"github.com/pbs-plus/pbs-plus/internal/server/jobs/jobdb"
 	"github.com/pbs-plus/pbs-plus/internal/server/restore"
 	"github.com/pbs-plus/pbs-plus/internal/server/verification"
 )
@@ -35,14 +37,35 @@ func (s *Scheduler) Pause()  { s.paused.Store(true) }
 func (s *Scheduler) Resume() { s.paused.Store(false) }
 func (s *Scheduler) Stop()   { s.cancel() }
 
+func (s *Scheduler) runSafe() (panicked bool) {
+	defer func() {
+		if r := recover(); r != nil {
+			panicked = true
+			log.Error(fmt.Errorf("scheduler panic: %v", r), "Scheduler: panic recovered")
+		}
+	}()
+	s.run()
+	return false
+}
+
 func (s *Scheduler) Start() {
 	go func() {
-		defer func() {
-			if r := recover(); r != nil {
-				log.Error(fmt.Errorf("scheduler panic: %v", r), "Scheduler: panic recovered")
+		for {
+			panicked := s.runSafe()
+			if !panicked {
+				return
 			}
-		}()
-		s.run()
+			if s.ctx.Err() != nil {
+				return
+			}
+			t := time.NewTimer(time.Second)
+			select {
+			case <-t.C:
+			case <-s.ctx.Done():
+				t.Stop()
+				return
+			}
+		}
 	}()
 }
 
@@ -69,7 +92,13 @@ func (s *Scheduler) run() {
 // hasActiveExecution reports a pending or running execution for the definition.
 func (s *Scheduler) hasActiveExecution(kind, definitionID string) bool {
 	_, err := s.app.Engine.ActiveExecution(s.app.Ctx, kind, definitionID)
-	return err == nil
+	if errors.Is(err, jobdb.ErrNotFound) {
+		return false
+	}
+	if err != nil {
+		log.Error(err, "scheduler: active execution lookup failed", "kind", kind, "definitionID", definitionID)
+	}
+	return true
 }
 
 func (s *Scheduler) submitBackup(b coredb.Backup, trigger string, occurrence time.Time) error {
