@@ -116,7 +116,9 @@ func (p *pbsService) run() {
 				case <-innerCtx.Done():
 					return
 				case <-ticker.C:
-					_ = agent.RenewCertificateIfExpiring()
+					if err := agent.RenewCertificateIfExpiring(); err != nil {
+						log.Error(err, "certificate renewal failed")
+					}
 				}
 			}
 		})
