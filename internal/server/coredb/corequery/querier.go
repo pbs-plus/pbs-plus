@@ -14,6 +14,7 @@ type Querier interface {
 	AgentHostExists(ctx context.Context, name string) (int64, error)
 	BackupExists(ctx context.Context, id string) (int64, error)
 	BackupGroupMigrationCompleted(ctx context.Context, backupID string) (int64, error)
+	ClearAgentHostPrevAuth(ctx context.Context, name string) error
 	CompleteBackupGroupMigration(ctx context.Context, backupID string) error
 	CountBackups(ctx context.Context) (int64, error)
 	CountRestores(ctx context.Context) (int64, error)
@@ -54,8 +55,9 @@ type Querier interface {
 	DeleteToken(ctx context.Context, token string) error
 	DeleteVerificationJob(ctx context.Context, id string) (int64, error)
 	DeleteVerificationResults(ctx context.Context, verificationJobID string) (int64, error)
-	GetAgentHost(ctx context.Context, name string) (AgentHost, error)
+	GetAgentHost(ctx context.Context, name string) (GetAgentHostRow, error)
 	GetAgentHostAuth(ctx context.Context, name string) (sql.NullString, error)
+	GetAgentHostAuths(ctx context.Context, name string) (GetAgentHostAuthsRow, error)
 	GetAlertExclusion(ctx context.Context, id int64) (AlertExclusion, error)
 	GetAlertExclusionsByType(ctx context.Context, arg GetAlertExclusionsByTypeParams) ([]AlertExclusion, error)
 	GetAlertSetting(ctx context.Context, name string) (AlertSetting, error)
@@ -81,7 +83,7 @@ type Querier interface {
 	GetVerificationResults(ctx context.Context, verificationJobID string) ([]VerificationResult, error)
 	ListAlertExclusions(ctx context.Context, alertType string) ([]AlertExclusion, error)
 	ListAlertSettings(ctx context.Context) ([]AlertSetting, error)
-	ListAllAgentHosts(ctx context.Context) ([]AgentHost, error)
+	ListAllAgentHosts(ctx context.Context) ([]ListAllAgentHostsRow, error)
 	ListAllAlertExclusions(ctx context.Context) ([]AlertExclusion, error)
 	ListAllBackupExclusions(ctx context.Context) ([]ListAllBackupExclusionsRow, error)
 	ListAllBackups(ctx context.Context) ([]ListAllBackupsRow, error)
@@ -103,6 +105,7 @@ type Querier interface {
 	RemoveJobsByBatch(ctx context.Context, batchName string) error
 	RestoreExists(ctx context.Context, id string) (int64, error)
 	RevokeToken(ctx context.Context, token string) error
+	RotateAgentHostAuth(ctx context.Context, arg RotateAgentHostAuthParams) error
 	ScriptExists(ctx context.Context, path string) (int64, error)
 	TargetExists(ctx context.Context, name string) (int64, error)
 	UpdateAgentHost(ctx context.Context, arg UpdateAgentHostParams) error

@@ -14,6 +14,7 @@ type AgentHost struct {
 	Auth      sql.NullString `json:"auth"`
 	TokenUsed sql.NullString `json:"token_used"`
 	Os        string         `json:"os"`
+	PrevAuth  sql.NullString `json:"prev_auth"`
 }
 
 type AlertExclusion struct {
