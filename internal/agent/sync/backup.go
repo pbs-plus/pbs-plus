@@ -106,26 +106,7 @@ func BackupCloseHandler(req *arpc.Request) (arpc.Response, error) {
 
 			"pid", pid, "id", reqData.BackupID)
 
-		activePids.Del(reqData.BackupID)
-		if runtime.GOOS == "windows" {
-			timeout := time.Second * 5
-			if err := winquit.QuitProcess(pid, timeout); err != nil {
-				log.Error(err,
-					"failed to send signal for graceful shutdown",
-					"jobID", reqData.BackupID)
-
-			}
-		} else {
-			process, err := os.FindProcess(pid)
-			if err == nil {
-				if sigErr := process.Signal(syscall.SIGTERM); sigErr != nil {
-					log.Error(sigErr,
-						"failed to send SIGTERM",
-						"id", reqData.BackupID)
-
-				}
-			}
-		}
+		stopJobProcess(reqData.BackupID, pid)
 	} else {
 		log.Info("no pid found to kill for cleanup",
 			"id", reqData.BackupID)

@@ -170,10 +170,12 @@ func cmdBackup(sourceMode, readMode, drive, subpath, backupID *string) {
 					sleep := min(time.Duration(float64(backoff)*mult), maxWait)
 					log.Warn(fmt.Sprintf("Connection failed, retrying in %v", sleep), "error", err.Error())
 
+					timer := time.NewTimer(sleep)
 					select {
 					case <-ctx.Done():
+						timer.Stop()
 						return
-					case <-time.After(sleep):
+					case <-timer.C:
 						backoff = min(time.Duration(float64(backoff)*factor), maxWait)
 						continue
 					}

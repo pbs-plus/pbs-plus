@@ -90,6 +90,17 @@ func (b *restoreJob) finalizeFailure(err error) {
 		return
 	}
 
+	if b.task == nil {
+		task, terr := GetRestoreTask(b.job)
+		if terr != nil {
+			b.logger.Error(terr, "failed to create restore task for failure report")
+			return
+		}
+		b.mu.Lock()
+		b.task = task
+		b.mu.Unlock()
+	}
+
 	b.task.WriteString("Restore job summary:")
 	b.writeStatsSummary()
 	b.task.WriteString(fmt.Sprintf("End Time: %s", time.Now().Format("Mon Jan 2 15:04:05 2006")))
@@ -187,6 +198,8 @@ func (b *restoreJob) cleanup() {
 			if err := cleanuprpc.CleanupRestore(cleanCtx, b.job.DestTarget.GetHostname(), cleanReq); err != nil {
 				b.logger.Error(err, "failed to proxy restore cleanup to replacement daemon")
 			}
+		} else {
+			b.logger.Warn("cleanup_restore was skipped, no agent session available", "restoreID", b.job.ID)
 		}
 		cleanCancel()
 	}
@@ -420,6 +433,7 @@ func (b *restoreJob) agentExecute(ctx context.Context, idempotencyKey string) er
 		return fmt.Errorf("b.remoteServer is nil")
 	}
 
+	b.waitGroup.Add(1)
 	go func() {
 		defer b.waitGroup.Done()
 		for {
@@ -438,7 +452,6 @@ func (b *restoreJob) agentExecute(ctx context.Context, idempotencyKey string) er
 			}
 		}
 	}()
-	b.waitGroup.Add(1)
 
 	agentRPC.SetRouter(*b.remoteServer.Router())
 	b.mountSession, err = sessions.NewPxarReader(ctx, childKey, reader)

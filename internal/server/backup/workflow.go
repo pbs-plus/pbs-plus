@@ -10,9 +10,9 @@ import (
 
 	"github.com/pbs-plus/pbs-plus/internal/log"
 	"github.com/pbs-plus/pbs-plus/internal/proxmox"
-	"github.com/pbs-plus/pbs-plus/internal/proxmox/tasklog"
 	"github.com/pbs-plus/pbs-plus/internal/server/application"
 	"github.com/pbs-plus/pbs-plus/internal/server/coredb"
+	"github.com/pbs-plus/pbs-plus/internal/server/jobrun"
 	"github.com/pbs-plus/pbs-plus/internal/server/jobs"
 )
 
@@ -73,21 +73,18 @@ func runWorkflow(w *jobs.WorkflowContext, app *application.Runtime, job coredb.B
 	if err != nil {
 		return jobs.NonRetryable(fmt.Errorf("determining backup worker identity: %w", err))
 	}
-	queued, err := tasklog.NewQueuedTask("backup", workerID, input.Web)
+	queued, err := jobrun.Begin(w, job.ID, "backup", workerID, input.Web)
 	if err != nil {
 		return fmt.Errorf("creating queued backup task: %w", err)
 	}
-	w.BindTask(queued)
 	b.mu.Lock()
 	b.workerID = workerID
 	b.workflowStart = queued.Task.StartTime
-	b.executionID = w.Execution.ID
+	b.executionID = w.ExecutionID()
 	b.scriptTask = queued
 	b.mu.Unlock()
 
-	jobs.ClearRunFinalized(job.ID, b.executionID)
-
-	if err := updateBackupStatus(false, 0, b.job, proxmox.Task{UPID: queued.UPID()}, b.executionID, queued.Task.StartTime, 0, b.app); err != nil && !errors.Is(err, jobs.ErrRunFinalized) {
+	if err := jobrun.IgnoreFinalized(updateBackupStatus(false, 0, b.job, proxmox.Task{UPID: queued.UPID()}, b.executionID, queued.Task.StartTime, 0, b.app)); err != nil {
 		b.logger.Error(err, "failed to assign queued task to backup job")
 	}
 
@@ -200,26 +197,15 @@ func (b *backupJob) start(ctx context.Context, info jobs.ActivityInfo) (json.Raw
 	return json.Marshal(startResult{UPID: task.UPID, Owner: currOwner})
 }
 
-// finalizeFailed runs the failure finalizer exactly once: on cancel or
-// when the attempt budget is exhausted. Earlier attempts return the
-// error so the engine retries the failed stage.
 func (b *backupJob) finalizeFailed(w *jobs.WorkflowContext, runErr error) error {
-	if errors.Is(runErr, jobs.ErrOneInstance) || errors.Is(runErr, jobs.ErrMountEmpty) {
-		if errors.Is(runErr, jobs.ErrMountEmpty) {
-			b.createOK(runErr)
-		}
-		return nil
-	}
-	if !errors.Is(runErr, context.Canceled) && !errors.Is(runErr, jobs.ErrCanceled) && !jobs.IsFinalAttempt(w.Execution) {
-		return runErr
-	}
-
-	err := w.Finalize(func(context.Context) error {
-		b.finalizeFailure(runErr)
-		return nil
+	return jobrun.FinalizeFailed(w, runErr, jobrun.Failure{
+		Finalize: func(context.Context, error) error {
+			b.finalizeFailure(runErr)
+			return nil
+		},
+		Skipped: b.createOK,
+		OnError: func(err error) {
+			b.logger.Error(err, "failed to run backup failure finalizer")
+		},
 	})
-	if err != nil {
-		b.logger.Error(err, "failed to run backup failure finalizer")
-	}
-	return runErr
 }

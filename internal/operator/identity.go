@@ -576,6 +576,15 @@ func (m *IdentityManager) loadCertSecret(ctx context.Context) (bool, error) {
 		return false, nil
 	}
 
+	if leaf, err := mtls.ParseCertInfo(certPEM); err != nil || leaf.Subject.CommonName != m.cfg.ClusterName {
+		storedName := ""
+		if err == nil {
+			storedName = leaf.Subject.CommonName
+		}
+		log.Warn("stored operator cert belongs to another cluster name; will re-bootstrap", "stored", storedName, "cluster", m.cfg.ClusterName)
+		return false, nil
+	}
+
 	var storedHost string
 	if storedServer := strings.TrimSpace(string(secret.Data[secretKeyServerURL])); storedServer != "" {
 		if parsedHost, err := parseServerHost(storedServer); err == nil {

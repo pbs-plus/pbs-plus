@@ -187,10 +187,15 @@ func signTicket(t *testing.T) (sign func(user string) string, tampered string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pbsAuthOnce.Do(func() {})
-	previousAuth, previousErr := cachedPBSAuth, pbsAuthErr
-	cachedPBSAuth, pbsAuthErr = &PBSAuth{privateKey: private, keyType: "ed25519"}, nil
-	t.Cleanup(func() { cachedPBSAuth, pbsAuthErr = previousAuth, previousErr })
+	pbsAuthMu.Lock()
+	previousAuth := cachedPBSAuth
+	cachedPBSAuth = &PBSAuth{privateKey: private, keyType: "ed25519"}
+	pbsAuthMu.Unlock()
+	t.Cleanup(func() {
+		pbsAuthMu.Lock()
+		cachedPBSAuth = previousAuth
+		pbsAuthMu.Unlock()
+	})
 	left := func(user string) string { return user + ":Root:User:4102444800" }
 	sign = func(user string) string {
 		return "PBSAuthCookie=" + left(user) + "::" + base64.RawURLEncoding.EncodeToString(ed25519.Sign(private, []byte(left(user))))

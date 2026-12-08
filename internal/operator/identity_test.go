@@ -50,7 +50,7 @@ func TestIdentityManagerBootstrapPersistReloadAndSync(t *testing.T) {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		if req.OperatingSystem != "kubernetes" || req.Hostname != "prod-k8s" {
+		if req.OperatingSystem != "kubernetes" || (req.Hostname != "prod-k8s" && req.Hostname != "renamed-k8s") {
 			http.Error(w, "unexpected host/os", http.StatusBadRequest)
 			return
 		}
@@ -165,6 +165,41 @@ func TestIdentityManagerBootstrapPersistReloadAndSync(t *testing.T) {
 	}
 	if len(syncedDrives) != 1 || syncedDrives[0].Letter != "default/data" {
 		t.Fatalf("unexpected synced drives: %+v", syncedDrives)
+	}
+
+	if _, err := cs.CoreV1().Secrets("pbs-plus-operator").Create(ctx, &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "pbs-plus-bootstrap", Namespace: "pbs-plus-operator"},
+		Data: map[string][]byte{
+			secretKeyServerURL:     []byte("https://" + host + ":8008"),
+			secretKeyBootstrapTok:  []byte("test-token"),
+			secretKeyCAFingerprint: []byte(fpHex),
+		},
+	}, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	idMgr3 := NewIdentityManager(IdentityConfig{
+		Clientset:         cs,
+		OperatorNamespace: "pbs-plus-operator",
+		ClusterName:       "renamed-k8s",
+		AgentAPIPort:      ":" + port,
+		Version:           "v1.0.0-test",
+	})
+	if err := idMgr3.EnsureReady(ctx); err != nil {
+		t.Fatalf("EnsureReady after cluster rename failed: %v", err)
+	}
+	if bootstrapCalls != 2 {
+		t.Fatalf("a stored cert for another cluster name must re-bootstrap, bootstrapCalls = %d", bootstrapCalls)
+	}
+	renamed, err := cs.CoreV1().Secrets("pbs-plus-operator").Get(ctx, "pbs-plus-operator-certs", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf, err := mtls.ParseCertInfo(renamed.Data[certKeyCert])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if leaf.Subject.CommonName != "renamed-k8s" {
+		t.Fatalf("stored cert CN = %q, want renamed-k8s", leaf.Subject.CommonName)
 	}
 }
 

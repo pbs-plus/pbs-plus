@@ -433,6 +433,14 @@ func (w *WorkflowContext) Invalidate(name string) error {
 	return w.db.InvalidateActivity(w.Context, w.Execution.ID, w.Execution.LeaseOwner, w.Execution.Attempt, name)
 }
 
+func (w *WorkflowContext) ExecutionID() string {
+	return w.Execution.ID
+}
+
+func (w *WorkflowContext) FinalAttempt() bool {
+	return IsFinalAttempt(w.Execution)
+}
+
 // IsFinalAttempt reports whether the running attempt is the
 // execution's last, so failure finalization can run exactly once.
 func IsFinalAttempt(execution jobdb.Execution) bool {
@@ -554,12 +562,16 @@ func (e *Engine) runExecution(execution jobdb.Execution) {
 }
 
 func (e *Engine) finish(execution jobdb.Execution, runErr error) {
-	current, err := e.db.GetExecution(e.ctx, execution.ID)
+	current, err := e.lookupExecutionWithRetry(execution.ID)
 	if err != nil {
-		log.Error(err, "workflow engine state lookup failed", "executionID", execution.ID)
-		return
+		if e.ctx.Err() != nil {
+			log.Warn("workflow engine shutting down, leaving execution to lease expiry", "executionID", execution.ID, "error", err)
+			return
+		}
+		log.Error(err, "workflow engine state lookup failed after retries", "executionID", execution.ID)
+	} else {
+		execution = current
 	}
-	execution = current
 	if execution.CancelRequested {
 		runErr = nil
 	} else if errors.Is(runErr, context.Canceled) || errors.Is(runErr, context.DeadlineExceeded) {
@@ -593,6 +605,28 @@ func (e *Engine) finish(execution jobdb.Execution, runErr error) {
 	}
 	e.noteRetry(execution, delay, runErr)
 	e.signal()
+}
+
+func (e *Engine) lookupExecutionWithRetry(id string) (jobdb.Execution, error) {
+	backoff := []time.Duration{200 * time.Millisecond, 500 * time.Millisecond, time.Second}
+	var lastErr error
+	for attempt := 0; ; attempt++ {
+		execution, err := e.db.GetExecution(e.ctx, id)
+		if err == nil {
+			return execution, nil
+		}
+		lastErr = err
+		if attempt == len(backoff) {
+			return jobdb.Execution{}, lastErr
+		}
+		t := time.NewTimer(backoff[attempt])
+		select {
+		case <-t.C:
+		case <-e.ctx.Done():
+			t.Stop()
+			return jobdb.Execution{}, e.ctx.Err()
+		}
+	}
 }
 
 // closeBoundTask closes the execution's bound task (queued placeholder)

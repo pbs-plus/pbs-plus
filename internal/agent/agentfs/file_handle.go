@@ -18,6 +18,7 @@ type FileHandle struct {
 	activeOps int32
 	closing   bool
 	closeDone chan struct{}
+	released  bool
 }
 
 func NewFileHandle(handle *os.File) *FileHandle {
@@ -66,10 +67,13 @@ func (fh *FileHandle) waitForOps(timeout time.Duration) bool {
 		return true
 	}
 
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+
 	select {
 	case <-done:
 		return true
-	case <-time.After(timeout):
+	case <-timer.C:
 		return false
 	}
 }

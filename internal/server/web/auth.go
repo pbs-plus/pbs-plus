@@ -49,19 +49,23 @@ type PBSAuth struct {
 }
 
 var (
+	pbsAuthMu     sync.Mutex
 	cachedPBSAuth *PBSAuth
-	pbsAuthOnce   sync.Once
-	pbsAuthErr    error
 )
 
 func GetPBSAuth() (*PBSAuth, error) {
-	pbsAuthOnce.Do(func() {
-		cachedPBSAuth, pbsAuthErr = NewPBSAuth()
-		if pbsAuthErr != nil {
-			log.Error(fmt.Errorf("GetPBSAuth: failed to initialize PBS auth at startup: %w", pbsAuthErr), "")
-		}
-	})
-	return cachedPBSAuth, pbsAuthErr
+	pbsAuthMu.Lock()
+	defer pbsAuthMu.Unlock()
+	if cachedPBSAuth != nil {
+		return cachedPBSAuth, nil
+	}
+	auth, err := NewPBSAuth()
+	if err != nil {
+		log.Error(fmt.Errorf("GetPBSAuth: failed to initialize PBS auth: %w", err), "")
+		return nil, err
+	}
+	cachedPBSAuth = auth
+	return cachedPBSAuth, nil
 }
 
 func NewPBSAuth() (*PBSAuth, error) {

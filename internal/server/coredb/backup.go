@@ -654,8 +654,9 @@ func (db *Store) GetAllBackups() ([]Backup, error) {
 func (db *Store) DeleteBackup(tx *Transaction, id string) (err error) {
 	var commitNeeded bool = false
 	q := db.queries
+	ownTx := tx == nil
 
-	if tx == nil {
+	if ownTx {
 		tx, err = db.NewTransaction()
 		if err != nil {
 			return fmt.Errorf("DeleteBackup: failed to begin transaction: %w", err)
@@ -674,7 +675,9 @@ func (db *Store) DeleteBackup(tx *Transaction, id string) (err error) {
 				if cErr := tx.Commit(); cErr != nil {
 					err = fmt.Errorf("DeleteBackup: failed to commit transaction: %w", cErr)
 					log.Error(err, "")
+					return
 				}
+				db.removeBackupLogs(id)
 			} else {
 				if rbErr := tx.Rollback(); rbErr != nil && !errors.Is(rbErr, sql.ErrTxDone) {
 					log.Error(fmt.Errorf("DeleteBackup: failed to rollback transaction: %w", rbErr), "")
@@ -700,16 +703,20 @@ func (db *Store) DeleteBackup(tx *Transaction, id string) (err error) {
 		return ErrBackupNotFound
 	}
 
-	backupLogsPath := filepath.Join(conf.BackupLogsBasePath, id)
-	if err := os.RemoveAll(backupLogsPath); err != nil && !os.IsNotExist(err) {
-		if !os.IsNotExist(err) {
-			log.Error(fmt.Errorf("DeleteBackup: failed removing backup logs: %w", err), "", "id", id)
-
-		}
+	if ownTx {
+		commitNeeded = true
+		return nil
 	}
 
-	commitNeeded = true
+	db.removeBackupLogs(id)
 	return nil
+}
+
+func (db *Store) removeBackupLogs(id string) {
+	backupLogsPath := filepath.Join(conf.BackupLogsBasePath, id)
+	if err := os.RemoveAll(backupLogsPath); err != nil && !os.IsNotExist(err) {
+		log.Error(fmt.Errorf("DeleteBackup: failed removing backup logs: %w", err), "", "id", id)
+	}
 }
 
 func (b *Backup) GetStreamID() string {

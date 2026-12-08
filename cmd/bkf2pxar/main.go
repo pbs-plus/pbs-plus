@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 	"runtime/pprof"
+	"sync"
 	"syscall"
 	"text/tabwriter"
 	"time"
@@ -84,6 +85,7 @@ func main() {
 		return
 	}
 
+	stopProfile := func() {}
 	if profPath := os.Getenv("BKF2PXAR_CPUPROFILE"); profPath != "" {
 		f, err := os.Create(profPath)
 		if err != nil {
@@ -92,22 +94,30 @@ func main() {
 		if err := pprof.StartCPUProfile(f); err != nil {
 			log.Error(err, "")
 		}
+		var once sync.Once
+		stopProfile = func() {
+			once.Do(func() {
+				pprof.StopCPUProfile()
+				if err := f.Close(); err != nil {
+					log.Error(err, "")
+				}
+			})
+		}
+		defer stopProfile()
 		// Flush the profile on SIGINT/SIGTERM so `timeout` (which sends SIGTERM)
 		// produces a usable file; Go's default handlers exit without defers.
 		sig := make(chan os.Signal, 1)
 		signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
 		go func() {
 			<-sig
-			pprof.StopCPUProfile()
-			if err := f.Close(); err != nil {
-				log.Error(err, "")
-			}
+			stopProfile()
 			os.Exit(0)
 		}()
 	}
 
 	stats, err := tapeio.Run(context.Background(), cfg)
 	if err != nil {
+		stopProfile()
 		stdlog.Fatalf("conversion failed: %v", err)
 	}
 

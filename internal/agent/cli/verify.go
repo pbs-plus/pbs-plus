@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"bufio"
 	"context"
 	"encoding/base64"
 	"errors"
@@ -205,16 +204,16 @@ func ExecVerification(verifyID string) (*exec.Cmd, error) {
 	log.Info("verify: child process started", "args", strings.Join(args, " "), "pid", cmd.Process.Pid)
 
 	go func() {
-		for scanner := bufio.NewScanner(stdoutPipe); scanner.Scan(); {
-			log.Info(scanner.Text(), "forked", true)
-
+		if err := relayLines(stdoutPipe, func(line string) { log.Info(line, "forked", true) }); err != nil {
+			log.Error(err, "verify: stdout reader stopped", "forked", true)
 		}
 	}()
 
 	go func() {
-		for errScanner := bufio.NewScanner(stderrPipe); errScanner.Scan(); {
-			log.Error(errors.New(errScanner.Text()), "", "forked", true)
-
+		if err := relayLines(stderrPipe, func(line string) {
+			log.Error(errors.New(line), "", "forked", true)
+		}); err != nil {
+			log.Error(err, "verify: stderr reader stopped", "forked", true)
 		}
 	}()
 	log.Info("verify: returning to parent", "pid", cmd.Process.Pid)

@@ -51,25 +51,24 @@ func (bs *RestoreStore) updateSessions(fn func(map[string]*RestoreSessionData)) 
 }
 
 func (bs *RestoreStore) StartRestore(jobID string) error {
-	enableWakeLockSystem()
-
-	return bs.updateSessions(func(sessions map[string]*RestoreSessionData) {
+	if err := bs.updateSessions(func(sessions map[string]*RestoreSessionData) {
 		sessions[jobID] = &RestoreSessionData{
 			JobID:     jobID,
 			StartTime: time.Now(),
 		}
-	})
+	}); err != nil {
+		return err
+	}
+	acquireWakeLock("restore:" + jobID)
+	return nil
 }
 
 func (bs *RestoreStore) EndRestore(jobID string) error {
-	hasActive, err := bs.HasActiveRestores()
-	if err == nil && !hasActive {
-		disableWakeLock()
-	}
-
-	return bs.updateSessions(func(sessions map[string]*RestoreSessionData) {
+	err := bs.updateSessions(func(sessions map[string]*RestoreSessionData) {
 		delete(sessions, jobID)
 	})
+	releaseWakeLock("restore:" + jobID)
+	return err
 }
 
 func (bs *RestoreStore) HasActiveRestoreForJob(job string) (bool, error) {

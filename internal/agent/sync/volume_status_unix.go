@@ -62,9 +62,14 @@ func CheckDriveStatus(drive string, subpath string) (TargetStatus, error) {
 		}, nil
 	}
 
-	if _, err := os.Stat(fullPath); !os.IsNotExist(err) {
+	_, err = os.Stat(fullPath)
+	switch {
+	case err == nil:
 		return TargetStatus{IsReachable: true, Message: "ok"}, nil
-	} else {
+	case os.IsNotExist(err):
+		return TargetStatus{IsReachable: false, Message: err.Error()}, err
+	default:
+		log.Debug("volume stat failed", "path", fullPath, "error", err)
 		return TargetStatus{IsReachable: false, Message: err.Error()}, err
 	}
 }

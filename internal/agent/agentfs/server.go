@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"time"
 
 	"github.com/pbs-plus/pbs-plus/internal/agent/agentfs/fswire"
 	"github.com/pbs-plus/pbs-plus/internal/agent/snapshots"
@@ -25,6 +26,12 @@ type Server struct {
 	readMode         string
 	idBuf            []byte
 }
+
+var (
+	serverCloseTimeout  = 5 * time.Second
+	handleCloseTimeout  = 30 * time.Second
+	forceReleaseTimeout = 10 * time.Minute
+)
 
 func NewServer(jobID string, readMode string, snapshot snapshots.Snapshot) *Server {
 	ctx, cancel := context.WithCancel(context.Background())
@@ -87,6 +94,21 @@ func (s *Server) Close() {
 	}
 
 	s.ctxCancel()
+
+	deadline := time.Now().Add(serverCloseTimeout)
+	s.handles.ForEach(func(id uint64, fh *FileHandle) bool {
+		s.handles.Del(id)
+		if !fh.beginClose() {
+			return true
+		}
+		if fh.waitForOps(max(time.Until(deadline), 0)) {
+			s.releaseHandle(fh)
+			return true
+		}
+		log.Warn("agentfs: handle still in use at shutdown, deferring release", "handle_id", id)
+		go s.releaseHandleWhenIdle(fh)
+		return true
+	})
 }
 func safeHandler(fn func(req *arpc.Request) (arpc.Response, error)) func(req *arpc.Request) (arpc.Response, error) {
 	return func(req *arpc.Request) (res arpc.Response, err error) {

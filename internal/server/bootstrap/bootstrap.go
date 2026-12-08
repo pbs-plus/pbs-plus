@@ -157,7 +157,13 @@ func Run(appCtx, serveCtx context.Context, app *application.Runtime) (*Services,
 			default:
 				if err := jobrpc.RunServer(serveCtx, conf.JobMutateSocketPath, engine, app); err != nil {
 					log.Error(err, "backup rpc server failed, restarting")
-					time.Sleep(backoff)
+					t := time.NewTimer(backoff)
+					select {
+					case <-t.C:
+					case <-serveCtx.Done():
+						t.Stop()
+						return
+					}
 					backoff *= 2
 					if backoff > maxBackoff {
 						backoff = maxBackoff

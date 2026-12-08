@@ -502,6 +502,7 @@ func ExtJsUnmountAllHandler(app *application.Runtime) http.HandlerFunc {
 			return
 		}
 
+		ctx := context.WithoutCancel(r.Context())
 		sessions, err := snapshotmount.ListSessions()
 		if err != nil {
 			log.Error(err, "")
@@ -513,9 +514,11 @@ func ExtJsUnmountAllHandler(app *application.Runtime) http.HandlerFunc {
 			if s.Outpost != "" && s.ShareName != "" {
 				outpost.Detach(s.Outpost, s.ShareName)
 			}
-			if err := systemd.StopMountService(r.Context(), s.ServiceName()); err != nil {
+			sctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+			if err := systemd.StopMountService(sctx, s.ServiceName()); err != nil {
 				log.Error(err, "")
 			}
+			cancel()
 			if snapshotmount.IsMounted(s.MountPoint) {
 				if err := snapshotmount.UnmountPath(s.MountPoint); err != nil {
 					log.Error(err, "")
@@ -547,7 +550,9 @@ func ExtJsUnmountAllHandler(app *application.Runtime) http.HandlerFunc {
 			return
 		}
 
-		services, err := systemd.ListMountServices(r.Context())
+		sctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		services, err := systemd.ListMountServices(sctx)
+		cancel()
 		if err != nil {
 			respond.WriteErrorResponse(w, fmt.Errorf("list services: %w", err))
 			return
@@ -555,9 +560,11 @@ func ExtJsUnmountAllHandler(app *application.Runtime) http.HandlerFunc {
 		prefix := "pbs-plus-snapshot-mount-"
 		for _, svc := range services {
 			if strings.HasPrefix(svc, prefix) {
-				if err := systemd.StopMountService(r.Context(), svc); err != nil {
+				sctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+				if err := systemd.StopMountService(sctx, svc); err != nil {
 					log.Error(err, "")
 				}
+				cancel()
 			}
 		}
 

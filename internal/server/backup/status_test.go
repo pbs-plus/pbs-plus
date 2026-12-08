@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/pbs-plus/pbs-plus/internal/server/coredb"
+	"github.com/pbs-plus/pbs-plus/internal/server/jobrun"
 )
 
 func TestApplyWorkflowBounds(t *testing.T) {
@@ -25,7 +26,7 @@ func TestApplyWorkflowBounds(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			history := coredb.JobHistory{}
-			applyWorkflowBounds(&history, tt.start, tt.end, tt.succeeded)
+			jobrun.ApplyBounds(&history, tt.start, tt.end, tt.succeeded)
 			if history.LastRunStarttime != tt.start || history.LastRunEndtime != tt.end || history.Duration != tt.duration || history.LastSuccessfulEndtime != tt.successEnd {
 				t.Fatalf("history times = (%d, %d, %d, %d), want (%d, %d, %d, %d)", history.LastRunStarttime, history.LastRunEndtime, history.Duration, history.LastSuccessfulEndtime, tt.start, tt.end, tt.duration, tt.successEnd)
 			}

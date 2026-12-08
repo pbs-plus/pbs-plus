@@ -2,13 +2,8 @@ package sync
 
 import (
 	"fmt"
-	"os"
-	"runtime"
 	"sync"
-	"syscall"
-	"time"
 
-	"github.com/containers/winquit/pkg/winquit"
 	"github.com/fxamacker/cbor/v2"
 	"github.com/pbs-plus/pbs-plus/internal/agent/agentfs/fswire"
 	"github.com/pbs-plus/pbs-plus/internal/agent/allowedroots"
@@ -91,26 +86,7 @@ func RestoreCloseHandler(req *arpc.Request) (arpc.Response, error) {
 
 			"pid", pid, "id", reqData.RestoreID)
 
-		activePids.Del(reqData.RestoreID)
-		if runtime.GOOS == "windows" {
-			timeout := time.Second * 5
-			if err := winquit.QuitProcess(pid, timeout); err != nil {
-				log.Error(err,
-					"failed to send signal for graceful shutdown",
-					"jobID", reqData.RestoreID)
-
-			}
-		} else {
-			process, err := os.FindProcess(pid)
-			if err == nil {
-				if sigErr := process.Signal(syscall.SIGTERM); sigErr != nil {
-					log.Error(sigErr,
-						"failed to send SIGTERM",
-						"id", reqData.RestoreID)
-
-				}
-			}
-		}
+		stopJobProcess(reqData.RestoreID, pid)
 	} else {
 		log.Info("no pid found to kill for cleanup",
 			"id", reqData.RestoreID)

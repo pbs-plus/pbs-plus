@@ -31,6 +31,7 @@ func (z *ZFSSnapshotHandler) CreateSnapshot(jobID string, sourcePath string) (Sn
 		Path:        snapshotName,
 		TimeStarted: timeStarted,
 		SourcePath:  sourcePath,
+		Handler:     z,
 	}, nil
 }
 
