@@ -330,11 +330,17 @@ func TestTLSHybridGodebugOptOut(t *testing.T) {
 			if err != nil {
 				t.Fatalf("child case %s failed: %v\n%s", tc.name, err, out)
 			}
+			var curveLine string
 			for _, line := range strings.Split(string(out), "\n") {
 				if strings.Contains(line, "curve=") {
-					t.Logf("child case %s: %s", tc.name, strings.TrimSpace(line))
+					curveLine = strings.TrimSpace(line)
+					break
 				}
 			}
+			if curveLine == "" {
+				t.Fatalf("child case %s ran no handshake (no curve= line in output):\n%s", tc.name, out)
+			}
+			t.Logf("child case %s: %s", tc.name, curveLine)
 		})
 	}
 }
