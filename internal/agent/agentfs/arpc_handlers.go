@@ -159,6 +159,9 @@ func (s *Server) handleReadDir(req *arpc.Request) (resp arpc.Response, err error
 	fh.mu.Lock()
 	reader := fh.dirReader
 	fh.mu.Unlock()
+	if reader == nil {
+		return arpc.Response{}, os.ErrInvalid
+	}
 
 	encodedBatch, err := reader.NextBatch(req.Context, s.statFs.Bsize)
 	if err != nil {
