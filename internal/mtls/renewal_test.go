@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
@@ -361,5 +362,262 @@ func TestServerLeafNeedsRenewal(t *testing.T) {
 				t.Fatal("expected renewal")
 			}
 		})
+	}
+}
+
+func resetServerCertCache(t *testing.T) {
+	t.Helper()
+	t.Cleanup(func() {
+		currentTLSCert.Store(nil)
+		currentTLSCAs.Store(nil)
+		lastTLSTimestamp.Store(0)
+	})
+	currentTLSCert.Store(nil)
+	currentTLSCAs.Store(nil)
+	lastTLSTimestamp.Store(0)
+}
+
+func serverLeafDER(cert *tls.Certificate) []byte {
+	if cert == nil || len(cert.Certificate) == 0 {
+		return nil
+	}
+	return cert.Certificate[0]
+}
+
+func signClientLeaf(t *testing.T, caCertPath, caKeyPath string) *x509.Certificate {
+	t.Helper()
+	csrPEM, _, err := GenerateCSR("agent", 2048)
+	if err != nil {
+		t.Fatalf("GenerateCSR: %v", err)
+	}
+	leafPEM, err := SignCSR(mustReadFile(t, caCertPath), mustReadFile(t, caKeyPath), csrPEM, 365, []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth})
+	if err != nil {
+		t.Fatalf("SignCSR: %v", err)
+	}
+	leaf, err := ParseCertInfo(leafPEM)
+	if err != nil {
+		t.Fatalf("ParseCertInfo: %v", err)
+	}
+	return leaf
+}
+
+func clientLeafVerifies(leaf *x509.Certificate, roots *x509.CertPool) bool {
+	if roots == nil {
+		return false
+	}
+	_, err := leaf.Verify(x509.VerifyOptions{
+		Roots:     roots,
+		KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+	})
+	return err == nil
+}
+
+func moveFiles(t *testing.T, paths ...string) (restore func()) {
+	t.Helper()
+	restore = func() {
+		for _, p := range paths {
+			if fileExists(p + ".moved") {
+				if err := os.Rename(p+".moved", p); err != nil {
+					t.Error(err)
+				}
+			}
+		}
+	}
+	for _, p := range paths {
+		if err := os.Rename(p, p+".moved"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(restore)
+	return restore
+}
+
+func TestServerTLSCertsAreCachedUntilInvalidated(t *testing.T) {
+	resetServerCertCache(t)
+	dir := t.TempDir()
+	serverCert, serverKey, caCert, _, err := EnsureLocalCAAndServerCert(dir, "PBS Plus", "PBS Plus CA", 2048, 365)
+	if err != nil {
+		t.Fatalf("EnsureLocalCAAndServerCert: %v", err)
+	}
+	prevCa := filepath.Join(dir, "ca-prev.crt")
+	if _, err := BuildServerTLS(serverCert, serverKey, caCert, prevCa, nil, tls.RequireAndVerifyClientCert, true); err != nil {
+		t.Fatalf("BuildServerTLS: %v", err)
+	}
+	if lastTLSTimestamp.Load() == 0 {
+		t.Fatal("BuildServerTLS did not stamp the server cert cache")
+	}
+	cached, pool := getCurrentServerTLSCerts(serverCert, serverKey, caCert, prevCa)
+	if cached == nil || pool == nil {
+		t.Fatal("server certs not cached after BuildServerTLS")
+	}
+	leafDER := serverLeafDER(cached)
+	if !bytes.Equal(leafDER, readCertPEM(t, serverCert).Raw) {
+		t.Fatal("cached leaf differs from the leaf on disk")
+	}
+	stamp := lastTLSTimestamp.Load()
+
+	restore := moveFiles(t, serverCert, serverKey, caCert)
+	cached, pool = getCurrentServerTLSCerts(serverCert, serverKey, caCert, prevCa)
+	if serverLeafDER(cached) == nil || !bytes.Equal(serverLeafDER(cached), leafDER) || pool == nil {
+		t.Fatal("cached server certs were not served while the files are unavailable")
+	}
+	if lastTLSTimestamp.Load() != stamp {
+		t.Fatal("cache was reloaded although it is fresh")
+	}
+	restore()
+	if !fileExists(serverCert) {
+		t.Fatal("test files were not restored")
+	}
+
+	replaced := replaceServerLeaf(t, dir, serverCert, serverKey, 365, []string{"localhost"}, nil)
+	if bytes.Equal(replaced.Raw, leafDER) {
+		t.Fatal("test setup: replacement leaf is identical to the cached leaf")
+	}
+	cached, _ = getCurrentServerTLSCerts(serverCert, serverKey, caCert, prevCa)
+	if !bytes.Equal(serverLeafDER(cached), leafDER) {
+		t.Fatal("fresh cache picked up a new leaf without invalidation")
+	}
+
+	invalidateServerCertCache()
+	cached, pool = getCurrentServerTLSCerts(serverCert, serverKey, caCert, prevCa)
+	if cached == nil || !bytes.Equal(serverLeafDER(cached), replaced.Raw) {
+		t.Fatal("invalidated cache did not reload the new leaf")
+	}
+	if pool == nil || lastTLSTimestamp.Load() == 0 {
+		t.Fatal("reload did not refresh the pool and the timestamp")
+	}
+}
+
+func TestServerTLSCertsKeepLastGoodCopyWhenReloadFails(t *testing.T) {
+	resetServerCertCache(t)
+	dir := t.TempDir()
+	serverCert, serverKey, caCert, _, err := EnsureLocalCAAndServerCert(dir, "PBS Plus", "PBS Plus CA", 2048, 365)
+	if err != nil {
+		t.Fatalf("EnsureLocalCAAndServerCert: %v", err)
+	}
+	prevCa := filepath.Join(dir, "ca-prev.crt")
+	if _, err := BuildServerTLS(serverCert, serverKey, caCert, prevCa, nil, tls.RequireAndVerifyClientCert, true); err != nil {
+		t.Fatalf("BuildServerTLS: %v", err)
+	}
+	leafDER := serverLeafDER(currentTLSCert.Load())
+	pool := currentTLSCAs.Load()
+
+	moveFiles(t, serverCert, serverKey, caCert)
+	invalidateServerCertCache()
+	cached, reloaded := getCurrentServerTLSCerts(serverCert, serverKey, caCert, prevCa)
+	if !bytes.Equal(serverLeafDER(cached), leafDER) || reloaded != pool {
+		t.Fatal("failed reload must keep serving the last good server certs")
+	}
+	if lastTLSTimestamp.Load() != 0 {
+		t.Fatal("failed reload must leave the cache invalidated for the next handshake")
+	}
+}
+
+func TestServerTLSCertsReloadAfterCARotation(t *testing.T) {
+	resetServerCertCache(t)
+	dir := t.TempDir()
+	serverCert, serverKey, caCert, _, err := EnsureLocalCAAndServerCert(dir, "PBS Plus", "PBS Plus CA", 2048, 365)
+	if err != nil {
+		t.Fatalf("EnsureLocalCAAndServerCert: %v", err)
+	}
+	prevCa := filepath.Join(dir, "ca-prev.crt")
+	if _, err := BuildServerTLS(serverCert, serverKey, caCert, prevCa, nil, tls.RequireAndVerifyClientCert, true); err != nil {
+		t.Fatalf("BuildServerTLS: %v", err)
+	}
+	oldCA := readCertPEM(t, caCert)
+	_, pool := getCurrentServerTLSCerts(serverCert, serverKey, caCert, prevCa)
+	if !clientLeafVerifies(signClientLeaf(t, caCert, filepath.Join(dir, "ca.key")), pool) {
+		t.Fatal("pool must trust client leaves signed by the active CA")
+	}
+
+	now := time.Now()
+	expiringDir := t.TempDir()
+	expiring, expiringKey := writeCAWithWindow(t, expiringDir, now.Add(-time.Hour), now.Add(10*24*time.Hour))
+	if err := writePEM(caCert, "CERTIFICATE", expiring.Raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := writePEM(filepath.Join(dir, "ca.key"), "RSA PRIVATE KEY", x509.MarshalPKCS1PrivateKey(expiringKey), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, _, err := EnsureLocalCAAndServerCert(dir, "PBS Plus", "PBS Plus CA", 2048, 365); err != nil {
+		t.Fatalf("CA rotation failed: %v", err)
+	}
+	newCA := readCertPEM(t, caCert)
+	if newCA.Equal(expiring) || newCA.Equal(oldCA) {
+		t.Fatal("CA was not rotated")
+	}
+	if !readCertPEM(t, prevCa).Equal(expiring) {
+		t.Fatal("ca-prev.crt does not hold the CA that was active before the rotation")
+	}
+	newLeaf := signClientLeaf(t, caCert, filepath.Join(dir, "ca.key"))
+	prevLeaf := signClientLeaf(t, prevCa, filepath.Join(dir, "ca-prev.key"))
+
+	_, stale := getCurrentServerTLSCerts(serverCert, serverKey, caCert, prevCa)
+	if clientLeafVerifies(newLeaf, stale) {
+		t.Fatal("client leaf signed by the new CA must not verify against the stale pool")
+	}
+
+	invalidateServerCertCache()
+	cached, reloaded := getCurrentServerTLSCerts(serverCert, serverKey, caCert, prevCa)
+	if cached == nil || reloaded == nil {
+		t.Fatal("server certs not reloaded after invalidation")
+	}
+	if !clientLeafVerifies(newLeaf, reloaded) {
+		t.Fatal("reloaded pool does not trust client leaves signed by the new CA")
+	}
+	if !clientLeafVerifies(prevLeaf, reloaded) {
+		t.Fatal("reloaded pool does not trust client leaves signed by the previous CA")
+	}
+	served, err := x509.ParseCertificate(serverLeafDER(cached))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := served.CheckSignatureFrom(newCA); err != nil {
+		t.Fatalf("reloaded server leaf is not signed by the new CA: %v", err)
+	}
+}
+
+func TestGetConfigForClientRejectsMissingCerts(t *testing.T) {
+	resetServerCertCache(t)
+	dir := t.TempDir()
+	serverCert, serverKey, caCert, _, err := EnsureLocalCAAndServerCert(dir, "PBS Plus", "PBS Plus CA", 2048, 365)
+	if err != nil {
+		t.Fatalf("EnsureLocalCAAndServerCert: %v", err)
+	}
+	tlsCfg, err := BuildServerTLS(serverCert, serverKey, caCert, "", nil, tls.RequireAndVerifyClientCert, true)
+	if err != nil {
+		t.Fatalf("BuildServerTLS: %v", err)
+	}
+	cfg, err := tlsCfg.GetConfigForClient(&tls.ClientHelloInfo{})
+	if err != nil {
+		t.Fatalf("GetConfigForClient: %v", err)
+	}
+	if cfg == nil || len(cfg.Certificates) != 1 || cfg.ClientCAs == nil || cfg.ClientAuth != tls.RequireAndVerifyClientCert {
+		t.Fatal("GetConfigForClient returned an incomplete config")
+	}
+	if !bytes.Equal(serverLeafDER(&cfg.Certificates[0]), readCertPEM(t, serverCert).Raw) {
+		t.Fatal("GetConfigForClient served a different leaf")
+	}
+
+	moveFiles(t, serverCert, serverKey, caCert)
+	invalidateServerCertCache()
+	currentTLSCert.Store(nil)
+	currentTLSCAs.Store(nil)
+	cfg, err = tlsCfg.GetConfigForClient(&tls.ClientHelloInfo{})
+	if err == nil {
+		t.Fatal("GetConfigForClient must fail when no server certs could be loaded")
+	}
+	if cfg != nil {
+		t.Fatal("GetConfigForClient returned a config despite the error")
+	}
+	if !strings.Contains(err.Error(), "not loaded") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	currentTLSCert.Store(nil)
+	lastTLSTimestamp.Store(time.Now().Unix())
+	cfg, err = tlsCfg.GetConfigForClient(&tls.ClientHelloInfo{})
+	if err == nil || cfg != nil {
+		t.Fatal("a nil cached cert must fail GetConfigForClient instead of panicking")
 	}
 }

@@ -35,7 +35,12 @@ func updateServerCurrentCerts(serverCertFile, serverKeyFile, caFile, prevCaFile 
 	}
 	currentTLSCert.Store(cert)
 	currentTLSCAs.Store(pool)
+	lastTLSTimestamp.Store(time.Now().Unix())
 	return nil
+}
+
+func invalidateServerCertCache() {
+	lastTLSTimestamp.Store(0)
 }
 
 func loadServerCerts(serverCertFile, serverKeyFile, caFile, prevCaFile string) (*tls.Certificate, *x509.CertPool, error) {
@@ -222,6 +227,9 @@ func BuildServerTLS(serverCertFile, serverKeyFile, caFile, prevCaFile string, ne
 	return &tls.Config{
 		GetConfigForClient: func(_ *tls.ClientHelloInfo) (*tls.Config, error) {
 			currentCerts, currentCAs := getCurrentServerTLSCerts(serverCertFile, serverKeyFile, caFile, prevCaFile)
+			if currentCerts == nil || currentCAs == nil {
+				return nil, errors.New("mtls: server certificates not loaded")
+			}
 			tlsVers := tls.VersionTLS13
 			if !isArpc {
 				tlsVers = tls.VersionTLS12
