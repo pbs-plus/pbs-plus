@@ -142,8 +142,12 @@ func TestCheckNowDeferredWhileJobsActiveAndResumesOnIdle(t *testing.T) {
 		t.Fatal("timed out waiting for deferred update after ReleaseJob")
 	}
 
-	if up.deferred.Load() {
-		t.Fatal("expected deferred flag cleared after update applied")
+	deadline := time.Now().Add(3 * time.Second)
+	for up.deferred.Load() {
+		if time.Now().After(deadline) {
+			t.Fatal("expected deferred flag cleared after update applied")
+		}
+		time.Sleep(time.Millisecond)
 	}
 }
 
