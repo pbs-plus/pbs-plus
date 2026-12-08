@@ -62,14 +62,15 @@ func (bs *RestoreStore) StartRestore(jobID string) error {
 }
 
 func (bs *RestoreStore) EndRestore(jobID string) error {
-	hasActive, err := bs.HasActiveRestores()
-	if err == nil && !hasActive {
+	var remaining int
+	err := bs.updateSessions(func(sessions map[string]*RestoreSessionData) {
+		delete(sessions, jobID)
+		remaining = len(sessions)
+	})
+	if err == nil && remaining == 0 {
 		disableWakeLock()
 	}
-
-	return bs.updateSessions(func(sessions map[string]*RestoreSessionData) {
-		delete(sessions, jobID)
-	})
+	return err
 }
 
 func (bs *RestoreStore) HasActiveRestoreForJob(job string) (bool, error) {

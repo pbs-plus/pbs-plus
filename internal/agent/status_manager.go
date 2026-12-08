@@ -62,14 +62,15 @@ func (bs *BackupStore) StartBackup(jobID string) error {
 }
 
 func (bs *BackupStore) EndBackup(jobID string) error {
-	hasActive, err := bs.HasActiveBackups()
-	if err == nil && !hasActive {
+	var remaining int
+	err := bs.updateSessions(func(sessions map[string]*BackupSessionData) {
+		delete(sessions, jobID)
+		remaining = len(sessions)
+	})
+	if err == nil && remaining == 0 {
 		disableWakeLock()
 	}
-
-	return bs.updateSessions(func(sessions map[string]*BackupSessionData) {
-		delete(sessions, jobID)
-	})
+	return err
 }
 
 func (bs *BackupStore) HasActiveBackupForJob(job string) (bool, error) {
