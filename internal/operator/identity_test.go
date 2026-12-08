@@ -1,16 +1,21 @@
 package operator
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
+	"sync"
 	"testing"
 
 	"github.com/pbs-plus/pbs-plus/internal/agent/agentfs/fswire"
@@ -200,6 +205,206 @@ func TestIdentityManagerBootstrapPersistReloadAndSync(t *testing.T) {
 	}
 	if leaf.Subject.CommonName != "renamed-k8s" {
 		t.Fatalf("stored cert CN = %q, want renamed-k8s", leaf.Subject.CommonName)
+	}
+}
+
+func generateTestCA(t *testing.T, commonName string) (certPEM, keyPEM []byte) {
+	t.Helper()
+	certPath, keyPath, err := mtls.EnsureLocalCA(t.TempDir(), "PBS Test", commonName, 2048, 365)
+	if err != nil {
+		t.Fatalf("generate CA %q: %v", commonName, err)
+	}
+	return mustReadFile(t, certPath), mustReadFile(t, keyPath)
+}
+
+func TestIdentityManagerRenewValidatesCredentialsAndKeepsLegacyCA(t *testing.T) {
+	legacyCAPEM, legacyKeyPEM := generateTestCA(t, "Legacy CA")
+	newCAPEM, newKeyPEM := generateTestCA(t, "New CA")
+
+	caDir := t.TempDir()
+	currentCertPath, currentKeyPath, err := mtls.EnsureLocalCA(caDir, "PBS Test", "Current CA", 2048, 365)
+	if err != nil {
+		t.Fatal(err)
+	}
+	currentCAPEM := mustReadFile(t, currentCertPath)
+	currentKeyPEM := mustReadFile(t, currentKeyPath)
+	srvCertPath, srvKeyPath, err := mtls.EnsureServerCertUsingExistingCA(caDir, "PBS Test", 2048, 365, currentCertPath, currentKeyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prevCAPath := filepath.Join(caDir, "prev-ca.crt")
+	if err := os.WriteFile(prevCAPath, bytes.Join([][]byte{legacyCAPEM, newCAPEM}, nil), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	serverTLS, err := mtls.BuildServerTLS(srvCertPath, srvKeyPath, currentCertPath, prevCAPath, nil, tls.VerifyClientCertIfGiven, false)
+	if err != nil {
+		t.Fatalf("build server TLS: %v", err)
+	}
+
+	clientAuth := []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}
+	var signerMu sync.Mutex
+	signerCAPEM, signerKeyPEM := currentCAPEM, currentKeyPEM
+	renewDefect := ""
+	setSigner := func(caPEM, keyPEM []byte) {
+		signerMu.Lock()
+		signerCAPEM, signerKeyPEM = caPEM, keyPEM
+		signerMu.Unlock()
+	}
+	setRenewDefect := func(defect string) {
+		signerMu.Lock()
+		renewDefect = defect
+		signerMu.Unlock()
+	}
+
+	sign := func(w http.ResponseWriter, r *http.Request) {
+		var req bootstrapRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		csrPEM, err := base64.StdEncoding.DecodeString(req.CSR)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		signerMu.Lock()
+		caPEM, keyPEM, defect := signerCAPEM, signerKeyPEM, renewDefect
+		signerMu.Unlock()
+		returnedCAPEM := caPEM
+
+		isRenew := r.URL.Path == "/plus/agent/renew"
+		if isRenew && defect == "mismatch" {
+			if csrPEM, _, err = mtls.GenerateCSR(req.Hostname, 2048); err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+		}
+		if isRenew && defect == "foreign" {
+			caPEM, keyPEM = legacyCAPEM, legacyKeyPEM
+		}
+
+		signed, err := mtls.SignCSR(caPEM, keyPEM, csrPEM, 365, clientAuth)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		certPEM := signed
+		if isRenew && defect == "garbage" {
+			certPEM = []byte("not a certificate")
+		}
+		_ = json.NewEncoder(w).Encode(bootstrapResponse{
+			Cert: base64.StdEncoding.EncodeToString(certPEM),
+			CA:   base64.StdEncoding.EncodeToString(returnedCAPEM),
+		})
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/plus/agent/bootstrap", sign)
+	mux.HandleFunc("/plus/agent/renew", sign)
+	mux.HandleFunc("/api2/json/d2d/target/agent", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"success":true}`))
+	})
+
+	srv := httptest.NewUnstartedServer(mux)
+	srv.TLS = serverTLS
+	srv.StartTLS()
+	defer srv.Close()
+
+	host, port, err := net.SplitHostPort(srv.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs := fake.NewSimpleClientset(&corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "pbs-plus-bootstrap",
+			Namespace: "pbs-plus-operator",
+		},
+		Data: map[string][]byte{
+			secretKeyServerURL:    []byte("https://" + host + ":8008"),
+			secretKeyBootstrapTok: []byte("test-token"),
+		},
+	})
+	idMgr := NewIdentityManager(IdentityConfig{
+		Clientset:         cs,
+		OperatorNamespace: "pbs-plus-operator",
+		ClusterName:       "prod-k8s",
+		AgentAPIPort:      ":" + port,
+		Version:           "v1.0.0-test",
+	})
+
+	ctx := context.Background()
+	if err := idMgr.EnsureReady(ctx); err != nil {
+		t.Fatalf("EnsureReady bootstrap failed: %v", err)
+	}
+	idMgr.mu.Lock()
+	idMgr.legacyCAPEM = legacyCAPEM
+	idMgr.mu.Unlock()
+
+	checkIdentity := func(step string, wantCAPEM, wantLegacyCAPEM []byte) {
+		t.Helper()
+		idMgr.mu.RLock()
+		certPEM, keyPEM, caPEM, legacyPEM := idMgr.certPEM, idMgr.keyPEM, idMgr.caPEM, idMgr.legacyCAPEM
+		idMgr.mu.RUnlock()
+		if !bytes.Equal(caPEM, wantCAPEM) {
+			t.Fatalf("%s: active CA does not match the expected one", step)
+		}
+		if !bytes.Equal(legacyPEM, wantLegacyCAPEM) {
+			t.Fatalf("%s: legacy CA does not match the expected one", step)
+		}
+		if err := mtls.ValidateClientCredentials(certPEM, keyPEM, caPEM); err != nil {
+			t.Fatalf("%s: stored credentials invalid: %v", step, err)
+		}
+		secret, err := cs.CoreV1().Secrets("pbs-plus-operator").Get(ctx, "pbs-plus-operator-certs", metav1.GetOptions{})
+		if err != nil {
+			t.Fatalf("%s: read cert secret: %v", step, err)
+		}
+		if !bytes.Equal(secret.Data[certKeyCA], caPEM) || !bytes.Equal(secret.Data[certKeyLegacyCA], legacyPEM) ||
+			!bytes.Equal(secret.Data[certKeyCert], certPEM) || !bytes.Equal(secret.Data[certKeyPrivate], keyPEM) {
+			t.Fatalf("%s: persisted secret does not match in-memory identity", step)
+		}
+	}
+
+	bootstrappedCert := bytes.Clone(idMgr.certPEM)
+	if err := idMgr.renew(ctx, nil); err != nil {
+		t.Fatalf("leaf-only renewal failed: %v", err)
+	}
+	if bytes.Equal(idMgr.certPEM, bootstrappedCert) {
+		t.Fatal("leaf-only renewal must issue a new leaf certificate")
+	}
+	checkIdentity("leaf-only renewal", currentCAPEM, legacyCAPEM)
+
+	setSigner(newCAPEM, newKeyPEM)
+	if err := idMgr.renew(ctx, nil); err != nil {
+		t.Fatalf("CA rotation renewal failed: %v", err)
+	}
+	checkIdentity("CA rotation", newCAPEM, currentCAPEM)
+	if err := idMgr.SyncTargets(ctx, nil); err != nil {
+		t.Fatalf("SyncTargets after CA rotation failed: %v", err)
+	}
+
+	idMgr.mu.RLock()
+	certPEM, keyPEM := idMgr.certPEM, idMgr.keyPEM
+	idMgr.mu.RUnlock()
+	for _, defect := range []string{"mismatch", "garbage", "foreign"} {
+		setRenewDefect(defect)
+		err := idMgr.renew(ctx, nil)
+		if err == nil {
+			t.Fatalf("%s: renew must reject credentials with a %s defect", defect, defect)
+		}
+		if defect == "foreign" == errors.Is(err, mtls.ErrKeyPairMismatch) {
+			t.Fatalf("%s: unexpected renew error: %v", defect, err)
+		}
+		checkIdentity(defect, newCAPEM, currentCAPEM)
+		idMgr.mu.RLock()
+		sameLeaf := bytes.Equal(idMgr.certPEM, certPEM) && bytes.Equal(idMgr.keyPEM, keyPEM)
+		idMgr.mu.RUnlock()
+		if !sameLeaf {
+			t.Fatalf("%s: rejected renewal must not replace the stored leaf or key", defect)
+		}
+	}
+	setRenewDefect("")
+	if err := idMgr.SyncTargets(ctx, nil); err != nil {
+		t.Fatalf("previous identity must remain usable after rejected renewals: %v", err)
 	}
 }
 
