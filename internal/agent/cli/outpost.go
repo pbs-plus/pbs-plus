@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"bufio"
 	"context"
 	"encoding/base64"
 	"errors"
@@ -200,15 +199,17 @@ func ExecOutpost(name, listenAddr string) (*exec.Cmd, error) {
 	}
 	log.Info("outpost: child process started", "outpost", name, "pid", cmd.Process.Pid)
 	go func() {
-		scanner := bufio.NewScanner(stdout)
-		for scanner.Scan() {
-			log.Info(scanner.Text(), "forked", true, "outpost", name)
+		if err := relayLines(stdout, func(line string) {
+			log.Info(line, "forked", true, "outpost", name)
+		}); err != nil {
+			log.Error(err, "outpost: stdout reader stopped", "forked", true, "outpost", name)
 		}
 	}()
 	go func() {
-		scanner := bufio.NewScanner(stderr)
-		for scanner.Scan() {
-			log.Error(errors.New(scanner.Text()), "", "forked", true, "outpost", name)
+		if err := relayLines(stderr, func(line string) {
+			log.Error(errors.New(line), "", "forked", true, "outpost", name)
+		}); err != nil {
+			log.Error(err, "outpost: stderr reader stopped", "forked", true, "outpost", name)
 		}
 	}()
 	return cmd, nil
