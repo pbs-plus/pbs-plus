@@ -171,7 +171,7 @@ run_pair() {
   if ! wait_ready "$srv_err" "$srv_pid"; then
     kill "$srv_pid" 2>/dev/null || true
     wait "$srv_pid" 2>/dev/null || true
-    ROWS+=("$(printf '%-10s %-5s %-20s %-16s %-9s %-5s %s' "$tag" "$proto" "$pair" "-" "-" "FAIL" "server not ready: $(tail -c 200 "$srv_out" | tr '\n' ' ')")")
+    ROWS+=("$(printf '%-10s %-5s %-20s %-16s %-9s %-5s %s' "$tag" "$proto" "$pair" "-" "-" "FAIL" "server not ready: $(tail -c 200 "$srv_err" | tr '\n' ' ')")")
     FAILS=$((FAILS + 1))
     return 0
   fi
@@ -277,13 +277,13 @@ say ""
 for tag in "${TAGS[@]}"; do
   [ -n "${OLDBIN[$tag]+x}" ] || continue
   for proto in tcp quic; do
-    run_pair "${OLDBIN[$tag]}" "$NEW" "$proto" "$tag" "old->new" info ""
-    run_pair "$NEW" "${OLDBIN[$tag]}" "$proto" "$tag" "new->old" info ""
+    run_pair "${OLDBIN[$tag]}" "$NEW" "$proto" "$tag" "old srv/new cli" info ""
+    run_pair "$NEW" "${OLDBIN[$tag]}" "$proto" "$tag" "new srv/old cli" info ""
   done
 done
 for proto in tcp quic; do
-  run_pair "$NEW" "$NEW" "$proto" "new" "new->new" hybrid ""
-  run_pair "$NEW" "$NEW" "$proto" "new" "new->new godebug" classical "$HYBRID_GODEBUG"
+  run_pair "$NEW" "$NEW" "$proto" "new" "new/new" hybrid ""
+  run_pair "$NEW" "$NEW" "$proto" "new" "new/new godebug" classical "$HYBRID_GODEBUG"
 done
 
 say ""
