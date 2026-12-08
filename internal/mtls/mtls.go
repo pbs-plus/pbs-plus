@@ -172,6 +172,9 @@ func SignCSR(caCertPEM, caKeyPEM, csrPEM []byte, validDays int, extKeyUsages []x
 		DNSNames:     csrObj.DNSNames,
 		IPAddresses:  csrObj.IPAddresses,
 	}
+	if tpl.NotAfter.After(caCert.NotAfter) {
+		tpl.NotAfter = caCert.NotAfter
+	}
 
 	der, err := x509.CreateCertificate(rand.Reader, tpl, caCert, csrObj.PublicKey, caKey)
 	if err != nil {
@@ -650,6 +653,9 @@ func signLeaf(ca *x509.Certificate, caKey *rsa.PrivateKey, pub any, subj pkix.Na
 		ExtKeyUsage:  eku,
 		DNSNames:     dns,
 		IPAddresses:  ips,
+	}
+	if tpl.NotAfter.After(ca.NotAfter) {
+		tpl.NotAfter = ca.NotAfter
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tpl, ca, pub, caKey)
 	if err != nil {
