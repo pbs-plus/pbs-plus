@@ -71,6 +71,8 @@ type Server struct {
 	wg           sync.WaitGroup
 }
 
+const arpcQuicShutdownGrace = 5 * time.Second
+
 func adoptOrListenTCP(inherited *reload.Inherited, name, addr string) (*net.TCPListener, error) {
 	if inherited != nil {
 		if ln := inherited.TakeTCP(name); ln != nil {
@@ -353,14 +355,14 @@ func (s *Server) configureAgentsExpect() {
 			return false
 		}
 
-		trustedCert, err := s.Store.CoreDB.LoadAgentHostCert(id)
+		trustedCerts, err := s.Store.CoreDB.LoadAgentHostCerts(id)
 		if err != nil {
 			log.Error(err, "client unauthorized", "id", id)
 			return false
 		}
 
 		for _, cert := range certs {
-			if cert.Equal(trustedCert) {
+			if certMatchesAny(cert, trustedCerts) {
 				log.Debug("client authorized", "id", id)
 				return true
 			}
@@ -505,6 +507,15 @@ func (s *Server) DupTCPListeners() (map[string]*os.File, error) {
 	return fds, nil
 }
 
+func (s *Server) quicServed() <-chan struct{} {
+	ch := make(chan struct{})
+	go func() {
+		s.arpcQuicWg.Wait()
+		close(ch)
+	}()
+	return ch
+}
+
 // SuspendARPCQuic duplicates the UDP QUIC socket and stops the local QUIC
 // server so a replacement process can bind and handle QUIC packets without losing
 // the socket, returning the duplicated file descriptor for handoff or rollback.
@@ -534,18 +545,7 @@ func (s *Server) SuspendARPCQuic() (*os.File, error) {
 	s.arpcQuicTransport = nil
 	s.arpcQuicMu.Unlock()
 
-	if cancel != nil {
-		cancel()
-	}
-	if listener != nil {
-		_ = listener.Close()
-	}
-	if transport != nil {
-		_ = arpc.CloseQuicTransport(transport)
-	} else {
-		_ = conn.Close()
-	}
-	s.arpcQuicWg.Wait()
+	arpc.ShutdownQuicServer(cancel, listener, transport, conn, s.quicServed(), arpcQuicShutdownGrace)
 	return udpFile, nil
 }
 
@@ -622,18 +622,7 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	s.arpcQuicConn = nil
 	s.arpcQuicMu.Unlock()
 
-	if qCancel != nil {
-		qCancel()
-	}
-	if qLn != nil {
-		_ = qLn.Close()
-	}
-	if qTransport != nil {
-		_ = arpc.CloseQuicTransport(qTransport)
-	} else if qConn != nil {
-		_ = qConn.Close()
-	}
-	s.arpcQuicWg.Wait()
+	arpc.ShutdownQuicServer(qCancel, qLn, qTransport, qConn, s.quicServed(), arpcQuicShutdownGrace)
 
 	log.Info("shutting down HTTP servers")
 	return s.StopAcceptingForDrain(ctx)

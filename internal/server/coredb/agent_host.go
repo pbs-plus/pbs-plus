@@ -209,13 +209,20 @@ func (db *Store) GetAgentHostAuth(hostname string) (string, error) {
 	return fromNullString(auth), nil
 }
 
-func (db *Store) LoadAgentHostCert(hostname string) (*x509.Certificate, error) {
-	authValue, err := db.GetAgentHostAuth(hostname)
+func (db *Store) GetAgentHostAuths(hostname string) (string, string, error) {
+	row, err := db.readQueries.GetAgentHostAuths(db.ctx, hostname)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", ErrAgentHostNotFound
+	}
 	if err != nil {
-		return nil, fmt.Errorf("failed to get auth values for hostname %s: %w", hostname, err)
+		return "", "", fmt.Errorf("GetAgentHostAuths: error fetching auth: %w", err)
 	}
 
-	decodedCert, err := base64.StdEncoding.DecodeString(authValue)
+	return fromNullString(row.Auth), fromNullString(row.PrevAuth), nil
+}
+
+func ParseAgentAuthCert(value string) (*x509.Certificate, error) {
+	decodedCert, err := base64.StdEncoding.DecodeString(value)
 	if err != nil {
 		return nil, fmt.Errorf("auth: failed to decode certificate: %w", err)
 	}
@@ -227,11 +234,6 @@ func (db *Store) LoadAgentHostCert(hostname string) (*x509.Certificate, error) {
 			return nil, fmt.Errorf("auth: failed to parse PEM certificate: %w", err)
 		}
 
-		now := time.Now()
-		if now.Before(cert.NotBefore) || now.After(cert.NotAfter) {
-			return nil, fmt.Errorf("certificate for hostname %s is expired or not yet valid", hostname)
-		}
-
 		return cert, nil
 	}
 
@@ -240,10 +242,149 @@ func (db *Store) LoadAgentHostCert(hostname string) (*x509.Certificate, error) {
 		return nil, fmt.Errorf("auth: failed to parse raw certificate: %w", err)
 	}
 
-	now := time.Now()
-	if now.Before(cert.NotBefore) || now.After(cert.NotAfter) {
+	return cert, nil
+}
+
+func certCurrentlyValid(cert *x509.Certificate, now time.Time) bool {
+	return !now.Before(cert.NotBefore) && !now.After(cert.NotAfter)
+}
+
+func (db *Store) LoadAgentHostCert(hostname string) (*x509.Certificate, error) {
+	authValue, err := db.GetAgentHostAuth(hostname)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get auth values for hostname %s: %w", hostname, err)
+	}
+
+	cert, err := ParseAgentAuthCert(authValue)
+	if err != nil {
+		return nil, err
+	}
+
+	if !certCurrentlyValid(cert, time.Now()) {
 		return nil, fmt.Errorf("certificate for hostname %s is expired or not yet valid", hostname)
 	}
 
 	return cert, nil
+}
+
+func (db *Store) LoadAgentHostCerts(hostname string) ([]*x509.Certificate, error) {
+	authValue, prevAuthValue, err := db.GetAgentHostAuths(hostname)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get auth values for hostname %s: %w", hostname, err)
+	}
+
+	now := time.Now()
+	certs := make([]*x509.Certificate, 0, 2)
+	for _, value := range []string{authValue, prevAuthValue} {
+		if value == "" {
+			continue
+		}
+		cert, err := ParseAgentAuthCert(value)
+		if err != nil {
+			continue
+		}
+		if !certCurrentlyValid(cert, now) {
+			continue
+		}
+		certs = append(certs, cert)
+	}
+
+	if len(certs) == 0 {
+		return nil, fmt.Errorf("no valid certificate pinned for hostname %s", hostname)
+	}
+
+	return certs, nil
+}
+
+func (db *Store) RotateAgentHostAuth(tx *Transaction, host AgentHost, prevAuth string) (err error) {
+	var commitNeeded bool = false
+	q := db.queries
+
+	if tx == nil {
+		tx, err = db.NewTransaction()
+		if err != nil {
+			return fmt.Errorf("RotateAgentHostAuth: failed to begin transaction: %w", err)
+		}
+		defer func() {
+			if p := recover(); p != nil {
+				if err := tx.Rollback(); err != nil {
+					log.Error(err, "")
+				}
+				panic(p)
+			} else if err != nil {
+				if rbErr := tx.Rollback(); rbErr != nil && !errors.Is(rbErr, sql.ErrTxDone) {
+					log.Error(fmt.Errorf("RotateAgentHostAuth: failed to rollback transaction: %w", rbErr), "")
+				}
+			} else if commitNeeded {
+				if cErr := tx.Commit(); cErr != nil {
+					err = fmt.Errorf("RotateAgentHostAuth: failed to commit transaction: %w", cErr)
+					log.Error(err, "")
+				}
+			} else {
+				if rbErr := tx.Rollback(); rbErr != nil && !errors.Is(rbErr, sql.ErrTxDone) {
+					log.Error(fmt.Errorf("RotateAgentHostAuth: failed to rollback transaction: %w", rbErr), "")
+				}
+			}
+		}()
+	}
+	q = db.queries.WithTx(tx.Tx)
+
+	err = q.RotateAgentHostAuth(db.ctx, corequery.RotateAgentHostAuthParams{
+		Ip:        host.IP,
+		Auth:      toNullString(host.Auth),
+		PrevAuth:  toNullString(prevAuth),
+		TokenUsed: toNullString(host.TokenUsed),
+		Os:        host.OperatingSystem,
+		Name:      host.Name,
+	})
+
+	if err != nil {
+		return fmt.Errorf("RotateAgentHostAuth: error rotating agent host auth: %w", err)
+	}
+
+	commitNeeded = true
+	return nil
+}
+
+func (db *Store) ClearAgentHostPrevAuth(tx *Transaction, name string) (err error) {
+	var commitNeeded bool = false
+	q := db.queries
+
+	if tx == nil {
+		tx, err = db.NewTransaction()
+		if err != nil {
+			return fmt.Errorf("ClearAgentHostPrevAuth: failed to begin transaction: %w", err)
+		}
+		defer func() {
+			if p := recover(); p != nil {
+				if err := tx.Rollback(); err != nil {
+					log.Error(err, "")
+				}
+				panic(p)
+			} else if err != nil {
+				if rbErr := tx.Rollback(); rbErr != nil && !errors.Is(rbErr, sql.ErrTxDone) {
+					log.Error(fmt.Errorf("ClearAgentHostPrevAuth: failed to rollback transaction: %w", rbErr), "")
+				}
+			} else if commitNeeded {
+				if cErr := tx.Commit(); cErr != nil {
+					err = fmt.Errorf("ClearAgentHostPrevAuth: failed to commit transaction: %w", cErr)
+					log.Error(err, "")
+				}
+			} else {
+				if rbErr := tx.Rollback(); rbErr != nil && !errors.Is(rbErr, sql.ErrTxDone) {
+					log.Error(fmt.Errorf("ClearAgentHostPrevAuth: failed to rollback transaction: %w", rbErr), "")
+				}
+			}
+		}()
+	}
+	q = db.queries.WithTx(tx.Tx)
+
+	err = q.ClearAgentHostPrevAuth(db.ctx, name)
+
+	if err != nil {
+		return fmt.Errorf("ClearAgentHostPrevAuth: error clearing previous agent host auth: %w", err)
+	}
+
+	commitNeeded = true
+	return nil
 }

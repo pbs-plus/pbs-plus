@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"runtime"
@@ -24,6 +25,8 @@ var (
 	cacheExpiry    time.Time
 	cacheTTL       = 30 * time.Minute
 )
+
+var authEntryKeys = [...]string{"LegacyServerCA", "ServerCA", "Priv", "Cert"}
 
 func GetTLSConfig() (*tls.Config, error) {
 	tlsConfigMutex.RLock()
@@ -106,6 +109,11 @@ func RenewCertificateIfExpiring() error {
 		return fmt.Errorf("RenewCertificateIfExpiring: failed to retrieve certificate - %w", err)
 	}
 
+	privReg, err := registry.GetEntry(registry.AUTH, "Priv", true)
+	if err != nil {
+		return fmt.Errorf("RenewCertificateIfExpiring: failed to retrieve private key - %w", err)
+	}
+
 	serverCAReg, err := registry.GetEntry(registry.AUTH, "ServerCA", true)
 	if err != nil {
 		return fmt.Errorf("RenewCertificateIfExpiring: failed to retrieve server CA - %w", err)
@@ -129,17 +137,37 @@ func RenewCertificateIfExpiring() error {
 	timeUntilExpiry := time.Until(cert.NotAfter)
 	caTimeUntilExpiry := time.Until(serverCA.NotAfter)
 
-	switch {
-	case cert.NotAfter.Before(now) || serverCA.NotAfter.Before(now):
+	if cert.NotAfter.Before(now) || serverCA.NotAfter.Before(now) {
 		clearAuthEntries()
 		return fmt.Errorf("certificate has expired, agent needs to be bootstrapped again")
-	case timeUntilExpiry < renewalWindow || caTimeUntilExpiry < renewalWindow:
+	}
+
+	var legacyPEM []byte
+	if legacyReg, lErr := registry.GetEntry(registry.AUTH, "LegacyServerCA", true); lErr == nil && legacyReg != nil {
+		if _, pErr := mtls.ParseCertInfo([]byte(legacyReg.Value)); pErr == nil {
+			legacyPEM = []byte(legacyReg.Value)
+		} else {
+			log.Error(pErr, "RenewCertificateIfExpiring: ignoring unparsable legacy server CA entry")
+		}
+	}
+
+	if err := mtls.ValidateClientCredentials([]byte(certReg.Value), []byte(privReg.Value), []byte(serverCAReg.Value), legacyPEM); err != nil {
+		if errors.Is(err, mtls.ErrKeyPairMismatch) {
+			log.Error(err, "RenewCertificateIfExpiring: stored certificate and key do not match, clearing for re-bootstrap")
+			clearAuthEntries()
+			return fmt.Errorf("RenewCertificateIfExpiring: stored certificate and key do not match, cleared for re-bootstrap - %w", err)
+		}
+		log.Error(err, "RenewCertificateIfExpiring: stored credentials are invalid, renewing")
+		return renewCertificate()
+	}
+
+	if timeUntilExpiry < renewalWindow || caTimeUntilExpiry < renewalWindow {
 		log.Info("certificate expires soon, renewing", "hours_left", timeUntilExpiry.Hours())
 		return renewCertificate()
-	default:
-		log.Info("certificate valid, no renewal needed", "days_left", timeUntilExpiry.Hours()/24)
-		return nil
 	}
+
+	log.Info("certificate valid, no renewal needed", "days_left", timeUntilExpiry.Hours()/24)
+	return nil
 }
 func clearAuthEntries() {
 	if err := registry.DeleteEntry(registry.AUTH, "Cert"); err != nil {
@@ -199,48 +227,86 @@ func renewCertificate() error {
 		return fmt.Errorf("renewCertificate: error decoding cert content -> %w", err)
 	}
 
-	caEntry := registry.RegistryEntry{
-		Key:      "ServerCA",
-		Value:    string(decodedCA),
-		Path:     registry.AUTH,
-		IsSecret: true,
+	if err := mtls.ValidateClientCredentials(decodedCert, privKey, decodedCA); err != nil {
+		return fmt.Errorf("renewCertificate: renewed credentials are invalid -> %w", err)
 	}
 
-	certEntry := registry.RegistryEntry{
-		Key:      "Cert",
-		Value:    string(decodedCert),
-		Path:     registry.AUTH,
-		IsSecret: true,
+	snapshot := snapshotAuthEntries()
+
+	var writes []*registry.RegistryEntry
+
+	if oldCA := snapshot["ServerCA"]; oldCA != nil && !sameCertificate([]byte(oldCA.Value), decodedCA) {
+		legacy := *oldCA
+		legacy.Key = "LegacyServerCA"
+		writes = append(writes, &legacy)
 	}
 
-	privEntry := registry.RegistryEntry{
-		Key:      "Priv",
-		Value:    string(privKey),
-		Path:     registry.AUTH,
-		IsSecret: true,
-	}
+	writes = append(writes,
+		&registry.RegistryEntry{
+			Key:      "ServerCA",
+			Value:    string(decodedCA),
+			Path:     registry.AUTH,
+			IsSecret: true,
+		},
+		&registry.RegistryEntry{
+			Key:      "Priv",
+			Value:    string(privKey),
+			Path:     registry.AUTH,
+			IsSecret: true,
+		},
+		&registry.RegistryEntry{
+			Key:      "Cert",
+			Value:    string(decodedCert),
+			Path:     registry.AUTH,
+			IsSecret: true,
+		},
+	)
 
-	legacyServerCA, err := registry.GetEntry(registry.AUTH, "ServerCA", true)
-	if err == nil {
-		legacyServerCA.Key = "LegacyServerCA"
-		if err = registry.UpsertEntry(legacyServerCA); err != nil {
-			return fmt.Errorf("renewCertificate: error storing legacy ca to registry -> %w", err)
+	for i, entry := range writes {
+		if err := registry.UpsertEntry(entry); err != nil {
+			err = fmt.Errorf("renewCertificate: error storing %s to registry -> %w", entry.Key, err)
+			restoreAuthEntries(writes[:i], snapshot)
+			return err
 		}
-	}
-
-	if err = registry.UpsertEntry(&caEntry); err != nil {
-		return fmt.Errorf("renewCertificate: error storing ca to registry -> %w", err)
-	}
-
-	if err = registry.UpsertEntry(&certEntry); err != nil {
-		return fmt.Errorf("renewCertificate: error storing cert to registry -> %w", err)
-	}
-
-	if err = registry.UpsertEntry(&privEntry); err != nil {
-		return fmt.Errorf("renewCertificate: error storing priv to registry -> %w", err)
 	}
 
 	InvalidateTLSConfigCache()
 
 	return nil
+}
+
+func snapshotAuthEntries() map[string]*registry.RegistryEntry {
+	snapshot := make(map[string]*registry.RegistryEntry, len(authEntryKeys))
+	for _, key := range authEntryKeys {
+		entry, err := registry.GetEntry(registry.AUTH, key, true)
+		if err == nil && entry != nil {
+			snapshot[key] = entry
+		}
+	}
+	return snapshot
+}
+
+func restoreAuthEntries(written []*registry.RegistryEntry, snapshot map[string]*registry.RegistryEntry) {
+	for i := len(written) - 1; i >= 0; i-- {
+		key := written[i].Key
+		if previous := snapshot[key]; previous != nil {
+			if err := registry.UpsertEntry(previous); err != nil {
+				log.Error(err, "renewCertificate: rollback failed to restore auth entry", "key", key)
+			}
+			continue
+		}
+		if err := registry.DeleteEntry(registry.AUTH, key); err != nil {
+			log.Error(err, "renewCertificate: rollback failed to remove auth entry", "key", key)
+		}
+	}
+	InvalidateTLSConfigCache()
+}
+
+func sameCertificate(a, b []byte) bool {
+	aCert, aErr := mtls.ParseCertInfo(a)
+	bCert, bErr := mtls.ParseCertInfo(b)
+	if aErr != nil || bErr != nil {
+		return bytes.Equal(a, b)
+	}
+	return bytes.Equal(aCert.Raw, bCert.Raw)
 }

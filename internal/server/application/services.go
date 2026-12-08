@@ -120,6 +120,15 @@ func (s *AgentHostService) CreateAgentHost(tx *coredb.Transaction, h coredb.Agen
 func (s *AgentHostService) UpdateAgentHost(tx *coredb.Transaction, h coredb.AgentHost) error {
 	return s.db.UpdateAgentHost(tx, h)
 }
+func (s *AgentHostService) RotateAgentHostAuth(tx *coredb.Transaction, h coredb.AgentHost, prevAuth string) error {
+	return s.db.RotateAgentHostAuth(tx, h, prevAuth)
+}
+func (s *AgentHostService) ClearAgentHostPrevAuth(tx *coredb.Transaction, hostname string) error {
+	return s.db.ClearAgentHostPrevAuth(tx, hostname)
+}
+func (s *AgentHostService) GetAgentHostAuths(hostname string) (string, string, error) {
+	return s.db.GetAgentHostAuths(hostname)
+}
 func (s *AgentHostService) DeleteAgentHost(hostname string) error {
 	return s.db.DeleteAgentHost(nil, hostname)
 }

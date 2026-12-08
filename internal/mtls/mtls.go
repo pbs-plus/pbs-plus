@@ -1,6 +1,7 @@
 package mtls
 
 import (
+	"bytes"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/tls"
@@ -13,6 +14,8 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -33,7 +36,12 @@ func updateServerCurrentCerts(serverCertFile, serverKeyFile, caFile, prevCaFile 
 	}
 	currentTLSCert.Store(cert)
 	currentTLSCAs.Store(pool)
+	lastTLSTimestamp.Store(time.Now().Unix())
 	return nil
+}
+
+func invalidateServerCertCache() {
+	lastTLSTimestamp.Store(0)
 }
 
 func loadServerCerts(serverCertFile, serverKeyFile, caFile, prevCaFile string) (*tls.Certificate, *x509.CertPool, error) {
@@ -172,6 +180,9 @@ func SignCSR(caCertPEM, caKeyPEM, csrPEM []byte, validDays int, extKeyUsages []x
 		DNSNames:     csrObj.DNSNames,
 		IPAddresses:  csrObj.IPAddresses,
 	}
+	if tpl.NotAfter.After(caCert.NotAfter) {
+		tpl.NotAfter = caCert.NotAfter
+	}
 
 	der, err := x509.CreateCertificate(rand.Reader, tpl, caCert, csrObj.PublicKey, caKey)
 	if err != nil {
@@ -217,6 +228,9 @@ func BuildServerTLS(serverCertFile, serverKeyFile, caFile, prevCaFile string, ne
 	return &tls.Config{
 		GetConfigForClient: func(_ *tls.ClientHelloInfo) (*tls.Config, error) {
 			currentCerts, currentCAs := getCurrentServerTLSCerts(serverCertFile, serverKeyFile, caFile, prevCaFile)
+			if currentCerts == nil || currentCAs == nil {
+				return nil, errors.New("mtls: server certificates not loaded")
+			}
 			tlsVers := tls.VersionTLS13
 			if !isArpc {
 				tlsVers = tls.VersionTLS12
@@ -317,6 +331,63 @@ func ValidateExistingCert(certPEM, keyPEM, caPEM []byte, serverName string) erro
 	return nil
 }
 
+func ValidateClientCredentials(certPEM, keyPEM []byte, caPEMs ...[]byte) error {
+	cert, err := tls.X509KeyPair(certPEM, keyPEM)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrKeyPairMismatch, err)
+	}
+	if len(cert.Certificate) == 0 {
+		return errors.New("no certificate found in keypair")
+	}
+
+	leaf, err := x509.ParseCertificate(cert.Certificate[0])
+	if err != nil {
+		return fmt.Errorf("parse leaf: %w", err)
+	}
+
+	now := time.Now()
+	if now.Before(leaf.NotBefore) {
+		return fmt.Errorf("certificate not valid before: %s", leaf.NotBefore)
+	}
+	if now.After(leaf.NotAfter) {
+		return fmt.Errorf("certificate expired at: %s", leaf.NotAfter)
+	}
+
+	roots := x509.NewCertPool()
+	trusted := 0
+	for _, caPEM := range caPEMs {
+		if len(bytes.TrimSpace(caPEM)) == 0 {
+			continue
+		}
+		if !roots.AppendCertsFromPEM(caPEM) {
+			return errors.New("failed to append CA to roots")
+		}
+		trusted++
+	}
+	if trusted == 0 {
+		return errors.New("no CA certificate provided")
+	}
+
+	intermediates := x509.NewCertPool()
+	for _, der := range cert.Certificate[1:] {
+		c, err := x509.ParseCertificate(der)
+		if err != nil {
+			return fmt.Errorf("parse intermediate: %w", err)
+		}
+		intermediates.AddCert(c)
+	}
+
+	if _, err := leaf.Verify(x509.VerifyOptions{
+		Roots:         roots,
+		Intermediates: intermediates,
+		KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+	}); err != nil {
+		return fmt.Errorf("verify against CA failed: %w", err)
+	}
+
+	return nil
+}
+
 func EnsureLocalCA(outDir, org, caCN string, keySize, validDays int) (caCertPath, caKeyPath string, err error) {
 	if outDir == "" {
 		outDir = "./certs"
@@ -350,13 +421,15 @@ func EnsureLocalCA(outDir, org, caCN string, keySize, validDays int) (caCertPath
 			}
 			return caCertPath, caKeyPath, nil
 		}
-		if err := writePEM(prevCertPath, "CERTIFICATE", caCert.Raw, 0o644); err != nil {
-			return "", "", fmt.Errorf("rotate: save previous CA cert: %w", err)
+		if time.Now().Before(caCert.NotAfter) {
+			if err := writePEM(prevCertPath, "CERTIFICATE", caCert.Raw, 0o644); err != nil {
+				return "", "", fmt.Errorf("rotate: save previous CA cert: %w", err)
+			}
+			if err := writePEM(prevKeyPath, "RSA PRIVATE KEY", x509.MarshalPKCS1PrivateKey(caKey), 0o600); err != nil {
+				return "", "", fmt.Errorf("rotate: save previous CA key: %w", err)
+			}
+			signer, signerKey = caCert, caKey
 		}
-		if err := writePEM(prevKeyPath, "RSA PRIVATE KEY", x509.MarshalPKCS1PrivateKey(caKey), 0o600); err != nil {
-			return "", "", fmt.Errorf("rotate: save previous CA key: %w", err)
-		}
-		signer, signerKey = caCert, caKey
 	} else if prevCert, prevKey, pErr := loadCAPair(prevCertPath, prevKeyPath); pErr == nil && time.Now().Before(prevCert.NotAfter) {
 		signer, signerKey = prevCert, prevKey
 	}
@@ -476,6 +549,23 @@ func crossSignCA(newCA *x509.Certificate, newPub *rsa.PublicKey, prev *x509.Cert
 	return x509.CreateCertificate(rand.Reader, tpl, prev, newPub, prevKey)
 }
 
+func serverLeafNeedsRenewal(leaf *x509.Certificate, hostnames []string, ips []net.IP) bool {
+	if time.Until(leaf.NotAfter) < conf.TLSCARotationGraceDays*24*time.Hour {
+		return true
+	}
+	for _, hostname := range hostnames {
+		if !slices.ContainsFunc(leaf.DNSNames, func(name string) bool { return strings.EqualFold(name, hostname) }) {
+			return true
+		}
+	}
+	for _, ip := range ips {
+		if !slices.ContainsFunc(leaf.IPAddresses, ip.Equal) {
+			return true
+		}
+	}
+	return false
+}
+
 func EnsureServerCertUsingExistingCA(outDir, org string, keySize, validDays int, caCertPath, caKeyPath string) (serverCertPath, serverKeyPath string, err error) {
 	if outDir == "" {
 		outDir = "./certs"
@@ -542,7 +632,9 @@ func EnsureServerCertUsingExistingCA(outDir, org string, keySize, validDays int,
 		if sErr == nil && kErr == nil && cErr == nil {
 			serverName := os.Getenv("PBS_PLUS_HOSTNAME")
 			if vErr := ValidateExistingCert(scPEM, skPEM, caPEM, serverName); vErr == nil {
-				return serverCertPath, serverKeyPath, nil
+				if leaf, pErr := ParseCertInfo(scPEM); pErr == nil && !serverLeafNeedsRenewal(leaf, hostnames, ips) {
+					return serverCertPath, serverKeyPath, nil
+				}
 			}
 		}
 	}
@@ -650,6 +742,9 @@ func signLeaf(ca *x509.Certificate, caKey *rsa.PrivateKey, pub any, subj pkix.Na
 		ExtKeyUsage:  eku,
 		DNSNames:     dns,
 		IPAddresses:  ips,
+	}
+	if tpl.NotAfter.After(ca.NotAfter) {
+		tpl.NotAfter = ca.NotAfter
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tpl, ca, pub, caKey)
 	if err != nil {

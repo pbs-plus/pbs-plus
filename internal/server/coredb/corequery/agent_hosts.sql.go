@@ -21,6 +21,15 @@ func (q *Queries) AgentHostExists(ctx context.Context, name string) (int64, erro
 	return column_1, err
 }
 
+const clearAgentHostPrevAuth = `-- name: ClearAgentHostPrevAuth :exec
+UPDATE agent_hosts SET prev_auth = NULL WHERE name = ?
+`
+
+func (q *Queries) ClearAgentHostPrevAuth(ctx context.Context, name string) error {
+	_, err := q.db.ExecContext(ctx, clearAgentHostPrevAuth, name)
+	return err
+}
+
 const createAgentHost = `-- name: CreateAgentHost :exec
 INSERT INTO agent_hosts (name, ip, auth, token_used, os)
 VALUES (?, ?, ?, ?, ?)
@@ -63,9 +72,17 @@ FROM agent_hosts
 WHERE name = ?
 `
 
-func (q *Queries) GetAgentHost(ctx context.Context, name string) (AgentHost, error) {
+type GetAgentHostRow struct {
+	Name      string         `json:"name"`
+	Ip        string         `json:"ip"`
+	Auth      sql.NullString `json:"auth"`
+	TokenUsed sql.NullString `json:"token_used"`
+	Os        string         `json:"os"`
+}
+
+func (q *Queries) GetAgentHost(ctx context.Context, name string) (GetAgentHostRow, error) {
 	row := q.db.QueryRowContext(ctx, getAgentHost, name)
-	var i AgentHost
+	var i GetAgentHostRow
 	err := row.Scan(
 		&i.Name,
 		&i.Ip,
@@ -87,21 +104,45 @@ func (q *Queries) GetAgentHostAuth(ctx context.Context, name string) (sql.NullSt
 	return auth, err
 }
 
+const getAgentHostAuths = `-- name: GetAgentHostAuths :one
+SELECT auth, prev_auth FROM agent_hosts WHERE name = ?
+`
+
+type GetAgentHostAuthsRow struct {
+	Auth     sql.NullString `json:"auth"`
+	PrevAuth sql.NullString `json:"prev_auth"`
+}
+
+func (q *Queries) GetAgentHostAuths(ctx context.Context, name string) (GetAgentHostAuthsRow, error) {
+	row := q.db.QueryRowContext(ctx, getAgentHostAuths, name)
+	var i GetAgentHostAuthsRow
+	err := row.Scan(&i.Auth, &i.PrevAuth)
+	return i, err
+}
+
 const listAllAgentHosts = `-- name: ListAllAgentHosts :many
 SELECT name, ip, auth, token_used, os
 FROM agent_hosts
 ORDER BY name
 `
 
-func (q *Queries) ListAllAgentHosts(ctx context.Context) ([]AgentHost, error) {
+type ListAllAgentHostsRow struct {
+	Name      string         `json:"name"`
+	Ip        string         `json:"ip"`
+	Auth      sql.NullString `json:"auth"`
+	TokenUsed sql.NullString `json:"token_used"`
+	Os        string         `json:"os"`
+}
+
+func (q *Queries) ListAllAgentHosts(ctx context.Context) ([]ListAllAgentHostsRow, error) {
 	rows, err := q.db.QueryContext(ctx, listAllAgentHosts)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []AgentHost{}
+	items := []ListAllAgentHostsRow{}
 	for rows.Next() {
-		var i AgentHost
+		var i ListAllAgentHostsRow
 		if err := rows.Scan(
 			&i.Name,
 			&i.Ip,
@@ -120,6 +161,32 @@ func (q *Queries) ListAllAgentHosts(ctx context.Context) ([]AgentHost, error) {
 		return nil, err
 	}
 	return items, nil
+}
+
+const rotateAgentHostAuth = `-- name: RotateAgentHostAuth :exec
+UPDATE agent_hosts SET ip = ?, auth = ?, prev_auth = ?, token_used = ?, os = ?
+WHERE name = ?
+`
+
+type RotateAgentHostAuthParams struct {
+	Ip        string         `json:"ip"`
+	Auth      sql.NullString `json:"auth"`
+	PrevAuth  sql.NullString `json:"prev_auth"`
+	TokenUsed sql.NullString `json:"token_used"`
+	Os        string         `json:"os"`
+	Name      string         `json:"name"`
+}
+
+func (q *Queries) RotateAgentHostAuth(ctx context.Context, arg RotateAgentHostAuthParams) error {
+	_, err := q.db.ExecContext(ctx, rotateAgentHostAuth,
+		arg.Ip,
+		arg.Auth,
+		arg.PrevAuth,
+		arg.TokenUsed,
+		arg.Os,
+		arg.Name,
+	)
+	return err
 }
 
 const updateAgentHost = `-- name: UpdateAgentHost :exec

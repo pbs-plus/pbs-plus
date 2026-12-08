@@ -378,12 +378,16 @@ func (m *IdentityManager) renew(ctx context.Context, drives []fswire.DriveInfo) 
 		return fmt.Errorf("decode renewed cert: %w", err)
 	}
 
+	if err := mtls.ValidateClientCredentials(certPEM, keyPEM, caPEM); err != nil {
+		return fmt.Errorf("validate renewed credentials: %w", err)
+	}
+
 	m.mu.RLock()
 	prevCA := m.caPEM
+	legacyCA := m.legacyCAPEM
 	host := m.serverHost
 	m.mu.RUnlock()
 
-	var legacyCA []byte
 	if len(prevCA) > 0 && !bytes.Equal(prevCA, caPEM) {
 		legacyCA = prevCA
 	}

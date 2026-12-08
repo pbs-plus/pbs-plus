@@ -514,6 +514,31 @@ func ServeQuic(ctx context.Context, agentsManager *AgentsManager, listener *quic
 	}
 }
 
+func ShutdownQuicServer(cancel context.CancelFunc, listener *quic.Listener, transport *quic.Transport, fallback net.PacketConn, served <-chan struct{}, grace time.Duration) {
+	if cancel != nil {
+		cancel()
+	}
+	if listener != nil {
+		_ = listener.Close()
+	}
+	if served != nil && grace > 0 {
+		timer := time.NewTimer(grace)
+		defer timer.Stop()
+		select {
+		case <-served:
+		case <-timer.C:
+		}
+	}
+	if transport != nil {
+		_ = CloseQuicTransport(transport)
+	} else if fallback != nil {
+		_ = fallback.Close()
+	}
+	if served != nil {
+		<-served
+	}
+}
+
 func ListenAndServeQuic(ctx context.Context, addr string, agentsManager *AgentsManager, tlsConfig *tls.Config, router Router, resetSecret []byte) error {
 	transport, err := NewQuicTransport(addr, resetSecret)
 	if err != nil {

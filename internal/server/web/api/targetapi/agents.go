@@ -3,6 +3,7 @@
 package targetapi
 
 import (
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -153,6 +154,17 @@ func AgentBootstrapHandler(app *application.Runtime) http.HandlerFunc {
 				log.Error(err, "")
 				return
 			}
+
+			err = app.AgentHost.ClearAgentHostPrevAuth(tx, reqParsed.Hostname)
+			if err != nil {
+				if err := tx.Rollback(); err != nil {
+					log.Error(err, "")
+				}
+				w.WriteHeader(http.StatusInternalServerError)
+				respond.WriteErrorResponse(w, err)
+				log.Error(err, "")
+				return
+			}
 		} else {
 			log.Info("creating new host target")
 			err = app.AgentHost.CreateAgentHost(tx, host)
@@ -252,6 +264,19 @@ func AgentBootstrapHandler(app *application.Runtime) http.HandlerFunc {
 	}
 }
 
+func selectPrevAuth(peer *x509.Certificate, auth, prevAuth string) string {
+	if peer == nil || prevAuth == "" {
+		return auth
+	}
+
+	prevCert, err := coredb.ParseAgentAuthCert(prevAuth)
+	if err != nil || !prevCert.Equal(peer) {
+		return auth
+	}
+
+	return prevAuth
+}
+
 func AgentRenewHandler(app *application.Runtime) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
@@ -319,6 +344,17 @@ func AgentRenewHandler(app *application.Runtime) http.HandlerFunc {
 			return
 		}
 
+		auth, prevAuth, err := app.AgentHost.GetAgentHostAuths(reqParsed.Hostname)
+		if err != nil {
+			if err := tx.Rollback(); err != nil {
+				log.Error(err, "")
+			}
+			w.WriteHeader(http.StatusInternalServerError)
+			respond.WriteErrorResponse(w, err)
+			log.Error(err, "")
+			return
+		}
+
 		currentHost, err := app.AgentHost.GetAgentHost(reqParsed.Hostname)
 		if err != nil {
 			if err := tx.Rollback(); err != nil {
@@ -330,6 +366,12 @@ func AgentRenewHandler(app *application.Runtime) http.HandlerFunc {
 			return
 		}
 
+		var peer *x509.Certificate
+		if r.TLS != nil && len(r.TLS.PeerCertificates) > 0 {
+			peer = r.TLS.PeerCertificates[0]
+		}
+		newPrev := selectPrevAuth(peer, auth, prevAuth)
+
 		host := coredb.AgentHost{
 			Name:            reqParsed.Hostname,
 			IP:              clientIP,
@@ -338,7 +380,7 @@ func AgentRenewHandler(app *application.Runtime) http.HandlerFunc {
 			OperatingSystem: reqParsed.OperatingSystem,
 		}
 
-		err = app.AgentHost.UpdateAgentHost(tx, host)
+		err = app.AgentHost.RotateAgentHostAuth(tx, host, newPrev)
 		if err != nil {
 			if err := tx.Rollback(); err != nil {
 				log.Error(err, "")

@@ -48,6 +48,7 @@ func (c *CertManager) Validate() error {
 	if err != nil {
 		return err
 	}
+	invalidateServerCertCache()
 
 	caCert, err := os.ReadFile(caCertPath)
 	if err != nil {
