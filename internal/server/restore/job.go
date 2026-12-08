@@ -198,6 +198,8 @@ func (b *restoreJob) cleanup() {
 			if err := cleanuprpc.CleanupRestore(cleanCtx, b.job.DestTarget.GetHostname(), cleanReq); err != nil {
 				b.logger.Error(err, "failed to proxy restore cleanup to replacement daemon")
 			}
+		} else {
+			b.logger.Warn("cleanup_restore was skipped, no agent session available", "restoreID", b.job.ID)
 		}
 		cleanCancel()
 	}
