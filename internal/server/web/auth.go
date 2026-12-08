@@ -262,6 +262,18 @@ func AgentOrServer(app *application.Runtime, next http.Handler) http.HandlerFunc
 	}))
 }
 
+func certMatchesAny(cert *x509.Certificate, trusted []*x509.Certificate) bool {
+	if cert == nil {
+		return false
+	}
+	for _, t := range trusted {
+		if t != nil && cert.Equal(t) {
+			return true
+		}
+	}
+	return false
+}
+
 func checkAgentAuth(app *application.Runtime, r *http.Request) (string, error) {
 	if r.TLS == nil || len(r.TLS.PeerCertificates) == 0 {
 		return "", fmt.Errorf("CheckAgentAuth: client certificate required")
@@ -274,12 +286,12 @@ func checkAgentAuth(app *application.Runtime, r *http.Request) (string, error) {
 		return "", fmt.Errorf("CheckAgentAuth: missing certificate subject common name")
 	}
 
-	trustedCert, err := app.CoreDB.LoadAgentHostCert(agentHostname)
+	trustedCerts, err := app.CoreDB.LoadAgentHostCerts(agentHostname)
 	if err != nil {
 		return "", fmt.Errorf("CheckAgentAuth: certificate not trusted")
 	}
 
-	if !clientCert.Equal(trustedCert) {
+	if !certMatchesAny(clientCert, trustedCerts) {
 		return "", fmt.Errorf("certificate does not match pinned certificate")
 	}
 

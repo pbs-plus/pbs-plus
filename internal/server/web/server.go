@@ -353,14 +353,14 @@ func (s *Server) configureAgentsExpect() {
 			return false
 		}
 
-		trustedCert, err := s.Store.CoreDB.LoadAgentHostCert(id)
+		trustedCerts, err := s.Store.CoreDB.LoadAgentHostCerts(id)
 		if err != nil {
 			log.Error(err, "client unauthorized", "id", id)
 			return false
 		}
 
 		for _, cert := range certs {
-			if cert.Equal(trustedCert) {
+			if certMatchesAny(cert, trustedCerts) {
 				log.Debug("client authorized", "id", id)
 				return true
 			}
