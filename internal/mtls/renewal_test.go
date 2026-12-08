@@ -8,6 +8,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"math/big"
 	"net"
 	"os"
@@ -620,4 +621,125 @@ func TestGetConfigForClientRejectsMissingCerts(t *testing.T) {
 	if err == nil || cfg != nil {
 		t.Fatal("a nil cached cert must fail GetConfigForClient instead of panicking")
 	}
+}
+
+func issueClientCredentials(t *testing.T, caDir string) (certPEM, keyPEM, caPEM []byte) {
+	t.Helper()
+	csrPEM, keyPEM, err := GenerateCSR("agent", 2048)
+	if err != nil {
+		t.Fatalf("GenerateCSR: %v", err)
+	}
+	certPEM, err = SignCSR(mustReadFile(t, filepath.Join(caDir, "ca.crt")), mustReadFile(t, filepath.Join(caDir, "ca.key")), csrPEM, 365, []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth})
+	if err != nil {
+		t.Fatalf("SignCSR: %v", err)
+	}
+	return certPEM, keyPEM, mustReadFile(t, filepath.Join(caDir, "ca.crt"))
+}
+
+func TestValidateClientCredentials(t *testing.T) {
+	now := time.Now()
+	caDir := t.TempDir()
+	writeCAWithWindow(t, caDir, now.Add(-time.Hour), now.Add(365*24*time.Hour))
+	certPEM, keyPEM, caPEM := issueClientCredentials(t, caDir)
+
+	foreignDir := t.TempDir()
+	writeCAWithWindow(t, foreignDir, now.Add(-time.Hour), now.Add(365*24*time.Hour))
+	foreignPEM := mustReadFile(t, filepath.Join(foreignDir, "ca.crt"))
+
+	_, otherKeyPEM, err := GenerateCSR("agent", 2048)
+	if err != nil {
+		t.Fatalf("GenerateCSR: %v", err)
+	}
+
+	t.Run("valid", func(t *testing.T) {
+		if err := ValidateClientCredentials(certPEM, keyPEM, caPEM); err != nil {
+			t.Fatalf("valid credentials rejected: %v", err)
+		}
+	})
+	t.Run("valid with empty legacy CA", func(t *testing.T) {
+		if err := ValidateClientCredentials(certPEM, keyPEM, caPEM, nil, []byte(" \n")); err != nil {
+			t.Fatalf("valid credentials rejected: %v", err)
+		}
+	})
+	t.Run("chains only to the second CA", func(t *testing.T) {
+		if err := ValidateClientCredentials(certPEM, keyPEM, foreignPEM, caPEM); err != nil {
+			t.Fatalf("credentials chaining to the second CA rejected: %v", err)
+		}
+	})
+	t.Run("wrong key", func(t *testing.T) {
+		err := ValidateClientCredentials(certPEM, otherKeyPEM, caPEM)
+		if !errors.Is(err, ErrKeyPairMismatch) {
+			t.Fatalf("expected ErrKeyPairMismatch, got %v", err)
+		}
+	})
+	t.Run("missing key", func(t *testing.T) {
+		if err := ValidateClientCredentials(certPEM, nil, caPEM); !errors.Is(err, ErrKeyPairMismatch) {
+			t.Fatalf("expected ErrKeyPairMismatch, got %v", err)
+		}
+	})
+	t.Run("empty cert", func(t *testing.T) {
+		if err := ValidateClientCredentials(nil, keyPEM, caPEM); err == nil {
+			t.Fatal("empty certificate accepted")
+		}
+	})
+	t.Run("garbage cert", func(t *testing.T) {
+		if err := ValidateClientCredentials([]byte("not a pem"), keyPEM, caPEM); err == nil {
+			t.Fatal("garbage certificate accepted")
+		}
+	})
+	t.Run("no CA", func(t *testing.T) {
+		if err := ValidateClientCredentials(certPEM, keyPEM); err == nil {
+			t.Fatal("credentials without a CA accepted")
+		}
+		if err := ValidateClientCredentials(certPEM, keyPEM, nil, []byte("")); err == nil {
+			t.Fatal("credentials with only empty CAs accepted")
+		}
+	})
+	t.Run("garbage CA", func(t *testing.T) {
+		if err := ValidateClientCredentials(certPEM, keyPEM, []byte("garbage")); err == nil {
+			t.Fatal("credentials with a garbage CA accepted")
+		}
+	})
+	t.Run("foreign CA", func(t *testing.T) {
+		err := ValidateClientCredentials(certPEM, keyPEM, foreignPEM)
+		if err == nil {
+			t.Fatal("credentials signed by a foreign CA accepted")
+		}
+		if errors.Is(err, ErrKeyPairMismatch) {
+			t.Fatalf("foreign CA must not be reported as a key mismatch: %v", err)
+		}
+	})
+	t.Run("server auth leaf", func(t *testing.T) {
+		csrPEM, leafKeyPEM, err := GenerateCSR("agent", 2048)
+		if err != nil {
+			t.Fatal(err)
+		}
+		serverPEM, err := SignCSR(caPEM, mustReadFile(t, filepath.Join(caDir, "ca.key")), csrPEM, 365, []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := ValidateClientCredentials(serverPEM, leafKeyPEM, caPEM); err == nil {
+			t.Fatal("server auth leaf accepted as client credentials")
+		}
+	})
+	t.Run("expired leaf", func(t *testing.T) {
+		expiredDir := t.TempDir()
+		writeCAWithWindow(t, expiredDir, now.Add(-48*time.Hour), now.Add(-time.Hour))
+		expiredCertPEM, expiredKeyPEM, expiredCAPEM := issueClientCredentials(t, expiredDir)
+		err := ValidateClientCredentials(expiredCertPEM, expiredKeyPEM, expiredCAPEM)
+		if err == nil {
+			t.Fatal("expired leaf accepted")
+		}
+		if errors.Is(err, ErrKeyPairMismatch) {
+			t.Fatalf("expired leaf must not be reported as a key mismatch: %v", err)
+		}
+	})
+	t.Run("not yet valid leaf", func(t *testing.T) {
+		futureDir := t.TempDir()
+		writeCAWithWindow(t, futureDir, now.Add(time.Hour), now.Add(365*24*time.Hour))
+		futureCertPEM, futureKeyPEM, futureCAPEM := issueClientCredentials(t, futureDir)
+		if err := ValidateClientCredentials(futureCertPEM, futureKeyPEM, futureCAPEM); err == nil {
+			t.Fatal("leaf that is not valid yet accepted")
+		}
+	})
 }

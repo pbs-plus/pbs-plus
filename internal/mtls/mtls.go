@@ -1,6 +1,7 @@
 package mtls
 
 import (
+	"bytes"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/tls"
@@ -325,6 +326,63 @@ func ValidateExistingCert(certPEM, keyPEM, caPEM []byte, serverName string) erro
 		if err := leaf.VerifyHostname(serverName); err != nil {
 			return fmt.Errorf("hostname verification failed: %w", err)
 		}
+	}
+
+	return nil
+}
+
+func ValidateClientCredentials(certPEM, keyPEM []byte, caPEMs ...[]byte) error {
+	cert, err := tls.X509KeyPair(certPEM, keyPEM)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrKeyPairMismatch, err)
+	}
+	if len(cert.Certificate) == 0 {
+		return errors.New("no certificate found in keypair")
+	}
+
+	leaf, err := x509.ParseCertificate(cert.Certificate[0])
+	if err != nil {
+		return fmt.Errorf("parse leaf: %w", err)
+	}
+
+	now := time.Now()
+	if now.Before(leaf.NotBefore) {
+		return fmt.Errorf("certificate not valid before: %s", leaf.NotBefore)
+	}
+	if now.After(leaf.NotAfter) {
+		return fmt.Errorf("certificate expired at: %s", leaf.NotAfter)
+	}
+
+	roots := x509.NewCertPool()
+	trusted := 0
+	for _, caPEM := range caPEMs {
+		if len(bytes.TrimSpace(caPEM)) == 0 {
+			continue
+		}
+		if !roots.AppendCertsFromPEM(caPEM) {
+			return errors.New("failed to append CA to roots")
+		}
+		trusted++
+	}
+	if trusted == 0 {
+		return errors.New("no CA certificate provided")
+	}
+
+	intermediates := x509.NewCertPool()
+	for _, der := range cert.Certificate[1:] {
+		c, err := x509.ParseCertificate(der)
+		if err != nil {
+			return fmt.Errorf("parse intermediate: %w", err)
+		}
+		intermediates.AddCert(c)
+	}
+
+	if _, err := leaf.Verify(x509.VerifyOptions{
+		Roots:         roots,
+		Intermediates: intermediates,
+		KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+	}); err != nil {
+		return fmt.Errorf("verify against CA failed: %w", err)
 	}
 
 	return nil
