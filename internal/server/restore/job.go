@@ -431,6 +431,7 @@ func (b *restoreJob) agentExecute(ctx context.Context, idempotencyKey string) er
 		return fmt.Errorf("b.remoteServer is nil")
 	}
 
+	b.waitGroup.Add(1)
 	go func() {
 		defer b.waitGroup.Done()
 		for {
@@ -449,7 +450,6 @@ func (b *restoreJob) agentExecute(ctx context.Context, idempotencyKey string) er
 			}
 		}
 	}()
-	b.waitGroup.Add(1)
 
 	agentRPC.SetRouter(*b.remoteServer.Router())
 	b.mountSession, err = sessions.NewPxarReader(ctx, childKey, reader)
