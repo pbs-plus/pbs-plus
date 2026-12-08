@@ -13,6 +13,8 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -481,6 +483,23 @@ func crossSignCA(newCA *x509.Certificate, newPub *rsa.PublicKey, prev *x509.Cert
 	return x509.CreateCertificate(rand.Reader, tpl, prev, newPub, prevKey)
 }
 
+func serverLeafNeedsRenewal(leaf *x509.Certificate, hostnames []string, ips []net.IP) bool {
+	if time.Until(leaf.NotAfter) < conf.TLSCARotationGraceDays*24*time.Hour {
+		return true
+	}
+	for _, hostname := range hostnames {
+		if !slices.ContainsFunc(leaf.DNSNames, func(name string) bool { return strings.EqualFold(name, hostname) }) {
+			return true
+		}
+	}
+	for _, ip := range ips {
+		if !slices.ContainsFunc(leaf.IPAddresses, ip.Equal) {
+			return true
+		}
+	}
+	return false
+}
+
 func EnsureServerCertUsingExistingCA(outDir, org string, keySize, validDays int, caCertPath, caKeyPath string) (serverCertPath, serverKeyPath string, err error) {
 	if outDir == "" {
 		outDir = "./certs"
@@ -547,7 +566,9 @@ func EnsureServerCertUsingExistingCA(outDir, org string, keySize, validDays int,
 		if sErr == nil && kErr == nil && cErr == nil {
 			serverName := os.Getenv("PBS_PLUS_HOSTNAME")
 			if vErr := ValidateExistingCert(scPEM, skPEM, caPEM, serverName); vErr == nil {
-				return serverCertPath, serverKeyPath, nil
+				if leaf, pErr := ParseCertInfo(scPEM); pErr == nil && !serverLeafNeedsRenewal(leaf, hostnames, ips) {
+					return serverCertPath, serverKeyPath, nil
+				}
 			}
 		}
 	}
