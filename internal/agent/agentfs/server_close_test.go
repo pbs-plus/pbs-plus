@@ -3,6 +3,7 @@ package agentfs
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -36,9 +37,17 @@ func newBusyFileHandle(t *testing.T, dir string) (*Server, *FileHandle, *os.File
 	return s, fh, file
 }
 
+func fileClosed(file *os.File) (bool, error) {
+	_, err := file.Seek(0, io.SeekCurrent)
+	if errors.Is(err, os.ErrClosed) {
+		return true, nil
+	}
+	return false, err
+}
+
 func assertStillOpen(t *testing.T, fh *FileHandle) {
 	t.Helper()
-	if _, err := fh.file.Stat(); err != nil {
+	if closed, err := fileClosed(fh.file); closed || err != nil {
 		t.Fatalf("file released while an operation was in flight: %v", err)
 	}
 	if fh.acquireOp() {
@@ -51,7 +60,7 @@ func waitForReleased(t *testing.T, file *os.File) {
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Second)
 	for {
-		if _, err := file.Stat(); errors.Is(err, os.ErrClosed) {
+		if closed, _ := fileClosed(file); closed {
 			return
 		}
 		if time.Now().After(deadline) {
@@ -125,7 +134,7 @@ func TestReleaseHandleClosesDirectoryOnce(t *testing.T) {
 	if !reader.closed {
 		t.Fatal("directory reader was not closed")
 	}
-	if _, err := dirFile.Stat(); !errors.Is(err, os.ErrClosed) {
+	if closed, err := fileClosed(dirFile); !closed {
 		t.Fatalf("directory file was not closed: %v", err)
 	}
 }
