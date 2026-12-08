@@ -12,12 +12,18 @@ import (
 	"github.com/pbs-plus/pbs-plus/internal/conf"
 )
 
-func TestDeleteBackupRemovesLogsOnlyAfterCommit(t *testing.T) {
+func newDeleteBackupTestStore(t *testing.T) (*Store, Backup) {
+	t.Helper()
+
+	oldLogsPath := conf.BackupLogsBasePath
+	conf.BackupLogsBasePath = filepath.Join(t.TempDir(), "backups")
+	t.Cleanup(func() { conf.BackupLogsBasePath = oldLogsPath })
+
 	db, err := Initialize(context.Background(), filepath.Join(t.TempDir(), "backup-delete.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
+	t.Cleanup(func() { db.Close() })
 
 	target := Target{
 		Name:   "local",
@@ -35,9 +41,15 @@ func TestDeleteBackupRemovesLogsOnlyAfterCommit(t *testing.T) {
 
 	logsDir := filepath.Join(conf.BackupLogsBasePath, backup.ID)
 	if err := os.MkdirAll(logsDir, 0o755); err != nil {
-		t.Skipf("backup log path not writable: %v", err)
+		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = os.RemoveAll(logsDir) })
+
+	return db, backup
+}
+
+func TestDeleteBackupRemovesLogsOnlyAfterCommit(t *testing.T) {
+	db, backup := newDeleteBackupTestStore(t)
+	logsDir := filepath.Join(conf.BackupLogsBasePath, backup.ID)
 
 	if err := db.DeleteBackup(nil, "missing"); !errors.Is(err, ErrBackupNotFound) {
 		t.Fatalf("expected ErrBackupNotFound, got %v", err)
@@ -51,5 +63,38 @@ func TestDeleteBackupRemovesLogsOnlyAfterCommit(t *testing.T) {
 	}
 	if _, err := os.Stat(logsDir); !os.IsNotExist(err) {
 		t.Fatalf("logs still present after delete: %v", err)
+	}
+	if _, err := db.GetBackup(backup.ID); !errors.Is(err, ErrBackupNotFound) {
+		t.Fatalf("backup still present after delete: %v", err)
+	}
+}
+
+func TestDeleteBackupRemovesLogsWithCallerTransaction(t *testing.T) {
+	db, backup := newDeleteBackupTestStore(t)
+	logsDir := filepath.Join(conf.BackupLogsBasePath, backup.ID)
+
+	tx, err := db.NewTransaction()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := db.DeleteBackup(tx, backup.ID); err != nil {
+		_ = tx.Rollback()
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(logsDir); !os.IsNotExist(err) {
+		_ = tx.Rollback()
+		t.Fatalf("logs still present after delete with caller transaction: %v", err)
+	}
+	if _, err := db.GetBackup(backup.ID); err != nil {
+		_ = tx.Rollback()
+		t.Fatalf("caller transaction committed by store: %v", err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.GetBackup(backup.ID); !errors.Is(err, ErrBackupNotFound) {
+		t.Fatalf("backup still present after caller commit: %v", err)
 	}
 }

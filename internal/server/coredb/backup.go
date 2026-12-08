@@ -654,8 +654,9 @@ func (db *Store) GetAllBackups() ([]Backup, error) {
 func (db *Store) DeleteBackup(tx *Transaction, id string) (err error) {
 	var commitNeeded bool = false
 	q := db.queries
+	ownTx := tx == nil
 
-	if tx == nil {
+	if ownTx {
 		tx, err = db.NewTransaction()
 		if err != nil {
 			return fmt.Errorf("DeleteBackup: failed to begin transaction: %w", err)
@@ -702,7 +703,12 @@ func (db *Store) DeleteBackup(tx *Transaction, id string) (err error) {
 		return ErrBackupNotFound
 	}
 
-	commitNeeded = true
+	if ownTx {
+		commitNeeded = true
+		return nil
+	}
+
+	db.removeBackupLogs(id)
 	return nil
 }
 
