@@ -33,7 +33,7 @@ func GetUnixACLs(path string, fd int) ([]fswire.PosixACL, error) {
 
 	defaultAcl, err := getACL(path, fd, XATTR_NAME_ACL_DEFAULT, true)
 	if err != nil && !isNoAttr(err) {
-		return access, nil
+		return nil, err
 	}
 
 	return append(access, defaultAcl...), nil
