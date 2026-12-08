@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"time"
 
 	"github.com/pbs-plus/pbs-plus/internal/agent/agentfs/fswire"
 	"github.com/pbs-plus/pbs-plus/internal/agent/snapshots"
@@ -87,6 +88,18 @@ func (s *Server) Close() {
 	}
 
 	s.ctxCancel()
+
+	deadline := time.Now().Add(5 * time.Second)
+	s.handles.ForEach(func(id uint64, fh *FileHandle) bool {
+		if !fh.beginClose() {
+			return true
+		}
+		wait := max(time.Until(deadline), 0)
+		fh.waitForOps(wait)
+		s.releaseHandle(fh)
+		s.handles.Del(id)
+		return true
+	})
 }
 func safeHandler(fn func(req *arpc.Request) (arpc.Response, error)) func(req *arpc.Request) (arpc.Response, error) {
 	return func(req *arpc.Request) (res arpc.Response, err error) {
