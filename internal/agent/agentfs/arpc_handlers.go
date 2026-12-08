@@ -56,6 +56,9 @@ func (s *Server) handleOpenFile(req *arpc.Request) (arpc.Response, error) {
 	dataBytes, err := cbor.Marshal(fswire.FileHandleID(handleId))
 	if err != nil {
 		log.Error(err, "")
+		s.handles.Del(handleId)
+		s.releaseHandle(fh)
+		return arpc.Response{}, err
 	}
 	log.Debug("handleOpenFile: success",
 
@@ -294,7 +297,19 @@ func (s *Server) handleClose(req *arpc.Request) (arpc.Response, error) {
 		log.Warn("handleClose: timeout, forcing", "handle_id", payload.HandleID)
 	}
 
+	s.releaseHandle(fh)
+
+	s.handles.Del(uint64(payload.HandleID))
+	data, err := cbor.Marshal("closed")
+	if err != nil {
+		log.Error(err, "")
+	}
+	return arpc.Response{Status: 200, Data: data}, nil
+}
+
+func (s *Server) releaseHandle(fh *FileHandle) {
 	fh.mu.Lock()
+	defer fh.mu.Unlock()
 	s.platformCloseResources(fh)
 	if fh.dirReader != nil {
 		if err := fh.dirReader.Close(); err != nil {
@@ -303,15 +318,7 @@ func (s *Server) handleClose(req *arpc.Request) (arpc.Response, error) {
 	}
 	if fh.file != nil {
 		if err := fh.file.Close(); err != nil {
-			log.Debug("handleClose: file close error", "error", err)
+			log.Debug("releaseHandle: file close error", "error", err)
 		}
 	}
-	fh.mu.Unlock()
-
-	s.handles.Del(uint64(payload.HandleID))
-	data, err := cbor.Marshal("closed")
-	if err != nil {
-		log.Error(err, "")
-	}
-	return arpc.Response{Status: 200, Data: data}, nil
 }
