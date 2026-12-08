@@ -51,25 +51,23 @@ func (bs *BackupStore) updateSessions(fn func(map[string]*BackupSessionData)) er
 }
 
 func (bs *BackupStore) StartBackup(jobID string) error {
-	enableWakeLockSystem()
-
-	return bs.updateSessions(func(sessions map[string]*BackupSessionData) {
+	if err := bs.updateSessions(func(sessions map[string]*BackupSessionData) {
 		sessions[jobID] = &BackupSessionData{
 			JobID:     jobID,
 			StartTime: time.Now(),
 		}
-	})
+	}); err != nil {
+		return err
+	}
+	acquireWakeLock("backup:" + jobID)
+	return nil
 }
 
 func (bs *BackupStore) EndBackup(jobID string) error {
-	var remaining int
 	err := bs.updateSessions(func(sessions map[string]*BackupSessionData) {
 		delete(sessions, jobID)
-		remaining = len(sessions)
 	})
-	if err == nil && remaining == 0 {
-		disableWakeLock()
-	}
+	releaseWakeLock("backup:" + jobID)
 	return err
 }
 
@@ -100,7 +98,7 @@ func (bs *BackupStore) HasActiveBackupForJob(job string) (bool, error) {
 }
 
 func (bs *BackupStore) ClearAll() error {
-	disableWakeLock()
+	releaseWakeLockPrefix("backup:")
 
 	return bs.updateSessions(func(sessions map[string]*BackupSessionData) {
 		for job := range sessions {
