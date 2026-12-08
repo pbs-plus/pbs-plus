@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -20,10 +21,23 @@ func AgentHTTPRequest(method, url string, body io.Reader, respBody any) (io.Read
 	const maxRetries = 3
 	const retryDelay = time.Second * 2
 
+	var buf []byte
+	if body != nil {
+		var err error
+		buf, err = io.ReadAll(body)
+		if err != nil {
+			return nil, fmt.Errorf("AgentHTTPRequest: error reading body -> %w", err)
+		}
+	}
+
 	var lastErr error
 
 	for attempt := range maxRetries {
-		result, err := AgentHTTPRequestAttempt(method, url, body, respBody)
+		var attemptBody io.Reader
+		if body != nil {
+			attemptBody = bytes.NewReader(buf)
+		}
+		result, err := AgentHTTPRequestAttempt(method, url, attemptBody, respBody)
 		if err == nil {
 			return result, nil
 		}
