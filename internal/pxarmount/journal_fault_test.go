@@ -8,17 +8,21 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/cockroachdb/pebble/vfs"
-	"github.com/cockroachdb/pebble/vfs/errorfs"
+	"github.com/cockroachdb/pebble/v2/vfs"
+	"github.com/cockroachdb/pebble/v2/vfs/errorfs"
 )
 
 type oneShotJournalFault struct {
-	op    errorfs.Op
+	op    errorfs.OpKind
 	armed atomic.Bool
 }
 
-func (f *oneShotJournalFault) MaybeError(op errorfs.Op, _ string) error {
-	if op == f.op && f.armed.CompareAndSwap(true, false) {
+func (f *oneShotJournalFault) String() string {
+	return "oneShotJournalFault"
+}
+
+func (f *oneShotJournalFault) MaybeError(op errorfs.Op) error {
+	if op.Kind == f.op && f.armed.CompareAndSwap(true, false) {
 		return errorfs.ErrInjected
 	}
 	return nil
@@ -41,24 +45,24 @@ func (fs syncFaultFS) wrap(f vfs.File, err error) (vfs.File, error) {
 	return syncFaultFile{File: f, fault: fs.fault}, nil
 }
 
-func (fs syncFaultFS) Create(name string) (vfs.File, error) {
-	return fs.wrap(fs.FS.Create(name))
+func (fs syncFaultFS) Create(name string, category vfs.DiskWriteCategory) (vfs.File, error) {
+	return fs.wrap(fs.FS.Create(name, category))
 }
 
 func (fs syncFaultFS) Open(name string, opts ...vfs.OpenOption) (vfs.File, error) {
 	return fs.wrap(fs.FS.Open(name, opts...))
 }
 
-func (fs syncFaultFS) OpenReadWrite(name string, opts ...vfs.OpenOption) (vfs.File, error) {
-	return fs.wrap(fs.FS.OpenReadWrite(name, opts...))
+func (fs syncFaultFS) OpenReadWrite(name string, category vfs.DiskWriteCategory, opts ...vfs.OpenOption) (vfs.File, error) {
+	return fs.wrap(fs.FS.OpenReadWrite(name, category, opts...))
 }
 
 func (fs syncFaultFS) OpenDir(name string) (vfs.File, error) {
 	return fs.wrap(fs.FS.OpenDir(name))
 }
 
-func (fs syncFaultFS) ReuseForWrite(oldname, newname string) (vfs.File, error) {
-	return fs.wrap(fs.FS.ReuseForWrite(oldname, newname))
+func (fs syncFaultFS) ReuseForWrite(oldname, newname string, category vfs.DiskWriteCategory) (vfs.File, error) {
+	return fs.wrap(fs.FS.ReuseForWrite(oldname, newname, category))
 }
 
 func (f syncFaultFile) inject() error {
@@ -99,7 +103,7 @@ func TestJournalFaultProcess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fault := &oneShotJournalFault{op: errorfs.Op(op)}
+	fault := &oneShotJournalFault{op: errorfs.OpKind(op)}
 	base := errorfs.Wrap(vfs.Default, fault)
 	var fs vfs.FS = base
 	if fault.op == errorfs.OpFileSync {
@@ -153,7 +157,7 @@ func TestJournalNodeIDSurvivesAutomaticDrain(t *testing.T) {
 }
 
 func TestJournalErrorFSAtomicity(t *testing.T) {
-	for _, op := range []errorfs.Op{errorfs.OpFileWrite, errorfs.OpFileSync} {
+	for _, op := range []errorfs.OpKind{errorfs.OpFileWrite, errorfs.OpFileSync} {
 		t.Run(fmt.Sprint(op), func(t *testing.T) {
 			dir := t.TempDir()
 			journal, err := OpenJournal(dir)

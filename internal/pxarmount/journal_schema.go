@@ -4,12 +4,17 @@ import (
 	"encoding/binary"
 	"fmt"
 
-	"github.com/cockroachdb/pebble"
-	"github.com/cockroachdb/pebble/vfs"
+	"github.com/cockroachdb/pebble/v2"
+	"github.com/cockroachdb/pebble/v2/vfs"
 	"github.com/pbs-plus/pbs-plus/internal/log"
 )
 
+const journalFormatMajorVersion = pebble.FormatPrePebblev1MarkedCompacted
+
 func OpenJournal(dir string) (*Journal, error) {
+	if err := upgradeLegacyJournal(dir); err != nil {
+		return nil, err
+	}
 	return openJournal(dir, vfs.Default)
 }
 
@@ -19,9 +24,10 @@ func openJournal(dir string, fs vfs.FS) (*Journal, error) {
 	}
 
 	opts := &pebble.Options{
-		FS:           fs,
-		DisableWAL:   false,
-		MemTableSize: 4 << 20,
+		FS:                 fs,
+		DisableWAL:         false,
+		MemTableSize:       4 << 20,
+		FormatMajorVersion: journalFormatMajorVersion,
 	}
 
 	db, err := pebble.Open(dir, opts)
