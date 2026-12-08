@@ -11,7 +11,10 @@ import (
 	"crypto/x509/pkix"
 	"math/big"
 	"net"
+	"os"
+	"os/exec"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -28,49 +31,19 @@ func isHybridCurve(id tls.CurveID) bool {
 	return hybridCurveIDs[id]
 }
 
-func TestFIPSCurvePreferencesPQFirst(t *testing.T) {
+func TestTLSConfigsUseDefaultCurves(t *testing.T) {
 	configs := []struct {
 		name string
 		cfg  *tls.Config
 	}{
 		{"server", FIPSServerTLSConfig()},
-		{"client", FIPSClientTLSConfig(tls.VersionTLS12)},
-	}
-
-	if fips140.Enabled() {
-		for _, c := range configs {
-			if c.cfg.CurvePreferences != nil {
-				t.Errorf("%s: expected nil CurvePreferences in FIPS mode, got %v", c.name, c.cfg.CurvePreferences)
-			}
-		}
-		return
+		{"client tls 1.2", FIPSClientTLSConfig(tls.VersionTLS12)},
+		{"client tls 1.3", FIPSClientTLSConfig(tls.VersionTLS13)},
 	}
 
 	for _, c := range configs {
-		curves := c.cfg.CurvePreferences
-		if len(curves) == 0 || curves[0] != tls.X25519MLKEM768 {
-			t.Errorf("%s: expected X25519MLKEM768 first, got %v", c.name, curves)
-			continue
-		}
-		for _, want := range legacyCurvePreferences {
-			if !slices.Contains(curves, want) {
-				t.Errorf("%s: missing fallback curve %v in %v", c.name, want, curves)
-			}
-		}
-		lastHybrid := -1
-		firstClassical := len(curves)
-		for i, id := range curves {
-			if isHybridCurve(id) {
-				lastHybrid = i
-			} else if i < firstClassical {
-				firstClassical = i
-			}
-		}
-		if lastHybrid < 0 {
-			t.Errorf("%s: no hybrid curve in %v", c.name, curves)
-		}
-		if lastHybrid >= firstClassical {
-			t.Errorf("%s: hybrid curve at %d ranked after classical curve at %d: %v", c.name, lastHybrid, firstClassical, curves)
+		if c.cfg.CurvePreferences != nil {
+			t.Errorf("%s: CurvePreferences = %v, want nil so the go defaults and their GODEBUG gates apply", c.name, c.cfg.CurvePreferences)
 		}
 	}
 }
@@ -287,6 +260,80 @@ func TestTLSHybridHandshakeCompat(t *testing.T) {
 			}
 			if tc.wantCurve != 0 && !fips140.Enabled() && clientState.CurveID != tc.wantCurve {
 				t.Errorf("curve = %v, want %v", clientState.CurveID, tc.wantCurve)
+			}
+		})
+	}
+}
+
+type pqGodebugCase struct {
+	name    string
+	godebug string
+	check   func(t *testing.T, curve tls.CurveID)
+}
+
+var pqGodebugCases = []pqGodebugCase{
+	{
+		name:    "a",
+		godebug: "tlsmlkem=0",
+		check: func(t *testing.T, curve tls.CurveID) {
+			if curve == tls.X25519MLKEM768 {
+				t.Fatalf("curve = X25519MLKEM768, want tlsmlkem=0 to disable it")
+			}
+		},
+	},
+	{
+		name:    "b",
+		godebug: "tlsmlkem=0,tlssecpmlkem=0",
+		check: func(t *testing.T, curve tls.CurveID) {
+			if isHybridCurve(curve) {
+				t.Fatalf("curve = %v, want a classical curve with tlsmlkem=0,tlssecpmlkem=0", curve)
+			}
+		},
+	},
+}
+
+func TestTLSHybridGodebugOptOut(t *testing.T) {
+	if testing.Short() {
+		t.Skip("spawns child test processes to apply GODEBUG")
+	}
+
+	if child := os.Getenv("PBS_PLUS_PQ_GODEBUG_CHILD"); child != "" {
+		idx := slices.IndexFunc(pqGodebugCases, func(c pqGodebugCase) bool { return c.name == child })
+		if idx < 0 {
+			t.Fatalf("unknown child case %q", child)
+		}
+		match := pqGodebugCases[idx]
+		cert := newPQTestCert(t)
+		roots := newPQTestRoots(t, cert)
+		serverState, clientState := runPQHandshake(t, newPQServerConfig(cert), newPQClientConfig(roots))
+		t.Logf("godebug %q: server version=0x%04x curve=%v; client version=0x%04x curve=%v",
+			match.godebug, serverState.Version, serverState.CurveID, clientState.Version, clientState.CurveID)
+		if clientState.Version != tls.VersionTLS13 {
+			t.Fatalf("version = 0x%04x, want TLS 1.3", clientState.Version)
+		}
+		if serverState.CurveID != clientState.CurveID {
+			t.Fatalf("curve mismatch: server %v, client %v", serverState.CurveID, clientState.CurveID)
+		}
+		match.check(t, clientState.CurveID)
+		return
+	}
+
+	for _, tc := range pqGodebugCases {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := exec.Command(os.Args[0], "-test.run=^TestTLSHybridGodebugOptOut$", "-test.count=1", "-test.v")
+			godebug := tc.godebug
+			if cur := os.Getenv("GODEBUG"); cur != "" {
+				godebug = cur + "," + tc.godebug
+			}
+			cmd.Env = append(os.Environ(), "PBS_PLUS_PQ_GODEBUG_CHILD="+tc.name, "GODEBUG="+godebug)
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("child case %s failed: %v\n%s", tc.name, err, out)
+			}
+			for _, line := range strings.Split(string(out), "\n") {
+				if strings.Contains(line, "curve=") {
+					t.Logf("child case %s: %s", tc.name, strings.TrimSpace(line))
+				}
 			}
 		})
 	}
