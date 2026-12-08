@@ -562,12 +562,12 @@ func (e *Engine) runExecution(execution jobdb.Execution) {
 }
 
 func (e *Engine) finish(execution jobdb.Execution, runErr error) {
-	current, err := e.db.GetExecution(e.ctx, execution.ID)
+	current, err := e.lookupExecutionWithRetry(execution.ID)
 	if err != nil {
-		log.Error(err, "workflow engine state lookup failed", "executionID", execution.ID)
-		return
+		log.Error(err, "workflow engine state lookup failed after retries", "executionID", execution.ID)
+	} else {
+		execution = current
 	}
-	execution = current
 	if execution.CancelRequested {
 		runErr = nil
 	} else if errors.Is(runErr, context.Canceled) || errors.Is(runErr, context.DeadlineExceeded) {
@@ -601,6 +601,26 @@ func (e *Engine) finish(execution jobdb.Execution, runErr error) {
 	}
 	e.noteRetry(execution, delay, runErr)
 	e.signal()
+}
+
+func (e *Engine) lookupExecutionWithRetry(id string) (jobdb.Execution, error) {
+	backoff := []time.Duration{200 * time.Millisecond, 500 * time.Millisecond, time.Second}
+	var lastErr error
+	for _, d := range backoff {
+		execution, err := e.db.GetExecution(e.ctx, id)
+		if err == nil {
+			return execution, nil
+		}
+		lastErr = err
+		t := time.NewTimer(d)
+		select {
+		case <-t.C:
+		case <-e.ctx.Done():
+			t.Stop()
+			return jobdb.Execution{}, e.ctx.Err()
+		}
+	}
+	return jobdb.Execution{}, lastErr
 }
 
 // closeBoundTask closes the execution's bound task (queued placeholder)
