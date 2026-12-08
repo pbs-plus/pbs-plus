@@ -98,7 +98,10 @@ func (s *Server) Close() {
 	deadline := time.Now().Add(serverCloseTimeout)
 	s.handles.ForEach(func(id uint64, fh *FileHandle) bool {
 		s.handles.Del(id)
-		if !fh.beginClose() || fh.waitForOps(max(time.Until(deadline), 0)) {
+		if !fh.beginClose() {
+			return true
+		}
+		if fh.waitForOps(max(time.Until(deadline), 0)) {
 			s.releaseHandle(fh)
 			return true
 		}

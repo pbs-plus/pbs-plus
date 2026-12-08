@@ -129,3 +129,26 @@ func TestReleaseHandleClosesDirectoryOnce(t *testing.T) {
 		t.Fatalf("directory file was not closed: %v", err)
 	}
 }
+
+func TestServerCloseLeavesClosingHandleToOwner(t *testing.T) {
+	s, fh, file := newBusyFileHandle(t, t.TempDir())
+
+	if !fh.beginClose() {
+		t.Fatal("beginClose failed")
+	}
+
+	oldTimeout := serverCloseTimeout
+	serverCloseTimeout = 20 * time.Millisecond
+	t.Cleanup(func() { serverCloseTimeout = oldTimeout })
+
+	s.Close()
+
+	if got := s.handles.Len(); got != 0 {
+		t.Fatalf("handles remaining after Close: %d", got)
+	}
+	assertStillOpen(t, fh)
+
+	fh.releaseOp()
+	s.releaseHandleWhenIdle(fh)
+	waitForReleased(t, file)
+}
