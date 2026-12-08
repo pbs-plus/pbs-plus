@@ -353,13 +353,15 @@ func EnsureLocalCA(outDir, org, caCN string, keySize, validDays int) (caCertPath
 			}
 			return caCertPath, caKeyPath, nil
 		}
-		if err := writePEM(prevCertPath, "CERTIFICATE", caCert.Raw, 0o644); err != nil {
-			return "", "", fmt.Errorf("rotate: save previous CA cert: %w", err)
+		if time.Now().Before(caCert.NotAfter) {
+			if err := writePEM(prevCertPath, "CERTIFICATE", caCert.Raw, 0o644); err != nil {
+				return "", "", fmt.Errorf("rotate: save previous CA cert: %w", err)
+			}
+			if err := writePEM(prevKeyPath, "RSA PRIVATE KEY", x509.MarshalPKCS1PrivateKey(caKey), 0o600); err != nil {
+				return "", "", fmt.Errorf("rotate: save previous CA key: %w", err)
+			}
+			signer, signerKey = caCert, caKey
 		}
-		if err := writePEM(prevKeyPath, "RSA PRIVATE KEY", x509.MarshalPKCS1PrivateKey(caKey), 0o600); err != nil {
-			return "", "", fmt.Errorf("rotate: save previous CA key: %w", err)
-		}
-		signer, signerKey = caCert, caKey
 	} else if prevCert, prevKey, pErr := loadCAPair(prevCertPath, prevKeyPath); pErr == nil && time.Now().Before(prevCert.NotAfter) {
 		signer, signerKey = prevCert, prevKey
 	}
