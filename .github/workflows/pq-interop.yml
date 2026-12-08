@@ -1,0 +1,41 @@
+name: PQ interop
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - internal/crypto/**
+      - internal/arpc/**
+      - scripts/pq-interop.sh
+      - scripts/pqinterop/**
+      - .github/workflows/pq-interop.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pq-interop-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pq-interop:
+    name: Old-release PQ interop
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Install jq
+        run: |
+          if ! command -v jq >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y jq
+          fi
+      - name: Run interop matrix
+        shell: bash
+        run: ./scripts/pq-interop.sh
