@@ -23,7 +23,7 @@ runs:
   using: composite
   steps:
     - name: Build test PBS Plus server
-      uses: docker/build-push-action@v6
+      uses: docker/build-push-action@v7
       with:
         context: .
         file: ./build/tests/Dockerfile
@@ -36,7 +36,7 @@ runs:
 
     - name: Build containerized agent
       if: inputs.build-agent == 'true'
-      uses: docker/build-push-action@v6
+      uses: docker/build-push-action@v7
       with:
         context: .
         file: ./Dockerfile
@@ -49,7 +49,7 @@ runs:
 
     - name: Build Kubernetes operator
       if: inputs.build-operator == 'true'
-      uses: docker/build-push-action@v6
+      uses: docker/build-push-action@v7
       with:
         context: .
         file: ./Dockerfile.operator
