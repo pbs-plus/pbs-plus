@@ -101,10 +101,16 @@ func backupToView(b coredb.Backup, activeExecID string, includeRecent bool) Back
 	return v
 }
 
-// BackupsHandler serves GET /api/v1/backups.
+// BackupsHandler serves GET and POST /api/v1/backups.
 func (a *API) BackupsHandler() http.HandlerFunc {
+	create := a.backupCreate()
 	return func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet {
+		switch r.Method {
+		case http.MethodGet:
+		case http.MethodPost:
+			create(w, r)
+			return
+		default:
 			respond.MethodNotAllowed(w, r)
 			return
 		}

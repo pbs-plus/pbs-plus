@@ -127,7 +127,17 @@ func (c Caller) CanTriggerBackup(store string) bool {
 	return c.hasAnyPrivilege(datastoreACLPath(store), "Datastore.Backup", "Datastore.Modify")
 }
 
-// CanTriggerRestore reports whether the caller can run, stop, or trigger restores on store.
+// CanCreateBackup reports whether the caller can create backup jobs writing into store.
+func (c Caller) CanCreateBackup(store string) bool {
+	if c.IsAdmin() {
+		return true
+	}
+	if strings.TrimSpace(store) == "" {
+		return false
+	}
+	return c.HasPrivilege(datastoreACLPath(store), "Datastore.Modify")
+}
+
 func (c Caller) CanTriggerRestore(store string) bool {
 	if c.IsAdmin() {
 		return true

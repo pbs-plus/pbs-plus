@@ -55,6 +55,26 @@
           "401": { "$ref": "#/components/responses/Error" },
           "403": { "$ref": "#/components/responses/Error" }
         }
+      },
+      "post": {
+        "summary": "Create a backup job",
+        "description": "Requires administrative privileges or Datastore.Modify on the destination datastore. pre_script and post_script require administrative privileges. When id is omitted it is derived from the target name.",
+        "operationId": "createBackup",
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/BackupCreateRequest" } } }
+        },
+        "responses": {
+          "201": {
+            "description": "Backup job created",
+            "headers": { "Location": { "schema": { "type": "string" } } },
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/BackupEnvelope" } } }
+          },
+          "400": { "$ref": "#/components/responses/Error" },
+          "401": { "$ref": "#/components/responses/Error" },
+          "403": { "$ref": "#/components/responses/Error" },
+          "409": { "$ref": "#/components/responses/Error" }
+        }
       }
     },
     "/api/v1/backups/{id}": {
@@ -725,6 +745,45 @@
           "idempotency_key": { "type": "string", "maxLength": 128 },
           "wait": { "type": "boolean" },
           "wait_timeout_seconds": { "type": "integer", "minimum": 1, "maximum": 1800 }
+        }
+      },
+      "BackupCreateRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["store", "target"],
+        "properties": {
+          "id": { "type": "string" },
+          "store": { "type": "string" },
+          "namespace": { "type": "string" },
+          "target": { "type": "string" },
+          "subpath": { "type": "string" },
+          "mode": { "type": "string" },
+          "source_mode": { "type": "string", "default": "snapshot" },
+          "read_mode": { "type": "string", "default": "standard" },
+          "schedule": { "type": "string", "description": "systemd OnCalendar expression" },
+          "comment": { "type": "string" },
+          "notification_mode": { "type": "string" },
+          "notification_batch": { "type": "string" },
+          "pre_script": { "type": "string" },
+          "post_script": { "type": "string" },
+          "retry": { "type": "integer", "minimum": 0, "default": 0 },
+          "retry_interval": { "type": "integer", "minimum": 1, "default": 1 },
+          "max_dir_entries": { "type": "integer", "minimum": 1, "default": 1048576 },
+          "include_xattr": { "type": "boolean", "default": true },
+          "legacy_xattr": { "type": "boolean", "default": false },
+          "expand_archives": { "type": "boolean", "default": false },
+          "expand_zip": { "type": "boolean", "default": true },
+          "expand_7z": { "type": "boolean", "default": true },
+          "expand_max_depth": { "type": "integer", "minimum": -1, "default": 8 },
+          "expand_max_entries": { "type": "integer", "minimum": -1, "default": 0 },
+          "stall_timeout": { "type": "integer", "description": "Minutes; -1 disables" },
+          "stall_min_progress": { "type": "integer", "minimum": 1, "description": "MiB" },
+          "exclusions": { "type": "array", "items": { "type": "string" } },
+          "database_scope": { "type": "string", "enum": ["database", "server"] },
+          "database_name": { "type": "string" },
+          "dovecot_scope": { "type": "string", "enum": ["user", "server"] },
+          "dovecot_username": { "type": "string" },
+          "dovecot_mailbox": { "type": "string" }
         }
       },
       "RestoreRunRequest": {
