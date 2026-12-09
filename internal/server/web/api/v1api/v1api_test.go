@@ -854,4 +854,118 @@ func TestV1RBACAndOpenAPI(t *testing.T) {
 			t.Errorf("openapi.json missing path %s", p)
 		}
 	}
+	var backupsPath map[string]json.RawMessage
+	if err := json.Unmarshal(spec.Paths["/api/v1/backups"], &backupsPath); err != nil {
+		t.Fatalf("openapi backups path: %v", err)
+	}
+	if _, ok := backupsPath["post"]; !ok {
+		t.Error("openapi.json missing POST /api/v1/backups")
+	}
+}
+
+func TestV1BackupCreate(t *testing.T) {
+	env := newTestEnv(t, true)
+
+	rec := doReq(t, env.mux, adminCaller(), http.MethodPost, "/api/v1/backups", map[string]any{
+		"store":      "store-a",
+		"target":     "local-src",
+		"namespace":  "ns1",
+		"schedule":   "daily",
+		"comment":    "via api",
+		"retry":      2,
+		"exclusions": []string{"*.tmp", "cache/"},
+	}, nil)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create backup = %d (%s)", rec.Code, rec.Body.String())
+	}
+	var created BackupView
+	decodeData(t, rec, &created)
+	if created.ID != "local-src" || created.Store != "store-a" || created.Target != "local-src" || created.Namespace != "ns1" || created.Retry != 2 || created.RetryInterval != 1 {
+		t.Fatalf("created = %+v", created)
+	}
+	if loc := rec.Header().Get("Location"); loc != "/api/v1/backups/local-src" {
+		t.Fatalf("location = %q", loc)
+	}
+	stored, err := env.app.Backup.GetBackup("local-src")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(stored.Exclusions) != 2 || !stored.IncludeXattr || !stored.ExpandZip || stored.ExpandMaxDepth != 8 || stored.MaxDirEntries != 1048576 {
+		t.Fatalf("stored = %+v", stored)
+	}
+
+	rec = doReq(t, env.mux, adminCaller(), http.MethodPost, "/api/v1/backups", map[string]any{
+		"store":  "store-a",
+		"target": "local-src",
+	}, nil)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create second backup = %d (%s)", rec.Code, rec.Body.String())
+	}
+	decodeData(t, rec, &created)
+	if created.ID != "local-src-1" {
+		t.Fatalf("generated id = %q, want local-src-1", created.ID)
+	}
+
+	rec = doReq(t, env.mux, adminCaller(), http.MethodPost, "/api/v1/backups", map[string]any{
+		"id":     "bkp-a",
+		"store":  "store-a",
+		"target": "local-src",
+	}, nil)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("duplicate id = %d (%s)", rec.Code, rec.Body.String())
+	}
+
+	badCases := []map[string]any{
+		{"target": "local-src"},
+		{"store": "store-a"},
+		{"store": "store-a", "target": "missing-target"},
+		{"store": "store-a", "target": "local-src", "schedule": "not a schedule"},
+		{"store": "store-a", "target": "local-src", "retry": -1},
+		{"store": "store-a", "target": "local-src", "unknown_field": true},
+	}
+	for i, body := range badCases {
+		rec = doReq(t, env.mux, adminCaller(), http.MethodPost, "/api/v1/backups", body, nil)
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("bad case %d = %d (%s)", i, rec.Code, rec.Body.String())
+		}
+	}
+
+	backupOnly := Caller{
+		Identity:    "bot@pbs!store-a",
+		Permissions: map[string]map[string]bool{"/datastore/store-a": {"Datastore.Backup": false}},
+	}
+	rec = doReq(t, env.mux, backupOnly, http.MethodPost, "/api/v1/backups", map[string]any{
+		"store": "store-a", "target": "local-src",
+	}, nil)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("backup-only caller create = %d (%s)", rec.Code, rec.Body.String())
+	}
+
+	modifier := Caller{
+		Identity:    "bot@pbs!store-a-mod",
+		Permissions: map[string]map[string]bool{"/datastore/store-a": {"Datastore.Modify": false}},
+	}
+	rec = doReq(t, env.mux, modifier, http.MethodPost, "/api/v1/backups", map[string]any{
+		"store": "store-b", "target": "local-src",
+	}, nil)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("modifier other store create = %d (%s)", rec.Code, rec.Body.String())
+	}
+	rec = doReq(t, env.mux, modifier, http.MethodPost, "/api/v1/backups", map[string]any{
+		"store": "store-a", "target": "local-src", "pre_script": "/opt/scripts/pre.sh",
+	}, nil)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("modifier script create = %d (%s)", rec.Code, rec.Body.String())
+	}
+	rec = doReq(t, env.mux, modifier, http.MethodPost, "/api/v1/backups", map[string]any{
+		"id": "mod-job", "store": "store-a", "target": "local-src",
+	}, nil)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("modifier create = %d (%s)", rec.Code, rec.Body.String())
+	}
+
+	rec = doReq(t, env.mux, adminCaller(), http.MethodPost, "/api/v1/backups/mod-job/run", nil, nil)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("run created backup = %d (%s)", rec.Code, rec.Body.String())
+	}
 }

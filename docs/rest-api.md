@@ -28,6 +28,7 @@ All `/api/v1/...` routes (except `/api/v1/openapi.json`) accept:
 | --------- | ------------------------------------------------------------ |
 | List/inspect backups, restores, verifications, MTF jobs, snapshots, executions | Any of `Datastore.Audit`, `Datastore.Backup`, `Datastore.Read`, `Datastore.Modify`, `Datastore.Verify`, or `Sys.Audit` on `/` |
 | List/inspect targets and task statuses/logs | Any datastore privilege above, `Sys.Audit` on `/`, or admin |
+| Create a backup job | `Datastore.Modify` on `/datastore/<store>` (`pre_script`/`post_script` require admin) |
 | Trigger or stop a backup job | `Datastore.Backup` or `Datastore.Modify` on `/datastore/<store>` |
 | Trigger or stop a saved restore / ad-hoc restore | `Datastore.Read` or `Datastore.Modify` on `/datastore/<store>` |
 | Trigger or stop a verification job | `Datastore.Verify` or `Datastore.Modify` on `/datastore/<store>` |
@@ -81,6 +82,24 @@ export PBS_TOKEN="automation@pbs!ci:xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
 curl -sS -H "Authorization: PBSAPIToken=${PBS_TOKEN}" \
   "${PBS_PLUS_URL}/api/v1/backups?store=datastore1"
 ```
+
+### Create a backup job
+
+```bash
+curl -sS -X POST \
+  -H "Authorization: PBSAPIToken=${PBS_TOKEN}" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "id": "app-files",
+    "store": "datastore1",
+    "target": "app-host - /data",
+    "schedule": "daily",
+    "exclusions": ["*.tmp"]
+  }' \
+  "${PBS_PLUS_URL}/api/v1/backups"
+```
+
+Returns `201 Created` with the new job and a `Location` header. Omitting `id` derives one from the target name. Unset fields use the same defaults as the web UI; see `BackupCreateRequest` in `/api/v1/openapi.json`. Duplicate IDs return `409 Conflict`.
 
 ### Trigger a backup with an idempotency key
 
@@ -157,6 +176,7 @@ curl -sS -X POST -H "Authorization: PBSAPIToken=${PBS_TOKEN}" \
 | ------ | ---- | ----------- |
 | `GET` | `/api/v1/openapi.json` | Embedded OpenAPI 3.1.0 specification |
 | `GET` | `/api/v1/backups` | List backup jobs (`store`, `target`, `ns`, `status`) |
+| `POST` | `/api/v1/backups` | Create a backup job |
 | `GET` | `/api/v1/backups/{id}` | Get backup job status and recent runs |
 | `GET` | `/api/v1/backups/{id}/runs` | List task runs and durable executions for a backup job |
 | `POST` | `/api/v1/backups/{id}/run` | Trigger a backup job |
