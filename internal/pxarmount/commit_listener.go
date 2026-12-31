@@ -85,7 +85,7 @@ func StartCommitListener(sockPath string, mfs *MutableFS) (net.Listener, error) 
 	if err != nil {
 		return nil, err
 	}
-	if err := os.Chmod(sockPath, 0o660); err != nil { //nolint:gosec
+	if err := os.Chmod(sockPath, 0o660); err != nil {
 		if err := l.Close(); err != nil {
 			log.Error(err, "")
 		}

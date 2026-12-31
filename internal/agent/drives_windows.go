@@ -135,7 +135,7 @@ func getBusType(driveLetter string) (storageBusType, error) {
 	err = windows.DeviceIoControl(
 		handle,
 		ioctlStorageQueryProperty,
-		(*byte)(unsafe.Pointer(&propertyQuery)), //nolint:gosec
+		(*byte)(unsafe.Pointer(&propertyQuery)),
 		uint32(unsafe.Sizeof(propertyQuery)),
 		&outBuffer[0],
 		bufferSize,
@@ -154,7 +154,7 @@ func getBusType(driveLetter string) (storageBusType, error) {
 		return busTypeUnknown, fmt.Errorf("DeviceIoControl returned insufficient data (%d bytes) for %s", bytesReturned, volumePath)
 	}
 
-	descriptor := (*storageDeviceDescriptor)(unsafe.Pointer(&outBuffer[0])) //nolint:gosec
+	descriptor := (*storageDeviceDescriptor)(unsafe.Pointer(&outBuffer[0]))
 
 	return descriptor.BusType, nil
 }

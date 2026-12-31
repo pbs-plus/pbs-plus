@@ -63,10 +63,10 @@ func LockTapeDeviceTimeout(devicePath string, timeout time.Duration) (*TapeDevic
 		return nil, errors.New("tapeio: device path required for drive lock")
 	}
 	path := lockFilePath(devicePath)
-	if err := os.MkdirAll(driveLockDir, 0o770); err != nil { //nolint:gosec
+	if err := os.MkdirAll(driveLockDir, 0o770); err != nil {
 		return nil, fmt.Errorf("tapeio: create drive lock dir %s: %w", driveLockDir, err)
 	}
-	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_APPEND, 0o660) //nolint:gosec
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_APPEND, 0o660)
 	if err != nil {
 		return nil, fmt.Errorf("tapeio: open drive lock %s: %w", path, err)
 	}

@@ -100,7 +100,7 @@ func (h *Handler) uploadDir(ctx context.Context, bucket Bucket, uploadID string)
 }
 
 func loadMultipartJournal(dir string) (multipartJournal, error) {
-	data, err := os.ReadFile(filepath.Join(dir, multipartJournalName)) //nolint:gosec
+	data, err := os.ReadFile(filepath.Join(dir, multipartJournalName))
 	if err != nil {
 		return multipartJournal{}, err
 	}
@@ -114,7 +114,7 @@ func loadMultipartJournal(dir string) (multipartJournal, error) {
 // lockMultipartJournal takes the blocking per-upload lock that serializes part
 // renames and journal updates against concurrent UploadPart requests.
 func lockMultipartJournal(dir string) (*os.File, error) {
-	file, err := os.OpenFile(filepath.Join(dir, ".lock"), os.O_CREATE|os.O_RDWR, 0o600) //nolint:gosec
+	file, err := os.OpenFile(filepath.Join(dir, ".lock"), os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, err
 	}
@@ -137,7 +137,7 @@ func writeMultipartJournal(dir string, journal multipartJournal) error {
 		return err
 	}
 	name := file.Name()
-	defer func() { _ = os.Remove(name) }() //nolint:gosec
+	defer func() { _ = os.Remove(name) }()
 	if err := file.Chmod(0o600); err != nil {
 		_ = file.Close()
 		return err
@@ -153,10 +153,10 @@ func writeMultipartJournal(dir string, journal multipartJournal) error {
 	if err := file.Close(); err != nil {
 		return err
 	}
-	if err := os.Rename(name, filepath.Join(dir, multipartJournalName)); err != nil { //nolint:gosec
+	if err := os.Rename(name, filepath.Join(dir, multipartJournalName)); err != nil {
 		return err
 	}
-	directory, err := os.Open(dir) //nolint:gosec
+	directory, err := os.Open(dir)
 	if err != nil {
 		return err
 	}
@@ -325,7 +325,7 @@ func (h *Handler) uploadPart(w http.ResponseWriter, r *http.Request, bucket Buck
 		return
 	}
 	tempName := temp.Name()
-	defer func() { _ = os.Remove(tempName) }() //nolint:gosec
+	defer func() { _ = os.Remove(tempName) }()
 	buffer, ok := multipartCopyBuffers.Get().(*[]byte)
 	if !ok {
 		b := make([]byte, multipartCopyBufferSize)
@@ -352,7 +352,7 @@ func (h *Handler) uploadPart(w http.ResponseWriter, r *http.Request, bucket Buck
 		return
 	}
 	defer func() { _ = lock.Close() }()
-	if err := os.Rename(tempName, filepath.Join(dir, "part-"+strconv.Itoa(partNumber))); err != nil { //nolint:gosec
+	if err := os.Rename(tempName, filepath.Join(dir, "part-"+strconv.Itoa(partNumber))); err != nil {
 		writeError(w, r, http.StatusInternalServerError, "InternalError", err.Error())
 		return
 	}
@@ -487,7 +487,7 @@ func (h *Handler) completeMultipartUpload(w http.ResponseWriter, r *http.Request
 		writeObjectError(w, r, err)
 		return
 	}
-	if err := os.RemoveAll(dir); err != nil { //nolint:gosec
+	if err := os.RemoveAll(dir); err != nil {
 		writeError(w, r, http.StatusInternalServerError, "InternalError", err.Error())
 		return
 	}
@@ -530,7 +530,7 @@ func (h *Handler) abortMultipartUpload(w http.ResponseWriter, r *http.Request, b
 		writeObjectError(w, r, err)
 		return
 	}
-	if err := os.RemoveAll(dir); err != nil { //nolint:gosec
+	if err := os.RemoveAll(dir); err != nil {
 		writeError(w, r, http.StatusInternalServerError, "InternalError", err.Error())
 		return
 	}

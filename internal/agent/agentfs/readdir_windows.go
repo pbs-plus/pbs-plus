@@ -27,7 +27,7 @@ func (r *DirReader) readdir(n int, blockSize uint64) ([]fswire.AgentFileInfo, er
 	out := make([]fswire.AgentFileInfo, 0, min(limit, 128))
 	var iosb IoStatusBlock
 
-	fullByteBuf := unsafe.Slice((*byte)(unsafe.Pointer(&r.buf[0])), len(r.buf)*8) //nolint:gosec
+	fullByteBuf := unsafe.Slice((*byte)(unsafe.Pointer(&r.buf[0])), len(r.buf)*8)
 
 	for len(out) < limit {
 		if r.bufp >= r.nbuf {
@@ -59,7 +59,7 @@ func (r *DirReader) readdir(n int, blockSize uint64) ([]fswire.AgentFileInfo, er
 				break
 			}
 
-			entry := (*FileDirectoryInformation)(unsafe.Pointer(&fullByteBuf[r.bufp])) //nolint:gosec
+			entry := (*FileDirectoryInformation)(unsafe.Pointer(&fullByteBuf[r.bufp]))
 
 			if entry.FileAttributes&excludedAttrs == 0 {
 				nameLen := int(entry.FileNameLength / 2)
@@ -71,8 +71,8 @@ func (r *DirReader) readdir(n int, blockSize uint64) ([]fswire.AgentFileInfo, er
 					break
 				}
 
-				namePtr := unsafe.Add(unsafe.Pointer(entry), unsafe.Offsetof(entry.FileName)) //nolint:gosec
-				name := windows.UTF16ToString(unsafe.Slice((*uint16)(namePtr), nameLen))      //nolint:gosec
+				namePtr := unsafe.Add(unsafe.Pointer(entry), unsafe.Offsetof(entry.FileName))
+				name := windows.UTF16ToString(unsafe.Slice((*uint16)(namePtr), nameLen))
 
 				if name != "." && name != ".." {
 					isDir := (entry.FileAttributes & windows.FILE_ATTRIBUTE_DIRECTORY) != 0

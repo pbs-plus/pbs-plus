@@ -22,10 +22,10 @@ import (
 )
 
 // TokenAuthIDHeader carries the verified PBS API token identity to provisioning handlers.
-const TokenAuthIDHeader = "X-PBS-Authenticated-Token" //nolint:gosec
+const TokenAuthIDHeader = "X-PBS-Authenticated-Token"
 
 // TokenUserHeader carries the PBS ticket userid to provisioning handlers authenticated by cookie.
-const TokenUserHeader = "X-PBS-Authenticated-User" //nolint:gosec
+const TokenUserHeader = "X-PBS-Authenticated-User"
 
 const tokenVerifyTTL = time.Minute
 

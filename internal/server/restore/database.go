@@ -63,7 +63,7 @@ func (b *restoreJob) restoreArchiveSources(ctx context.Context, pattern string, 
 	if err != nil {
 		return "", fmt.Errorf("create restore staging directory: %w", err)
 	}
-	if err := os.Chmod(stagingDir, 0o700); err != nil { //nolint:gosec
+	if err := os.Chmod(stagingDir, 0o700); err != nil {
 		_ = os.RemoveAll(stagingDir)
 		return "", fmt.Errorf("secure restore staging directory: %w", err)
 	}

@@ -31,7 +31,7 @@ func audit(repo, actor, action string, scope Scope, detail string) {
 		Time: time.Now().UTC().Format(time.RFC3339), Repository: repo, Action: action, Actor: actor,
 		Database: scope.Database, Environment: scope.Environment, AccessKey: scope.AccessKey, Detail: detail,
 	}
-	line, err := json.Marshal(event) //nolint:gosec
+	line, err := json.Marshal(event)
 	if err != nil {
 		log.Error(err, "s3 provisioning audit")
 		return

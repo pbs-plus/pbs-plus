@@ -199,7 +199,7 @@ func createOriginalBackup(targetPath string, force bool) (string, error) {
 		return "", fmt.Errorf("failed to read file for original backup: %w", err)
 	}
 
-	if err := os.WriteFile(backupPath, content, 0644); err != nil { //nolint:gosec
+	if err := os.WriteFile(backupPath, content, 0644); err != nil {
 		return "", fmt.Errorf("failed to write original backup: %w", err)
 	}
 
@@ -247,7 +247,7 @@ func restoreBackup(targetPath, backupPath string) error {
 		return fmt.Errorf("failed to read backup file: %w", err)
 	}
 
-	if err := os.WriteFile(targetPath, backupContent, 0644); err != nil { //nolint:gosec
+	if err := os.WriteFile(targetPath, backupContent, 0644); err != nil {
 		return fmt.Errorf("failed to restore file: %w", err)
 	}
 	log.Info(fmt.Sprintf("Restored original file %s from backup.", targetPath))

@@ -55,8 +55,8 @@ func cleanUp() error {
 				if c == "" {
 					continue
 				}
-				if fi, err := os.Stat(c); err == nil && !fi.IsDir() { //nolint:gosec
-					_ = os.Remove(c) //nolint:gosec
+				if fi, err := os.Stat(c); err == nil && !fi.IsDir() {
+					_ = os.Remove(c)
 				}
 			}
 		}

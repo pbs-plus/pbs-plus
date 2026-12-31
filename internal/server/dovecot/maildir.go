@@ -83,7 +83,7 @@ func buildSelection(stagingDir, mailDir, sourceMailbox, destinationMailbox strin
 			_ = os.RemoveAll(root)
 		}
 	}()
-	if err = os.Chmod(root, 0o700); err != nil { //nolint:gosec
+	if err = os.Chmod(root, 0o700); err != nil {
 		return "", "", fmt.Errorf("secure Dovecot selection directory: %w", err)
 	}
 	selectionMailDir := filepath.Join(root, mailDirName)

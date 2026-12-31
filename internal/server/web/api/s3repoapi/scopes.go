@@ -17,8 +17,8 @@ import (
 
 // ProvisionerOnly sets these headers after authenticating the caller; they are never trusted from clients.
 const (
-	tokenAuthIDHeader = "X-PBS-Authenticated-Token" //nolint:gosec
-	tokenUserHeader   = "X-PBS-Authenticated-User"  //nolint:gosec
+	tokenAuthIDHeader = "X-PBS-Authenticated-Token"
+	tokenUserHeader   = "X-PBS-Authenticated-User"
 )
 
 type scopeView struct {

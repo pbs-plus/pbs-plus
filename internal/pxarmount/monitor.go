@@ -41,7 +41,7 @@ func newCommitHub(mainSocketPath string, verbose bool) (*commitHub, error) {
 	if err != nil {
 		return nil, fmt.Errorf("listen monitor socket %s: %w", monPath, err)
 	}
-	if err := os.Chmod(monPath, 0o660); err != nil { //nolint:gosec
+	if err := os.Chmod(monPath, 0o660); err != nil {
 		if err := l.Close(); err != nil {
 			log.Error(err, "")
 		}

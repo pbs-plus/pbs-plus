@@ -47,12 +47,12 @@ func ntQueryFileNetworkOpenInformation(
 	out *fileNetworkOpenInformation,
 ) error {
 	var iosb IoStatusBlock
-	buf := (*byte)(unsafe.Pointer(out)) //nolint:gosec
+	buf := (*byte)(unsafe.Pointer(out))
 	bufLen := uint32(unsafe.Sizeof(*out))
 	r0, _, _ := procNtQueryInformationFile.Call(
 		uintptr(h),
-		uintptr(unsafe.Pointer(&iosb)), //nolint:gosec
-		uintptr(unsafe.Pointer(buf)),   //nolint:gosec
+		uintptr(unsafe.Pointer(&iosb)),
+		uintptr(unsafe.Pointer(buf)),
 		uintptr(bufLen),
 		uintptr(fileNetworkOpenInformationClass),
 	)
@@ -65,8 +65,8 @@ func ntDirectoryCall(handle uintptr, ioStatusBlock *IoStatusBlock, buffer []byte
 		0,
 		0,
 		0,
-		uintptr(unsafe.Pointer(ioStatusBlock)), //nolint:gosec
-		uintptr(unsafe.Pointer(&buffer[0])),    //nolint:gosec
+		uintptr(unsafe.Pointer(ioStatusBlock)),
+		uintptr(unsafe.Pointer(&buffer[0])),
 		uintptr(len(buffer)),
 		uintptr(1),
 		uintptr(0),

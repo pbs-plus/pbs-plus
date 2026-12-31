@@ -90,7 +90,7 @@ func bytesToString(b []byte) string {
 	if len(b) == 0 {
 		return ""
 	}
-	return unsafe.String(&b[0], len(b)) //nolint:gosec
+	return unsafe.String(&b[0], len(b))
 }
 
 func decodeNode(data []byte, id int64) *GraphNode {

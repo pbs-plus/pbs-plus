@@ -38,6 +38,7 @@ linters:
         - G115
         - G204
         - G304
+        - G703
       config:
         G301: "0755"
         G302: "0644"
@@ -107,6 +108,34 @@ linters:
           - gosec
           - unparam
           - bodyclose
+      - path: ^(internal/agent/agentfs/(acls_windows|readdir_linux|readdir_windows|server_windows|syscalls_nt_windows|syscalls_windows)|internal/agent/drives_windows|internal/changer/sgio|internal/pxar/restore_windows|internal/pxarmount/(journal_codec|pxarfs))\.go$
+        linters:
+          - gosec
+        text: "G103"
+      - path: ^(internal/server/notification/notification|internal/tapeio/tapelock)\.go$
+        linters:
+          - gosec
+        text: "G301"
+      - path: ^(internal/database/(dump|restore|version)|internal/operator/worker|internal/proxmox/tasklog/(active|path)|internal/pxarmount/(commit_listener|monitor)|internal/server/dovecot/(dovecot|maildir)|internal/server/jobs/shell|internal/server/notification/notification|internal/server/pbspublish/publish|internal/server/restore/database|internal/tapeio/tapelock)\.go$
+        linters:
+          - gosec
+        text: "G302"
+      - path: ^(internal/operator/worker|internal/server/web/token_auth|internal/server/web/api/s3repoapi/scopes)\.go$
+        linters:
+          - gosec
+        text: "G101"
+      - path: ^internal/server/s3repo/audit\.go$
+        linters:
+          - gosec
+        text: "G117"
+      - path: ^(internal/sqldb/handle|internal/tapeio/converter)\.go$
+        linters:
+          - revive
+        text: "blank-imports"
+      - path: ^internal/agent/agentfs/(acls_windows|server_windows)\.go$
+        linters:
+          - govet
+        text: "unsafeptr"
 
 formatters:
   enable:

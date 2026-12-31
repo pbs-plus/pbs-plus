@@ -64,7 +64,7 @@ func RestoreDump(ctx context.Context, archiveDir string, target Target, password
 		return fmt.Errorf("create database restore secrets directory: %w", err)
 	}
 	defer func() { _ = os.RemoveAll(secretsDir) }()
-	if err := os.Chmod(secretsDir, 0o700); err != nil { //nolint:gosec
+	if err := os.Chmod(secretsDir, 0o700); err != nil {
 		return fmt.Errorf("secure database restore secrets directory: %w", err)
 	}
 
@@ -442,7 +442,7 @@ func restoreLDAP(ctx context.Context, archiveDir string, target Target, password
 		return fmt.Errorf("create database restore secrets directory: %w", err)
 	}
 	defer func() { _ = os.RemoveAll(secretsDir) }()
-	if err := os.Chmod(secretsDir, 0o700); err != nil { //nolint:gosec
+	if err := os.Chmod(secretsDir, 0o700); err != nil {
 		return fmt.Errorf("secure database restore secrets directory: %w", err)
 	}
 	passfile, err := writeLdapPasswordFile(secretsDir, password)

@@ -37,7 +37,7 @@ func runShellScript(
 	envVars []string,
 	onLine func(string),
 ) (string, map[string]string, error) {
-	if err := os.Chmod(scriptFilePath, 0755); err != nil { //nolint:gosec
+	if err := os.Chmod(scriptFilePath, 0755); err != nil {
 		return "", nil, fmt.Errorf(
 			"failed to make script file executable: %w", err,
 		)

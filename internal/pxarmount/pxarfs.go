@@ -355,7 +355,7 @@ func (fs *PxarFS) Readlink(cancel <-chan struct{}, header *fuse.InHeader) ([]byt
 	if err != nil {
 		return nil, fuse.EIO
 	}
-	return unsafe.Slice(unsafe.StringData(entry.LinkTarget), len(entry.LinkTarget)), fuse.OK //nolint:gosec
+	return unsafe.Slice(unsafe.StringData(entry.LinkTarget), len(entry.LinkTarget)), fuse.OK
 }
 
 func (fs *PxarFS) ListXAttr(cancel <-chan struct{}, header *fuse.InHeader, dest []byte) (uint32, fuse.Status) {

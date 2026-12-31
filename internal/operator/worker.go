@@ -39,11 +39,11 @@ const (
 	WorkerMountPath           = "/backup"
 	WorkerStagingPath         = "/staging"
 	WorkerTmpPath             = "/tmp"
-	WorkerDBSecretDir         = "/run/pbs-plus/db-secret" //nolint:gosec
+	WorkerDBSecretDir         = "/run/pbs-plus/db-secret"
 	WorkerDBCADir             = "/run/pbs-plus/db-ca"
 	WorkerBinDir              = "/pbs-bin"
 	WorkerTerminationLog      = "/dev/termination-log"
-	WorkerTokenDir            = "/var/run/secrets/pbs-plus" //nolint:gosec
+	WorkerTokenDir            = "/var/run/secrets/pbs-plus"
 	WorkerTokenFile           = WorkerTokenDir + "/token"
 	WorkerContainerName       = "pbs-plus-worker"
 	defaultWorkerDeadlineSec  = 12 * 3600
@@ -940,7 +940,7 @@ func CopyBinary(dst string) error {
 	defer func() { _ = in.Close() }()
 
 	tmp := dst + ".tmp"
-	out, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755) //nolint:gosec
+	out, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
 	if err != nil {
 		return fmt.Errorf("create temporary binary %s: %w", tmp, err)
 	}
@@ -1267,7 +1267,7 @@ func RunDatabaseRestoreWorker(ctx context.Context, cfg DatabaseRestoreWorkerRunt
 				log.Error(rErr, "failed removing database restore staging directory", "restoreID", cfg.RestoreID)
 			}
 		}()
-		if cErr := os.Chmod(archiveDir, 0o700); cErr != nil { //nolint:gosec
+		if cErr := os.Chmod(archiveDir, 0o700); cErr != nil {
 			return fmt.Errorf("secure database restore staging directory: %w", cErr)
 		}
 

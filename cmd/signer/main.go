@@ -54,8 +54,8 @@ func mustECDSAKey() *ecdsa.PrivateKey {
 	}
 
 	var pemData []byte
-	if _, err := os.Stat(keyData); err == nil { //nolint:gosec
-		pemData, err = os.ReadFile(keyData) //nolint:gosec
+	if _, err := os.Stat(keyData); err == nil {
+		pemData, err = os.ReadFile(keyData)
 		if err != nil {
 			fatalf("read ECDSA key file: %v", err)
 		}
@@ -95,7 +95,7 @@ func cmdEd25519Pubkey() {
 }
 
 func readArtifact(artifact string) []byte {
-	f, err := os.Open(artifact) //nolint:gosec
+	f, err := os.Open(artifact)
 	if err != nil {
 		fatalf("open artifact: %v", err)
 	}
@@ -121,7 +121,7 @@ func cmdEd25519Sign(artifact, sigOut string) {
 		fatalf("unexpected signature size %d", len(sig))
 	}
 
-	if err := os.WriteFile(sigOut, sig, 0o644); err != nil { //nolint:gosec
+	if err := os.WriteFile(sigOut, sig, 0o644); err != nil {
 		fatalf("write signature: %v", err)
 	}
 }
@@ -155,7 +155,7 @@ func cmdECDSASign(artifact, sigOut string) {
 	}
 
 	encoded := base64.StdEncoding.EncodeToString(sig)
-	if err := os.WriteFile(sigOut, []byte(encoded), 0o644); err != nil { //nolint:gosec
+	if err := os.WriteFile(sigOut, []byte(encoded), 0o644); err != nil {
 		fatalf("write signature: %v", err)
 	}
 }

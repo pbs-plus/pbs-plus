@@ -94,13 +94,13 @@ func GetWinACLsHandle(h windows.Handle) (owner string, group string, acls []fswi
 			continue
 		}
 
-		pSid := (*windows.SID)(unsafe.Pointer(e.Trustee.TrusteeValue)) //nolint:gosec,govet
+		pSid := (*windows.SID)(unsafe.Pointer(e.Trustee.TrusteeValue))
 
 		if pSid == nil {
 			continue
 		}
 
-		if !isSafePointer(unsafe.Pointer(pSid)) { //nolint:gosec
+		if !isSafePointer(unsafe.Pointer(pSid)) {
 			continue
 		}
 
@@ -137,9 +137,9 @@ func GetExplicitEntriesFromACL(acl *windows.ACL) (uintptr, uint32, error) {
 	var explicitEntriesPtr uintptr
 
 	ret, _, callErr := procGetExplicitEntriesFromACL.Call(
-		uintptr(unsafe.Pointer(acl)),                 //nolint:gosec
-		uintptr(unsafe.Pointer(&entriesCount)),       //nolint:gosec
-		uintptr(unsafe.Pointer(&explicitEntriesPtr)), //nolint:gosec
+		uintptr(unsafe.Pointer(acl)),
+		uintptr(unsafe.Pointer(&entriesCount)),
+		uintptr(unsafe.Pointer(&explicitEntriesPtr)),
 	)
 
 	if ret != uintptr(windows.ERROR_SUCCESS) {
@@ -206,7 +206,7 @@ func safeEntriesToSlice(entriesPtr uintptr, count uint32) ([]windows.EXPLICIT_AC
 		return nil, fmt.Errorf("integer overflow in size calculation")
 	}
 
-	slice := unsafe.Slice((*windows.EXPLICIT_ACCESS)(unsafe.Pointer(entriesPtr)), int(count)) //nolint:gosec,govet
+	slice := unsafe.Slice((*windows.EXPLICIT_ACCESS)(unsafe.Pointer(entriesPtr)), int(count))
 
 	// Validate we can safely access the memory by checking first and last entries
 	if len(slice) > 0 {
@@ -227,11 +227,11 @@ func isValidACL(acl *windows.ACL) bool {
 		return false
 	}
 
-	if !isSafePointer(unsafe.Pointer(acl)) { //nolint:gosec
+	if !isSafePointer(unsafe.Pointer(acl)) {
 		return false
 	}
 
-	header := (*aclHeader)(unsafe.Pointer(acl)) //nolint:gosec
+	header := (*aclHeader)(unsafe.Pointer(acl))
 
 	const minACLSize = 8
 	const maxACLSize = 65535
@@ -258,7 +258,7 @@ func isValidSIDPointer(sid *windows.SID) bool {
 		return false
 	}
 
-	if !isSafePointer(unsafe.Pointer(sid)) { //nolint:gosec
+	if !isSafePointer(unsafe.Pointer(sid)) {
 		return false
 	}
 

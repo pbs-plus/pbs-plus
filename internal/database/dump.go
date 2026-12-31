@@ -88,7 +88,7 @@ func StageDump(ctx context.Context, parent string, target Target, password strin
 			_ = os.RemoveAll(root)
 		}
 	}()
-	if err = os.Chmod(root, 0o700); err != nil { //nolint:gosec
+	if err = os.Chmod(root, 0o700); err != nil {
 		return nil, fmt.Errorf("secure database staging directory: %w", err)
 	}
 

@@ -166,7 +166,7 @@ func Send(mode string, jobType JobType, jobID, datastore string, jobErr error, d
 func sendViaSpool(n notification) {
 	n.Metadata.Severity = normalizeSeverity(n.Metadata.Severity)
 
-	if err := os.MkdirAll(SpoolDir, 0770); err != nil { //nolint:gosec
+	if err := os.MkdirAll(SpoolDir, 0770); err != nil {
 		log.Error(err, "failed to create notification spool dir")
 		logFallback(n)
 		return
@@ -212,7 +212,7 @@ func writeSpoolFile(path string, data []byte) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	if err := os.Chmod(tmpName, 0660); err != nil { //nolint:gosec
+	if err := os.Chmod(tmpName, 0660); err != nil {
 		return err
 	}
 	if err := os.Rename(tmpName, path); err != nil {

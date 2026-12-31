@@ -56,7 +56,7 @@ func (r *DirReader) readdir(n int, blockSize uint64) ([]fswire.AgentFileInfo, er
 	out := make([]fswire.AgentFileInfo, 0, min(limit, defaultBatchSize))
 	ents := make([]dirent, 0, min(limit, defaultBatchSize))
 
-	fullByteBuf := unsafe.Slice((*byte)(unsafe.Pointer(&r.buf[0])), len(r.buf)*8) //nolint:gosec
+	fullByteBuf := unsafe.Slice((*byte)(unsafe.Pointer(&r.buf[0])), len(r.buf)*8)
 
 	for len(out) < limit {
 		if r.bufp >= r.nbuf {
@@ -307,10 +307,10 @@ func statxDirent(fd int, name string, sx *unix.Statx_t) error {
 	_, _, errno := unix.Syscall6(
 		unix.SYS_STATX,
 		uintptr(fd),
-		uintptr(unsafe.Pointer(&path[0])), //nolint:gosec
+		uintptr(unsafe.Pointer(&path[0])),
 		uintptr(unix.AT_SYMLINK_NOFOLLOW|unix.AT_STATX_DONT_SYNC),
 		uintptr(statxMask),
-		uintptr(unsafe.Pointer(sx)), //nolint:gosec
+		uintptr(unsafe.Pointer(sx)),
 		0,
 	)
 	runtime.KeepAlive(&path)

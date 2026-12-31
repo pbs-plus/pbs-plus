@@ -146,7 +146,7 @@ func (s *Server) platformMmap(fh *FileHandle, off int64, length int) ([]byte, fu
 		return nil, nil, false
 	}
 
-	data := unsafe.Slice((*byte)(unsafe.Pointer(addr)), size) //nolint:gosec,govet
+	data := unsafe.Slice((*byte)(unsafe.Pointer(addr)), size)
 	return data[diff : diff+length], func() {
 		if err := windows.UnmapViewOfFile(addr); err != nil {
 			log.Error(err, "agentfs: unmapping file view failed")

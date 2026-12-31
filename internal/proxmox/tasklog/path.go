@@ -34,7 +34,7 @@ func CreateTaskLogFile(upid string) (*os.File, string, error) {
 		return nil, "", err
 	}
 
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o660) //nolint:gosec
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o660)
 	if err != nil {
 		return nil, "", err
 	}

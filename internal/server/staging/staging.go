@@ -40,7 +40,7 @@ func Root(ctx context.Context, store string) string {
 }
 
 func prepare(dir string) string {
-	if err := os.MkdirAll(dir, dirMode); err != nil { //nolint:gosec
+	if err := os.MkdirAll(dir, dirMode); err != nil {
 		log.Warn("staging directory is unusable, falling back to the system temporary directory",
 			"dir", dir, "error", err)
 		return ""

@@ -181,7 +181,7 @@ func flockPath(path string, mode LockMode, target lockTarget) (*heldFileLock, er
 			flags = os.O_RDONLY
 		}
 	}
-	file, err := os.OpenFile(path, flags, 0o660) //nolint:gosec
+	file, err := os.OpenFile(path, flags, 0o660)
 	if err != nil {
 		return nil, err
 	}

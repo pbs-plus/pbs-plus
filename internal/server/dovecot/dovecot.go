@@ -171,7 +171,7 @@ func StageBackup(ctx context.Context, parent string, target coredb.Target, passw
 			_ = os.RemoveAll(root)
 		}
 	}()
-	if err = os.Chmod(root, 0o700); err != nil { //nolint:gosec
+	if err = os.Chmod(root, 0o700); err != nil {
 		return nil, fmt.Errorf("secure Dovecot staging directory: %w", err)
 	}
 
@@ -356,7 +356,7 @@ func restoreUser(ctx context.Context, archiveDir string, user ManifestUser, targ
 	defer func() {
 		_ = os.RemoveAll(secretsDir)
 	}()
-	if err := os.Chmod(secretsDir, 0o700); err != nil { //nolint:gosec
+	if err := os.Chmod(secretsDir, 0o700); err != nil {
 		return fmt.Errorf("secure Dovecot restore secrets directory: %w", err)
 	}
 	configPath, err := writeClientConfig(secretsDir, mailDir, target.DatabaseCACertificate, password)
