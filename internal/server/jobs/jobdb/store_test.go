@@ -11,7 +11,7 @@ import (
 
 func openTestJobStore(t *testing.T) *Store {
 	t.Helper()
-	store, err := Open(filepath.Join(t.TempDir(), "jobs.db"))
+	store, err := Open(t.Context(), filepath.Join(t.TempDir(), "jobs.db"))
 	if err != nil {
 		t.Fatalf("Open failed: %v", err)
 	}

@@ -18,7 +18,7 @@ import (
 
 func newTestJobEngine(t *testing.T) *jobs.Engine {
 	t.Helper()
-	db, err := jobdb.Open(filepath.Join(t.TempDir(), "jobs.db"))
+	db, err := jobdb.Open(t.Context(), filepath.Join(t.TempDir(), "jobs.db"))
 	if err != nil {
 		t.Fatalf("open jobdb: %v", err)
 	}

@@ -404,11 +404,13 @@ func SpawnReplacement(
 		if cmd.Process != nil {
 			_ = cmd.Process.Signal(syscall.SIGTERM)
 			select {
-			case <-waitCh: //nolint:errcheck
+			case err := <-waitCh:
+				_ = err
 				return
 			case <-time.After(2 * time.Second):
 				_ = cmd.Process.Kill()
-				<-waitCh //nolint:errcheck
+				err := <-waitCh
+				_ = err
 			}
 		}
 	}

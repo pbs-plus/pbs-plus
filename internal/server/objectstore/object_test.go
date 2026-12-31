@@ -48,7 +48,7 @@ func newRoundTripHandler(t *testing.T) (handler *Handler, root, indexPath string
 		t.Fatal(err)
 	}
 	indexPath = filepath.Join(t.TempDir(), "index.db")
-	if err := handler.OpenKeyIndex(indexPath); err != nil {
+	if err := handler.OpenKeyIndex(t.Context(), indexPath); err != nil {
 		t.Fatal(err)
 	}
 
@@ -320,7 +320,7 @@ func TestObjectIndexSurvivesRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	restarted.resolveDatastore = handler.resolveDatastore
-	if err := restarted.OpenKeyIndex(indexPath); err != nil {
+	if err := restarted.OpenKeyIndex(t.Context(), indexPath); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = restarted.Close() })

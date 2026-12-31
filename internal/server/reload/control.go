@@ -90,7 +90,8 @@ func RunControlServer(ctx context.Context, socketPath string, onReload func(cont
 	select {
 	case <-ctx.Done():
 		_ = listener.Close()
-		<-acceptErr //nolint:errcheck
+		err := <-acceptErr
+		_ = err
 	case aerr := <-acceptErr:
 		if ctx.Err() == nil {
 			stopErr = fmt.Errorf("reload control server stopped: %w", aerr)

@@ -5,7 +5,6 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
-	"math/rand/v2"
 	"net"
 	"net/http"
 	"os"
@@ -17,6 +16,7 @@ import (
 	"github.com/fxamacker/cbor/v2"
 	"github.com/pbs-plus/pbs-plus/internal/agent/agentfs/fswire"
 	"github.com/pbs-plus/pbs-plus/internal/arpc"
+	"github.com/pbs-plus/pbs-plus/internal/crypto"
 	"github.com/pbs-plus/pbs-plus/internal/log"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -468,7 +468,7 @@ func (o *Operator) arpcLoop(ctx context.Context, identity *IdentityManager, targ
 				log.Warn("PBS Plus aRPC connection unavailable, retrying", "addr", address, "error", connErr.Error())
 			}
 
-			jittered := time.Duration(float64(backoff) * (0.8 + 0.4*rand.Float64())) //nolint:gosec
+			jittered := time.Duration(float64(backoff) * (0.8 + 0.4*crypto.RandomFloat64()))
 			if !sleepContext(ctx, min(jittered, maxWait)) {
 				return
 			}

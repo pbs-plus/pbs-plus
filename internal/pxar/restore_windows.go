@@ -130,7 +130,7 @@ func closeHandle(h windows.Handle) {
 }
 
 func setBasicInfo(h windows.Handle, info *fileBasicInfo) error {
-	return windows.SetFileInformationByHandle(h, windows.FileBasicInfo, (*byte)(unsafe.Pointer(info)), uint32(unsafe.Sizeof(*info))) //nolint:gosec
+	return windows.SetFileInformationByHandle(h, windows.FileBasicInfo, (*byte)(unsafe.Pointer(info)), uint32(unsafe.Sizeof(*info)))
 }
 
 // restoreWindowsACLsFromPath opens the file with WRITE_DAC|WRITE_OWNER and
@@ -287,7 +287,7 @@ func writeAlternateDataStreams(ctx context.Context, st *restoreState, name strin
 		if stream == "" || strings.ContainsAny(stream, `<>:"/\|?*`) {
 			continue
 		}
-		st.reportErr(ctx, "write ads "+k, name, os.WriteFile(name+":"+stream, v, 0o666)) //nolint:gosec
+		st.reportErr(ctx, "write ads "+k, name, os.WriteFile(name+":"+stream, v, 0o644))
 	}
 }
 
@@ -352,9 +352,9 @@ func buildDACLFromACEs(winACLs []fswire.WinACL) (acl *windows.ACL, sids []*windo
 	var newACL *windows.ACL
 	ret, _, _ := procSetEntriesInACLW.Call(
 		uintptr(len(entries)),
-		uintptr(unsafe.Pointer(&entries[0])), //nolint:gosec
+		uintptr(unsafe.Pointer(&entries[0])),
 		0,
-		uintptr(unsafe.Pointer(&newACL)), //nolint:gosec
+		uintptr(unsafe.Pointer(&newACL)),
 	)
 	if ret != 0 {
 		return nil, sids, fmt.Errorf("SetEntriesInAcl failed: %w", syscall.Errno(ret))
@@ -400,14 +400,14 @@ func sidPtr(s *windows.SID) uintptr {
 	if s == nil {
 		return 0
 	}
-	return uintptr(unsafe.Pointer(s)) //nolint:gosec
+	return uintptr(unsafe.Pointer(s))
 }
 
 func aclPtr(a *windows.ACL) uintptr {
 	if a == nil {
 		return 0
 	}
-	return uintptr(unsafe.Pointer(a)) //nolint:gosec
+	return uintptr(unsafe.Pointer(a))
 }
 
 func localFreePtr(p uintptr) {

@@ -3,8 +3,9 @@
 package tasklog
 
 import (
+	"crypto/rand"
+	"encoding/binary"
 	"fmt"
-	"math/rand/v2"
 	"os"
 	"time"
 
@@ -36,7 +37,9 @@ func NewTask(node, workerType, wid string) proxmox.Task {
 	pidHex := fmt.Sprintf("%08X", task.PID)
 	pstartHex := fmt.Sprintf("%08X", task.PStart)
 	startHex := fmt.Sprintf("%08X", uint32(task.StartTime))
-	task.TaskID = fmt.Sprintf("%08X", rand.Uint32()) //nolint:gosec
+	var b [4]byte
+	_, _ = rand.Read(b[:])
+	task.TaskID = fmt.Sprintf("%08X", binary.BigEndian.Uint32(b[:]))
 	task.UPID = fmt.Sprintf("UPID:%s:%s:%s:%s:%s:%s:%s:%s:",
 		task.Node, pidHex, pstartHex, task.TaskID, startHex, task.WorkerType, task.WID, task.User)
 	return task

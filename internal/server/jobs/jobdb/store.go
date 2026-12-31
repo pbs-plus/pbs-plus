@@ -115,11 +115,11 @@ type Store struct {
 
 // Open opens (creating if needed) the engine database at path and
 // applies migrations. Empty path falls back to DefaultPath.
-func Open(path string) (*Store, error) {
+func Open(ctx context.Context, path string) (*Store, error) {
 	if path == "" {
 		path = DefaultPath
 	}
-	db, err := sqldb.Open(path, migrations, "migrations")
+	db, err := sqldb.Open(ctx, path, migrations, "migrations")
 	if err != nil {
 		return nil, err
 	}

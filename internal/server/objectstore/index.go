@@ -37,8 +37,8 @@ type keyIndex struct {
 	write *objectstorequery.Queries
 }
 
-func openKeyIndex(path string) (*keyIndex, error) {
-	db, err := sqldb.Open(path, objectstoreMigrations, "migrations")
+func openKeyIndex(ctx context.Context, path string) (*keyIndex, error) {
+	db, err := sqldb.Open(ctx, path, objectstoreMigrations, "migrations")
 	if err != nil {
 		return nil, err
 	}

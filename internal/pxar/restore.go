@@ -182,6 +182,13 @@ func RestoreWithOptions(ctx context.Context, client *Client, sources []string, o
 // cleanupStaleTemps removes leftover .pxar-restore-* temp files from a prior
 // crash, walking the destination root and deleting matches without aborting.
 func cleanupStaleTemps(root string) {
+	dirRoot, err := os.OpenRoot(root)
+	if err != nil {
+		log.Error(err, "")
+		return
+	}
+	defer func() { _ = dirRoot.Close() }()
+
 	if err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
 			return nil //nolint:nilerr
@@ -191,11 +198,11 @@ func cleanupStaleTemps(root string) {
 		}
 		name := d.Name()
 		if strings.HasPrefix(name, ".pxar-restore-") {
-			if rmErr := os.Remove(path); rmErr != nil && !os.IsNotExist(rmErr) { //nolint:gosec
-				log.Warn("restore: could not remove stale temp file",
-
-					"error", rmErr.Error(), "path", path)
-
+			if relPath, relErr := filepath.Rel(root, path); relErr == nil {
+				if rmErr := dirRoot.Remove(relPath); rmErr != nil && !os.IsNotExist(rmErr) {
+					log.Warn("restore: could not remove stale temp file",
+						"error", rmErr.Error(), "path", path)
+				}
 			}
 		}
 		return nil
@@ -514,7 +521,7 @@ func copyFile(src, dst string) error {
 		}
 	}()
 
-	out, err := os.OpenFile(dst, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o666) //nolint:gosec
+	out, err := os.Create(dst)
 	if err != nil {
 		return err
 	}

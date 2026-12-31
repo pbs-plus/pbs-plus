@@ -115,7 +115,7 @@ func Run(appCtx, serveCtx context.Context, app *application.Runtime) (*Services,
 		}
 	}()
 
-	engineDB, err := jobdb.Open("") //nolint:contextcheck
+	engineDB, err := jobdb.Open(appCtx, "")
 	if err != nil {
 		return nil, fmt.Errorf("opening workflow engine database: %w", err)
 	}

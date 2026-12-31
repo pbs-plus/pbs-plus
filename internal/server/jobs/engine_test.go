@@ -637,7 +637,7 @@ func TestDatabase_ResourceLockHolderNamesBlocker(t *testing.T) {
 
 func newTestEngine(t *testing.T) (*Engine, *jobdb.Store) {
 	t.Helper()
-	db, err := jobdb.Open(filepath.Join(t.TempDir(), "jobs.db"))
+	db, err := jobdb.Open(t.Context(), filepath.Join(t.TempDir(), "jobs.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

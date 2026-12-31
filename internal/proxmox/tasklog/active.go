@@ -4,8 +4,9 @@ package tasklog
 
 import (
 	"bufio"
+	"crypto/rand"
+	"encoding/binary"
 	"fmt"
-	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"sort"
@@ -81,7 +82,7 @@ func lockTaskList(exclusive bool) (*taskListLock, error) {
 
 	lockProcess(exclusive)
 
-	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o660) //nolint:gosec
+	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o660)
 	if err != nil {
 		unlockProcess(exclusive)
 		return nil, fmt.Errorf("tasklog: open task list lock: %w", err)
@@ -112,7 +113,9 @@ func lockTaskList(exclusive bool) (*taskListLock, error) {
 			unlockProcess(exclusive)
 			return nil, fmt.Errorf("tasklog: acquire task list lock: %w", err)
 		}
-		time.Sleep(backoff/2 + rand.N(backoff/2+1)) //nolint:gosec
+		var b [8]byte
+		_, _ = rand.Read(b[:])
+		time.Sleep(backoff/2 + time.Duration(binary.LittleEndian.Uint64(b[:])%uint64(backoff/2+1)))
 		if backoff < lockPollMax {
 			backoff *= 2
 		}
@@ -240,7 +243,7 @@ func appendArchiveLines(finished []TaskListInfo) error {
 		return nil
 	}
 
-	archive, err := os.OpenFile(archivePath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o660) //nolint:gosec
+	archive, err := os.OpenFile(archivePath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o660)
 	if err != nil {
 		return fmt.Errorf("tasklog: open archive: %w", err)
 	}

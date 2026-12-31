@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math/rand/v2"
 	"net/http"
 	"os"
 	"os/exec"
@@ -19,6 +18,7 @@ import (
 	"github.com/pbs-plus/pbs-plus/internal/agent/allowedroots"
 	"github.com/pbs-plus/pbs-plus/internal/agent/snapshots"
 	"github.com/pbs-plus/pbs-plus/internal/arpc"
+	"github.com/pbs-plus/pbs-plus/internal/crypto"
 	"github.com/pbs-plus/pbs-plus/internal/log"
 	"github.com/pbs-plus/pbs-plus/internal/safemap"
 	"github.com/pbs-plus/pbs-plus/internal/validate"
@@ -143,7 +143,7 @@ func cmdBackup(sourceMode, readMode, drive, subpath, backupID *string) {
 						return
 					}
 
-					mult := 1 + jitter*(2*rand.Float64()-1) //nolint:gosec
+					mult := 1 + jitter*(2*crypto.RandomFloat64()-1)
 					sleep := min(time.Duration(float64(backoff)*mult), maxWait)
 					log.Warn(fmt.Sprintf("Connection failed, retrying in %v", sleep), "error", err.Error())
 

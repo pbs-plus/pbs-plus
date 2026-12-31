@@ -6,12 +6,15 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/http/pprof"
 	"os"
 	"path/filepath"
 	"time"
 
 	"github.com/pbs-plus/pbs-plus/internal/log"
 )
+
+const pprofReadHeaderTimeout = 10 * time.Second
 
 var (
 	runBackup  = cmdBackup
@@ -81,7 +84,13 @@ func Entry() {
 				}
 
 				log.Info("pprof server listening", "addr", addr)
-				pprofSrv := &http.Server{ReadHeaderTimeout: 10 * time.Second}
+				pprofMux := http.NewServeMux()
+				pprofMux.HandleFunc("/debug/pprof/", pprof.Index)
+				pprofMux.HandleFunc("/debug/pprof/cmdline", pprof.Cmdline)
+				pprofMux.HandleFunc("/debug/pprof/profile", pprof.Profile)
+				pprofMux.HandleFunc("/debug/pprof/symbol", pprof.Symbol)
+				pprofMux.HandleFunc("/debug/pprof/trace", pprof.Trace)
+				pprofSrv := &http.Server{Handler: pprofMux, ReadHeaderTimeout: pprofReadHeaderTimeout}
 				log.Error(pprofSrv.Serve(listener), "pprof server stopped")
 				return
 			}

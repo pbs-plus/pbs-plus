@@ -7,6 +7,14 @@ import (
 	"syscall"
 )
 
+type filesystemCapabilities struct {
+	supportsACLs           bool
+	supportsPersistentACLs bool
+	supportsXAttrs         bool
+	supportsChown          bool
+	prefersSequentialOps   bool
+}
+
 func getFilesystemCapabilities(path string) filesystemCapabilities {
 	absPath, err := filepath.Abs(path)
 	if err != nil {

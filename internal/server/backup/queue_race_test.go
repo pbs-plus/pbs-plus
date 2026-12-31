@@ -30,7 +30,7 @@ func raceTestHarness(t *testing.T, workflow jobs.Workflow) (*application.Runtime
 	}
 	t.Cleanup(func() { _ = cdb.Close() })
 
-	engineDB, err := jobdb.Open(filepath.Join(t.TempDir(), "jobs.db"))
+	engineDB, err := jobdb.Open(t.Context(), filepath.Join(t.TempDir(), "jobs.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

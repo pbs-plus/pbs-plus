@@ -17,7 +17,7 @@ import (
 	"github.com/golang-migrate/migrate/v4"
 	"github.com/golang-migrate/migrate/v4/database/sqlite"
 	"github.com/golang-migrate/migrate/v4/source/iofs"
-	_ "modernc.org/sqlite" //nolint:revive
+	_ "modernc.org/sqlite"
 )
 
 // Handle is one SQLite database with a read-only pool and a single writer.
@@ -130,7 +130,7 @@ func (d *Handle) Migrate(fs embed.FS, subdir string) error {
 }
 
 // Open opens or creates the SQLite database at path and applies migrations.
-func Open(path string, fs embed.FS, subdir string) (*Handle, error) {
+func Open(ctx context.Context, path string, fs embed.FS, subdir string) (*Handle, error) {
 	if path == "" {
 		return nil, errors.New("sqldb: path is required")
 	}
@@ -161,7 +161,7 @@ func Open(path string, fs embed.FS, subdir string) (*Handle, error) {
 	}()
 	writer.SetMaxOpenConns(1)
 
-	if _, err := writer.ExecContext(context.Background(), "PRAGMA journal_mode=WAL;PRAGMA foreign_keys=ON;"); err != nil {
+	if _, err := writer.ExecContext(ctx, "PRAGMA journal_mode=WAL;PRAGMA foreign_keys=ON;"); err != nil {
 		return nil, fmt.Errorf("sqldb: pragmas: %w", err)
 	}
 

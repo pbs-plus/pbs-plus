@@ -25,7 +25,7 @@ func startEngine(t *testing.T, kind string, workflow jobs.Workflow) (*jobs.Engin
 	t.Cleanup(tasklog.UseTaskDir(t.TempDir()))
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	db, err := jobdb.Open(filepath.Join(t.TempDir(), "jobs.db"))
+	db, err := jobdb.Open(t.Context(), filepath.Join(t.TempDir(), "jobs.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

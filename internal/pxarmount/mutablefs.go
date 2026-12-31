@@ -173,8 +173,14 @@ func (fs *MutableFS) InitMutableRoot() error {
 //
 // Directories are kept (they may be parents of tracked files and are cheap).
 func (fs *MutableFS) ReconcileMutableDir() error {
+	mutableRoot, err := os.OpenRoot(fs.mutableDir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = mutableRoot.Close() }()
+
 	updated := false
-	err := filepath.Walk(fs.mutableDir, func(absPath string, info os.FileInfo, err error) error {
+	err = filepath.Walk(fs.mutableDir, func(absPath string, info os.FileInfo, err error) error {
 		if err != nil {
 			return nil //nolint:nilerr
 		}
@@ -200,7 +206,7 @@ func (fs *MutableFS) ReconcileMutableDir() error {
 				return nil
 			}
 			if pxarPath == "" {
-				if err := os.Remove(absPath); err != nil { //nolint:gosec
+				if err := mutableRoot.Remove(relPath); err != nil {
 					fs.logNonFatal("reconcile-remove", fusePath, err)
 				}
 				return nil
@@ -215,7 +221,7 @@ func (fs *MutableFS) ReconcileMutableDir() error {
 
 		if nodeID == 0 {
 			if pxarPath == "" {
-				if err := os.Remove(absPath); err != nil { //nolint:gosec
+				if err := mutableRoot.Remove(relPath); err != nil {
 					fs.logNonFatal("reconcile-remove", fusePath, err)
 				}
 				return nil
@@ -234,7 +240,7 @@ func (fs *MutableFS) ReconcileMutableDir() error {
 		}
 
 		if !node.HasData {
-			if err := os.Remove(absPath); err != nil { //nolint:gosec
+			if err := mutableRoot.Remove(relPath); err != nil {
 				fs.logNonFatal("reconcile-remove", fusePath, err)
 			}
 			return nil

@@ -108,6 +108,7 @@ type zipFileState struct {
 	uncomp int64
 
 	dataOff   int64
+	ringPtr   *[]byte
 	ring      []byte
 	ringStart int64
 	fed       int64
@@ -543,14 +544,16 @@ func (ov *zipOverlay) dataOffset(ctx context.Context, e *zipEntry) (int64, error
 }
 
 var zipRingPool = sync.Pool{New: func() any {
-	return make([]byte, zipRingSize)
+	b := make([]byte, zipRingSize)
+	return &b
 }}
 
-func getZipRing() []byte {
-	if b, ok := zipRingPool.Get().([]byte); ok {
+func getZipRing() *[]byte {
+	if b, ok := zipRingPool.Get().(*[]byte); ok {
 		return b
 	}
-	return make([]byte, zipRingSize)
+	b := make([]byte, zipRingSize)
+	return &b
 }
 
 func (zs *zipFileState) init(ctx context.Context) error {
@@ -560,7 +563,8 @@ func (zs *zipFileState) init(ctx context.Context) error {
 			return fmt.Errorf("%w: %w", errZipUnsupported, err)
 		}
 		zs.fr = fr
-		zs.ring = getZipRing()
+		zs.ringPtr = getZipRing()
+		zs.ring = *zs.ringPtr
 		return nil
 	}
 	off, err := zs.ov.dataOffset(ctx, zs.ent)
@@ -573,7 +577,8 @@ func (zs *zipFileState) init(ctx context.Context) error {
 	zs.sec = io.NewSectionReader(zipSrc{zs.ov.readAt}, off, zs.ent.compSize)
 	zs.br = bufio.NewReaderSize(zs.sec, zipSrcBufSize)
 	zs.fr = flate.NewReader(zs.br)
-	zs.ring = getZipRing()
+	zs.ringPtr = getZipRing()
+	zs.ring = *zs.ringPtr
 	return nil
 }
 
@@ -815,12 +820,13 @@ func (zs *zipFileState) close() {
 	if zs.fr != nil {
 		_ = zs.fr.Close()
 	}
-	if zs.ring != nil {
-		zipRingPool.Put(zs.ring) //nolint:staticcheck
+	if zs.ringPtr != nil {
+		zipRingPool.Put(zs.ringPtr)
 	}
 	zs.fr = nil
 	zs.sec = nil
 	zs.br = nil
+	zs.ringPtr = nil
 	zs.ring = nil
 	zs.ringStart = 0
 	zs.fed = 0

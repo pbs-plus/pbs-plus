@@ -18,13 +18,13 @@ func TestEngine_DrainWaitActiveAndCrossProcessCancelAndRetry(t *testing.T) {
 	t.Cleanup(cancel)
 
 	dbPath := filepath.Join(t.TempDir(), "jobs.db")
-	db1, err := jobdb.Open(dbPath)
+	db1, err := jobdb.Open(t.Context(), dbPath)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db1.Close() })
 
-	db2, err := jobdb.Open(dbPath)
+	db2, err := jobdb.Open(t.Context(), dbPath)
 	if err != nil {
 		t.Fatal(err)
 	}

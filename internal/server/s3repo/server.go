@@ -55,7 +55,7 @@ func start(ctx context.Context, r Repository) (*instance, error) {
 	if err := handler.OpenMultipartSpool(filepath.Join(stateDir(), r.Name+"-uploads")); err != nil {
 		log.Error(err, "s3 repository "+r.Name+" multipart spool")
 	}
-	if err := handler.OpenKeyIndex(filepath.Join(stateDir(), r.Name+".db")); err != nil { //nolint:contextcheck
+	if err := handler.OpenKeyIndex(ctx, filepath.Join(stateDir(), r.Name+".db")); err != nil {
 		log.Error(err, "s3 repository "+r.Name+" key index; serving via snapshot scan")
 	}
 	var lc net.ListenConfig

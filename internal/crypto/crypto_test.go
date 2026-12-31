@@ -334,3 +334,18 @@ func TestMigrateNaclKeyReturnsNonNotExistReadError(t *testing.T) {
 		t.Fatal("MigrateNaclKeyIfExists returned nil when reading seal key failed with non-NotExist error")
 	}
 }
+
+func TestRandomFloat64(t *testing.T) {
+	const samples = 64
+	seen := make(map[float64]struct{}, samples)
+	for range samples {
+		v := RandomFloat64()
+		if !(v >= 0 && v < 1) {
+			t.Fatalf("RandomFloat64() = %v, want value in [0, 1)", v)
+		}
+		seen[v] = struct{}{}
+	}
+	if len(seen) <= 1 {
+		t.Fatalf("RandomFloat64() produced %d distinct value(s) across %d samples, want > 1", len(seen), samples)
+	}
+}

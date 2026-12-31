@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math/rand/v2"
 	"net/http"
 	"runtime"
 	"strings"
@@ -21,6 +20,7 @@ import (
 	"github.com/pbs-plus/pbs-plus/internal/agent/updater"
 	"github.com/pbs-plus/pbs-plus/internal/arpc"
 	"github.com/pbs-plus/pbs-plus/internal/conf"
+	"github.com/pbs-plus/pbs-plus/internal/crypto"
 	"github.com/pbs-plus/pbs-plus/internal/host"
 	"github.com/pbs-plus/pbs-plus/internal/log"
 	"github.com/pbs-plus/pbs-plus/internal/outpostwire"
@@ -269,7 +269,7 @@ func ConnectARPC(
 
 				sleep := min(
 					time.Duration(
-						float64(backoff)*(1+jitter*(2*rand.Float64()-1)), //nolint:gosec
+						float64(backoff)*(1+jitter*(2*crypto.RandomFloat64()-1)),
 					),
 					maxWait,
 				)

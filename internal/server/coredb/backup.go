@@ -250,13 +250,17 @@ func (db *Store) GetBackup(id string) (Backup, error) {
 }
 
 func (db *Store) populateBackupExtras(backup *Backup) {
+	db.populateBackupExtrasContext(db.ctx, backup)
+}
+
+func (db *Store) populateBackupExtrasContext(ctx context.Context, backup *Backup) {
 	if backup.History.LastRunUpid != "" {
-		if r, ok := tasklog.ResolveHistoryFields(db.ctx, backup.History.LastRunUpid); ok {
+		if r, ok := tasklog.ResolveHistoryFields(ctx, backup.History.LastRunUpid); ok {
 			applyBackupTaskHistory(&backup.History, r, time.Now().Unix())
 		}
 	}
 	if backup.History.LastSuccessfulUpid != "" {
-		if successTask, err := tasklog.GetTaskByUPID(db.ctx, backup.History.LastSuccessfulUpid); err == nil {
+		if successTask, err := tasklog.GetTaskByUPID(ctx, backup.History.LastSuccessfulUpid); err == nil {
 			backup.History.LastSuccessfulEndtime = max(backup.History.LastSuccessfulEndtime, successTask.EndTime)
 		}
 	}
@@ -429,12 +433,16 @@ func (db *Store) UpdateBackup(tx *Transaction, backup Backup) error {
 }
 
 func (db *Store) GetAllBackups() ([]Backup, error) {
-	rows, err := db.readQueries.ListAllBackups(db.ctx)
+	return db.GetAllBackupsContext(db.ctx)
+}
+
+func (db *Store) GetAllBackupsContext(ctx context.Context) ([]Backup, error) {
+	rows, err := db.readQueries.ListAllBackups(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("GetAllBackups: error querying backups: %w", err)
 	}
 
-	allExclusions, err := db.readQueries.ListAllBackupExclusions(db.ctx)
+	allExclusions, err := db.readQueries.ListAllBackupExclusions(ctx)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("GetAllBackups: error querying exclusions: %w", err)
 	}
@@ -461,7 +469,7 @@ func (db *Store) GetAllBackups() ([]Backup, error) {
 		}
 		backup.RawExclusions = strings.Join(pathSlice, "\n")
 
-		db.populateBackupExtras(&backup)
+		db.populateBackupExtrasContext(ctx, &backup)
 		backups[i] = backup
 	}
 

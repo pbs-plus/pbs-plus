@@ -13,7 +13,7 @@ import (
 func TestOpenClosesHandlesOnMigrationFailure(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "test.db")
 
-	_, err := Open(dbPath, embed.FS{}, "missing")
+	_, err := Open(t.Context(), dbPath, embed.FS{}, "missing")
 	if err == nil {
 		t.Fatal("Open with missing migration dir succeeded, want error")
 	}

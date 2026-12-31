@@ -62,8 +62,8 @@ func (h *Handler) datastoreRoot(ctx context.Context, name string) (string, error
 }
 
 // OpenKeyIndex opens the persistent S3 key index at path; without one every lookup scans snapshots.
-func (h *Handler) OpenKeyIndex(path string) error {
-	index, err := openKeyIndex(path)
+func (h *Handler) OpenKeyIndex(ctx context.Context, path string) error {
+	index, err := openKeyIndex(ctx, path)
 	if err != nil {
 		return err
 	}

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"syscall"
 	"testing"
 	"time"
@@ -98,7 +99,7 @@ func TestSessionLostDoesNotDoubleWrap(t *testing.T) {
 	fs := newTestFS()
 
 	already := fmt.Errorf("%w: severed", ErrSessionLost)
-	if got := fs.sessionLost(already); got != already { //nolint:errorlint
+	if got := fs.sessionLost(already); reflect.ValueOf(got).Pointer() != reflect.ValueOf(already).Pointer() {
 		t.Fatalf("sessionLost rewrapped an already tagged error: %v", got)
 	}
 }

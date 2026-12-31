@@ -62,7 +62,7 @@ func newTestEnv(t *testing.T, registerAll bool) *testEnv {
 	}
 	t.Cleanup(func() { _ = mdb.Close() })
 
-	edb, err := jobdb.Open(filepath.Join(t.TempDir(), "jobs.db"))
+	edb, err := jobdb.Open(t.Context(), filepath.Join(t.TempDir(), "jobs.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

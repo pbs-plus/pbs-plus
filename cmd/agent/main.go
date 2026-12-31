@@ -22,8 +22,6 @@ import (
 	"github.com/pbs-plus/pbs-plus/internal/conf"
 	"github.com/pbs-plus/pbs-plus/internal/crypto"
 	"github.com/pbs-plus/pbs-plus/internal/log"
-
-	_ "net/http/pprof" //nolint:gosec
 )
 
 const (

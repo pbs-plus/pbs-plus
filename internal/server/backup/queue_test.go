@@ -29,7 +29,7 @@ func TestPrepareAndCancelQueuedSlotWait(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = cdb.Close() })
 
-	engineDB, err := jobdb.Open(filepath.Join(t.TempDir(), "jobs.db"))
+	engineDB, err := jobdb.Open(t.Context(), filepath.Join(t.TempDir(), "jobs.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,7 +105,7 @@ func TestCancelQueuedRecordsWithCanceledContext(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = cdb.Close() })
 
-	engineDB, err := jobdb.Open(filepath.Join(t.TempDir(), "jobs.db"))
+	engineDB, err := jobdb.Open(t.Context(), filepath.Join(t.TempDir(), "jobs.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

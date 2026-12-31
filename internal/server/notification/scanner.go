@@ -102,7 +102,7 @@ func (s *AlertScanner) checkUnconfiguredTargets(ctx context.Context) {
 		return
 	}
 
-	backups, err := s.db.GetAllBackups() //nolint:contextcheck
+	backups, err := s.db.GetAllBackupsContext(ctx)
 	if err != nil {
 		return
 	}
@@ -167,7 +167,7 @@ func (s *AlertScanner) checkStaleBackups(ctx context.Context) {
 		log.Error(err, "")
 	}
 
-	backups, err := s.db.GetAllBackups() //nolint:contextcheck
+	backups, err := s.db.GetAllBackupsContext(ctx)
 	if err != nil {
 		return
 	}

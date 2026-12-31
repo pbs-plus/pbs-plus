@@ -75,7 +75,7 @@ func (s *Server) platformStat(path string) (fswire.AgentFileInfo, error) {
 	return fswire.AgentFileInfo{
 		Name:    lastPathElem(path),
 		Size:    st.Size,
-		Mode:    modeFromUnix(uint32(st.Mode)), //nolint:unconvert
+		Mode:    modeFromUnix(statMode(st)),
 		ModTime: time.Unix(st.Mtim.Sec, st.Mtim.Nsec).UnixNano(),
 		IsDir:   isDir,
 		Blocks:  blocks,
@@ -152,9 +152,9 @@ func (s *Server) initializeStatFS() error {
 		Bsize:   uint64(st.Bsize),
 		Blocks:  st.Blocks,
 		Bfree:   st.Bfree,
-		Bavail:  uint64(st.Bavail), //nolint:unconvert
+		Bavail:  statfsBavail(st),
 		Files:   st.Files,
-		Ffree:   uint64(st.Ffree), //nolint:unconvert
+		Ffree:   statfsFfree(st),
 		NameLen: getNameLenPlatform(st),
 	}
 	return nil

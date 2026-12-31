@@ -43,7 +43,7 @@ func Initialize(ctx context.Context, dbPath string) (*Store, error) {
 		initialized = true
 	}
 
-	db, err := sqldb.Open(dbPath, migrations, "migrations") //nolint:contextcheck
+	db, err := sqldb.Open(ctx, dbPath, migrations, "migrations")
 	if err != nil {
 		return nil, fmt.Errorf("Initialize: %w", err)
 	}
