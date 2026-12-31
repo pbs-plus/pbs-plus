@@ -1,6 +1,7 @@
 package pxarmount
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -32,7 +33,7 @@ func (j *Journal) GetNode(id int64) (*GraphNode, error) {
 	j.mu.RUnlock()
 
 	data, closer, err := j.db.Get(nodeKey(id))
-	if err == pebble.ErrNotFound {
+	if errors.Is(err, pebble.ErrNotFound) {
 		return nil, nil
 	}
 	if err != nil {
@@ -51,11 +52,11 @@ func (j *Journal) GetNode(id int64) (*GraphNode, error) {
 	return decodeNode(data, id), nil
 }
 
-func (j *Journal) createNodeInBatch(keys *[]pebbleSet, n *GraphNode) (int64, error) {
+func (j *Journal) createNodeInBatch(keys *[]pebbleSet, n *GraphNode) int64 {
 	id := j.allocNodeID()
 	n.ID = id
 	*keys = append(*keys, pebbleSet{key: nodeKey(id), value: encodeNode(n)})
-	return id, nil
+	return id
 }
 
 func (j *Journal) UpdateNode(n *GraphNode) error {
@@ -85,7 +86,7 @@ func (j *Journal) getNodeLocked(id int64) (*GraphNode, error) {
 		return decodeNode(v, id), nil
 	}
 	data, closer, err := j.db.Get(nodeKey(id))
-	if err == pebble.ErrNotFound {
+	if errors.Is(err, pebble.ErrNotFound) {
 		return nil, nil
 	}
 	if err != nil {
@@ -105,15 +106,15 @@ func (j *Journal) getNodeLocked(id int64) (*GraphNode, error) {
 }
 
 func (j *Journal) getEdgeLocked(parentID int64, name string) (int64, bool, error) {
-	k := edgeKey(parentID, name)
-	if v, ok := j.overlayGet(k); ok {
+	var overlayBuf [lookupKeyBufSize]byte
+	if v, ok := j.overlayGet(appendEdgeKey(overlayBuf[:0], parentID, name)); ok {
 		if v == nil {
 			return 0, false, nil
 		}
 		return decodeInt64(v), true, nil
 	}
-	val, closer, err := j.db.Get(k)
-	if err == pebble.ErrNotFound {
+	val, closer, err := j.db.Get(edgeKey(parentID, name))
+	if errors.Is(err, pebble.ErrNotFound) {
 		return 0, false, nil
 	}
 	if err != nil {
@@ -128,12 +129,12 @@ func (j *Journal) getEdgeLocked(parentID int64, name string) (int64, bool, error
 }
 
 func (j *Journal) getWhiteoutLocked(parentID int64, name string) (bool, error) {
-	k := whiteoutKey(parentID, name)
-	if v, ok := j.overlayGet(k); ok {
+	var overlayBuf [lookupKeyBufSize]byte
+	if v, ok := j.overlayGet(appendWhiteoutKey(overlayBuf[:0], parentID, name)); ok {
 		return v != nil, nil
 	}
-	_, closer, err := j.db.Get(k)
-	if err == pebble.ErrNotFound {
+	_, closer, err := j.db.Get(whiteoutKey(parentID, name))
+	if errors.Is(err, pebble.ErrNotFound) {
 		return false, nil
 	}
 	if err != nil {
@@ -145,14 +146,90 @@ func (j *Journal) getWhiteoutLocked(parentID int64, name string) (bool, error) {
 	return true, nil
 }
 
-func (j *Journal) ListEdges(parentID int64) ([]GraphEdge, error) {
-	prefix := edgePrefix(parentID)
+type prefixOverlayEntry struct {
+	name  string
+	value []byte
+}
+
+const smallOverlayLimit = 8
+
+func overlayHasDelete(deletes []string, deleteSet map[string]struct{}, name string) bool {
+	if deleteSet != nil {
+		_, ok := deleteSet[name]
+		return ok
+	}
+	return len(deletes) > 0 && slices.Contains(deletes, name)
+}
+
+func overlayHasAdd(adds []prefixOverlayEntry, addSet map[string]struct{}, name string) bool {
+	if addSet != nil {
+		_, ok := addSet[name]
+		return ok
+	}
+	for i := range adds {
+		if adds[i].name == name {
+			return true
+		}
+	}
+	return false
+}
+
+func (j *Journal) scanPrefix(prefix []byte, onEntry func(nameBytes []byte, nameStr string, value []byte)) error {
+	var boundBuf [prefixUpperLen]byte
+	copy(boundBuf[:], prefix)
+	boundBuf[len(prefix)] = 0xFF
+	lower := boundBuf[:len(prefix)]
+	upper := boundBuf[:len(prefix)+1]
+
+	var deletesBuf [smallOverlayLimit]string
+	deletes := deletesBuf[:0]
+	var deleteSet map[string]struct{}
+
+	var addsBuf [smallOverlayLimit]prefixOverlayEntry
+	adds := addsBuf[:0]
+	var addSet map[string]struct{}
+
+	prefixStr := bytesToString(lower)
+	j.mu.RLock()
+	for k, v := range j.overlay {
+		if !strings.HasPrefix(k, prefixStr) {
+			continue
+		}
+		name := k[len(prefix):]
+		if v == nil {
+			if deleteSet != nil {
+				deleteSet[name] = struct{}{}
+				continue
+			}
+			if len(deletes) < len(deletesBuf) {
+				deletes = append(deletes, name)
+				continue
+			}
+			deleteSet = make(map[string]struct{}, len(deletes)+smallOverlayLimit)
+			for _, d := range deletes {
+				deleteSet[d] = struct{}{}
+			}
+			deleteSet[name] = struct{}{}
+			deletes = nil
+			continue
+		}
+		adds = append(adds, prefixOverlayEntry{name: name, value: v})
+		if addSet != nil {
+			addSet[name] = struct{}{}
+		} else if len(adds) > len(addsBuf) {
+			addSet = make(map[string]struct{}, len(adds)+smallOverlayLimit)
+			for i := range adds {
+				addSet[adds[i].name] = struct{}{}
+			}
+		}
+	}
 	iter, err := j.db.NewIter(&pebble.IterOptions{
-		LowerBound: prefix,
-		UpperBound: append(prefix[:len(prefix):len(prefix)], 0xFF),
+		LowerBound: lower,
+		UpperBound: upper,
 	})
+	j.mu.RUnlock()
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer func() {
 		if err := iter.Close(); err != nil {
@@ -160,55 +237,58 @@ func (j *Journal) ListEdges(parentID int64) ([]GraphEdge, error) {
 		}
 	}()
 
-	j.mu.RLock()
-	overlayDeletes := make(map[string]bool)
-	overlayAdds := make(map[string]int64)
-	for k, v := range j.overlay {
-		if !strings.HasPrefix(k, string(prefix)) {
-			continue
-		}
-		name := k[11:]
-		if v == nil {
-			overlayDeletes[name] = true
-		} else {
-			overlayAdds[name] = decodeInt64(v)
-		}
-	}
-	j.mu.RUnlock()
-
-	var edges []GraphEdge
+	hasOverlay := len(deletes) > 0 || deleteSet != nil || len(adds) > 0
 	for iter.First(); iter.Valid(); iter.Next() {
-		key := iter.Key()
-		name := string(key[11:])
-		if overlayDeletes[name] {
-			continue
-		}
-		childID := decodeInt64(iter.Value())
-		edges = append(edges, GraphEdge{
-			ParentID: parentID,
-			Name:     name,
-			ChildID:  childID,
-		})
-	}
-	if err := iter.Error(); err != nil {
-		return nil, err
-	}
-
-	for name, childID := range overlayAdds {
-		if overlayDeletes[name] {
-			continue
-		}
-		found := false
-		for i := range edges {
-			if edges[i].Name == name {
-				edges[i].ChildID = childID
-				found = true
-				break
+		nameBytes := iter.Key()[len(prefix):]
+		if hasOverlay {
+			nameView := bytesToString(nameBytes)
+			if overlayHasDelete(deletes, deleteSet, nameView) || overlayHasAdd(adds, addSet, nameView) {
+				continue
 			}
 		}
-		if !found {
-			edges = append(edges, GraphEdge{ParentID: parentID, Name: name, ChildID: childID})
+		onEntry(nameBytes, "", iter.Value())
+	}
+	if err := iter.Error(); err != nil {
+		return err
+	}
+
+	for i := range adds {
+		onEntry(nil, adds[i].name, adds[i].value)
+	}
+	return nil
+}
+
+func (j *Journal) listPrefixNames(prefix []byte) ([]string, error) {
+	var names []string
+	err := j.scanPrefix(prefix, func(nameBytes []byte, nameStr string, _ []byte) {
+		if nameStr == "" {
+			nameStr = string(nameBytes)
 		}
+		names = append(names, nameStr)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return names, nil
+}
+
+func (j *Journal) ListEdges(parentID int64) ([]GraphEdge, error) {
+	var prefixBuf [prefixKeyLen]byte
+	prefix := appendEdgePrefix(prefixBuf[:0], parentID)
+
+	var edges []GraphEdge
+	err := j.scanPrefix(prefix, func(nameBytes []byte, nameStr string, val []byte) {
+		if nameStr == "" {
+			nameStr = string(nameBytes)
+		}
+		edges = append(edges, GraphEdge{
+			ParentID: parentID,
+			Name:     nameStr,
+			ChildID:  decodeInt64(val),
+		})
+	})
+	if err != nil {
+		return nil, err
 	}
 
 	slices.SortFunc(edges, func(a, b GraphEdge) int {
@@ -229,60 +309,8 @@ func (j *Journal) AddWhiteout(parentID int64, name string) error {
 }
 
 func (j *Journal) ListWhiteouts(parentID int64) ([]string, error) {
-	prefix := whiteoutPrefix(parentID)
-	iter, err := j.db.NewIter(&pebble.IterOptions{
-		LowerBound: prefix,
-		UpperBound: append(prefix[:len(prefix):len(prefix)], 0xFF),
-	})
-	if err != nil {
-		return nil, err
-	}
-	defer func() {
-		if err := iter.Close(); err != nil {
-			log.Error(err, "")
-		}
-	}()
-
-	j.mu.RLock()
-	overlayDeletes := make(map[string]bool)
-	overlayAdds := make(map[string]bool)
-	for k, v := range j.overlay {
-		if !strings.HasPrefix(k, string(prefix)) {
-			continue
-		}
-		name := k[11:]
-		if v == nil {
-			overlayDeletes[name] = true
-		} else {
-			overlayAdds[name] = true
-		}
-	}
-	j.mu.RUnlock()
-
-	var names []string
-	for iter.First(); iter.Valid(); iter.Next() {
-		key := iter.Key()
-		name := string(key[11:])
-		if overlayDeletes[name] {
-			continue
-		}
-		names = append(names, name)
-	}
-	if err := iter.Error(); err != nil {
-		return nil, err
-	}
-
-	for name := range overlayAdds {
-		if overlayDeletes[name] {
-			continue
-		}
-		found := slices.Contains(names, name)
-		if !found {
-			names = append(names, name)
-		}
-	}
-
-	return names, nil
+	var prefixBuf [prefixKeyLen]byte
+	return j.listPrefixNames(appendWhiteoutPrefix(prefixBuf[:0], parentID))
 }
 
 func (j *Journal) ResolvePath(path string) (nodeID int64, pxarPath string, fellOffAt int64, remaining string, err error) {
@@ -345,10 +373,7 @@ func (j *Journal) ResolvePath(path string) (nodeID int64, pxarPath string, fellO
 
 func (j *Journal) EnsureNodePath(path string, n *GraphNode, whiteout bool) (int64, error) {
 	var keys []pebbleSet
-	id, err := j.createNodeInBatch(&keys, n)
-	if err != nil {
-		return 0, err
-	}
+	id := j.createNodeInBatch(&keys, n)
 	nodeID := id
 
 	j.mu.Lock()
@@ -396,11 +421,7 @@ func (j *Journal) EnsureNodePath(path string, n *GraphNode, whiteout bool) (int6
 				CtimeNs:    n.CtimeNs,
 				RedirectTo: intermediatePath.String(),
 			}
-			midID, cerr := j.createNodeInBatch(&keys, intermediate)
-			if cerr != nil {
-				j.mu.Unlock()
-				return 0, cerr
-			}
+			midID := j.createNodeInBatch(&keys, intermediate)
 			keys = append(keys, pebbleSet{key: edgeKey(curParentID, name), value: encodeInt64(midID)})
 			curParentID = midID
 		}
@@ -454,10 +475,7 @@ func (j *Journal) DeleteEdgeAndNode(parentID int64, name string, nodeID int64, a
 
 func (j *Journal) CreateNodeEdgeAndWhiteout(parentID int64, name string, n *GraphNode, whiteout bool) (int64, error) {
 	keys := make([]pebbleSet, 0, 3)
-	id, err := j.createNodeInBatch(&keys, n)
-	if err != nil {
-		return 0, err
-	}
+	id := j.createNodeInBatch(&keys, n)
 	keys = append(keys, pebbleSet{key: edgeKey(parentID, name), value: encodeInt64(id)})
 	if whiteout {
 		keys = append(keys, pebbleSet{key: whiteoutKey(parentID, name), value: []byte{1}})

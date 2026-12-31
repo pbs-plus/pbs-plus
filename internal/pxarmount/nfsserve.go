@@ -3,6 +3,7 @@
 package pxarmount
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net"
@@ -41,7 +42,8 @@ type NFSServer struct {
 func ServeNFSAsync(cfg MountConfig, rawFS fuse.RawFileSystem, readOnly bool) (*NFSServer, error) {
 	rawFS.Init(nil)
 
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	var lc net.ListenConfig
+	listener, err := lc.Listen(context.Background(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		return nil, fmt.Errorf("nfs listen on loopback: %w", err)
 	}
@@ -113,7 +115,7 @@ func (s *NFSServer) mountLoopback(cfg MountConfig, readOnly bool) error {
 		return fmt.Errorf("nfs mountpoint %s: %w", cfg.MountPoint, err)
 	}
 
-	cmd := exec.Command("mount", "-t", "nfs",
+	cmd := exec.CommandContext(context.Background(), "mount", "-t", "nfs",
 		"-o", strings.Join(opts, ","),
 		host+":/", cfg.MountPoint)
 
@@ -157,10 +159,10 @@ func (s *NFSServer) Close() error {
 }
 
 func unmountNFS(mountPoint string) error {
-	if err := exec.Command("umount", mountPoint).Run(); err == nil {
+	if err := exec.CommandContext(context.Background(), "umount", mountPoint).Run(); err == nil {
 		return nil
 	}
-	if err := exec.Command("umount", "-f", "-l", mountPoint).Run(); err == nil {
+	if err := exec.CommandContext(context.Background(), "umount", "-f", "-l", mountPoint).Run(); err == nil {
 		return nil
 	}
 	return fmt.Errorf("failed to unmount %s", mountPoint)

@@ -151,7 +151,7 @@ func (fs *MutableFS) resolveFromNode(path string, n *GraphNode) (*ResolvedEntry,
 
 func (fs *MutableFS) findPxarNode(path string) *node {
 	if path == "/" {
-		return fs.pxar.GetNode(RootInode)
+		return fs.pxar.getNode(RootInode)
 	}
 
 	curIno := RootInode
@@ -161,7 +161,7 @@ func (fs *MutableFS) findPxarNode(path string) *node {
 		if name == "" {
 			continue
 		}
-		entries, err := fs.pxar.ReadDirRaw(curIno)
+		entries, err := fs.pxar.readDirRaw(curIno)
 		if err != nil {
 			return nil
 		}
@@ -169,7 +169,7 @@ func (fs *MutableFS) findPxarNode(path string) *node {
 		for _, e := range entries {
 			if e.name == name {
 				// root inode is cached and subdirectories appear empty.
-				n := fs.pxar.RegisterSlimNode(&e, curIno)
+				n := fs.pxar.preregisterSlimNodePtr(&e, curIno)
 				if i == len(parts)-1 {
 					return n
 				}

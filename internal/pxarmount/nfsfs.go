@@ -342,7 +342,7 @@ func (f *NFSFilesystem) MkdirAll(filename string, perm os.FileMode) error {
 		if st == fuse.OK {
 			f.release(ino)
 			ino = out.NodeId
-			if out.Attr.Mode&syscall.S_IFMT != syscall.S_IFDIR {
+			if out.Mode&syscall.S_IFMT != syscall.S_IFDIR {
 				f.release(ino)
 				return syscall.ENOTDIR
 			}

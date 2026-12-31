@@ -4,62 +4,71 @@ import (
 	"encoding/binary"
 )
 
+const (
+	idKeyBytes       = 8
+	nodeKeyLen       = len(prefixNode) + idKeyBytes
+	prefixKeyLen     = nodeKeyLen + 1
+	prefixUpperLen   = prefixKeyLen + 1
+	lookupKeyBufSize = 128
+)
+
 func nodeKey(id int64) []byte {
-	b := make([]byte, 2+8)
-	copy(b, prefixNode)
-	binary.BigEndian.PutUint64(b[2:], uint64(id))
-	return b
+	dst := make([]byte, 0, nodeKeyLen)
+	dst = append(dst, prefixNode...)
+	return binary.BigEndian.AppendUint64(dst, uint64(id))
+}
+
+func appendEdgePrefix(dst []byte, parentID int64) []byte {
+	dst = append(dst, prefixEdge...)
+	dst = binary.BigEndian.AppendUint64(dst, uint64(parentID))
+	return append(dst, ':')
+}
+
+func appendEdgeKey(dst []byte, parentID int64, name string) []byte {
+	dst = appendEdgePrefix(dst, parentID)
+	return append(dst, name...)
 }
 
 func edgeKey(parentID int64, name string) []byte {
-	b := make([]byte, 2+8+1+len(name))
-	copy(b, prefixEdge)
-	binary.BigEndian.PutUint64(b[2:], uint64(parentID))
-	b[10] = ':'
-	copy(b[11:], name)
-	return b
+	return appendEdgeKey(make([]byte, 0, prefixKeyLen+len(name)), parentID, name)
 }
 
 func edgePrefix(parentID int64) []byte {
-	b := make([]byte, 2+8+1)
-	copy(b, prefixEdge)
-	binary.BigEndian.PutUint64(b[2:], uint64(parentID))
-	b[10] = ':'
-	return b
+	return appendEdgePrefix(make([]byte, 0, prefixKeyLen), parentID)
+}
+
+func appendXAttrPrefix(dst []byte, nodeID int64) []byte {
+	dst = append(dst, prefixXattr...)
+	dst = binary.BigEndian.AppendUint64(dst, uint64(nodeID))
+	return append(dst, ':')
+}
+
+func appendXAttrKey(dst []byte, nodeID int64, name string) []byte {
+	dst = appendXAttrPrefix(dst, nodeID)
+	return append(dst, name...)
 }
 
 func xattrKey(nodeID int64, name string) []byte {
-	b := make([]byte, 2+8+1+len(name))
-	copy(b, prefixXattr)
-	binary.BigEndian.PutUint64(b[2:], uint64(nodeID))
-	b[10] = ':'
-	copy(b[11:], name)
-	return b
+	return appendXAttrKey(make([]byte, 0, prefixKeyLen+len(name)), nodeID, name)
 }
 
 func xattrPrefix(nodeID int64) []byte {
-	b := make([]byte, 2+8+1)
-	copy(b, prefixXattr)
-	binary.BigEndian.PutUint64(b[2:], uint64(nodeID))
-	b[10] = ':'
-	return b
+	return appendXAttrPrefix(make([]byte, 0, prefixKeyLen), nodeID)
+}
+
+func appendWhiteoutPrefix(dst []byte, parentID int64) []byte {
+	dst = append(dst, prefixWhiteout...)
+	dst = binary.BigEndian.AppendUint64(dst, uint64(parentID))
+	return append(dst, ':')
+}
+
+func appendWhiteoutKey(dst []byte, parentID int64, name string) []byte {
+	dst = appendWhiteoutPrefix(dst, parentID)
+	return append(dst, name...)
 }
 
 func whiteoutKey(parentID int64, name string) []byte {
-	b := make([]byte, 2+8+1+len(name))
-	copy(b, prefixWhiteout)
-	binary.BigEndian.PutUint64(b[2:], uint64(parentID))
-	b[10] = ':'
-	copy(b[11:], name)
-	return b
-}
-
-func whiteoutPrefix(parentID int64) []byte {
-	b := make([]byte, 2+8+1)
-	copy(b, prefixWhiteout)
-	binary.BigEndian.PutUint64(b[2:], uint64(parentID))
-	b[10] = ':'
-	return b
+	return appendWhiteoutKey(make([]byte, 0, prefixKeyLen+len(name)), parentID, name)
 }
 
 func metaKey(key string) []byte {
@@ -71,8 +80,7 @@ func nextNodeIDKey() []byte {
 }
 
 func checksumKey(id int64) []byte {
-	b := make([]byte, 10)
-	copy(b, prefixCsum)
-	binary.BigEndian.PutUint64(b[2:], uint64(id))
-	return b
+	dst := make([]byte, 0, nodeKeyLen)
+	dst = append(dst, prefixCsum...)
+	return binary.BigEndian.AppendUint64(dst, uint64(id))
 }

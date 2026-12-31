@@ -1,6 +1,7 @@
 package pxarmount
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -10,6 +11,8 @@ import (
 	"github.com/hanwen/go-fuse/v2/fuse"
 	"github.com/pbs-plus/pbs-plus/internal/log"
 )
+
+var chownCopy = (*os.File).Chown
 
 func (fs *MutableFS) copyUp(re *ResolvedEntry) error {
 	inoMu := fs.getInoLock(re.Inode)
@@ -115,7 +118,12 @@ func copyRegularFile(src, dst string) error {
 		}
 	}()
 
-	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	inInfo, err := in.Stat()
+	if err != nil {
+		return err
+	}
+
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
 		return err
 	}
@@ -125,10 +133,19 @@ func copyRegularFile(src, dst string) error {
 		}
 	}()
 
-	bufp := copyBufPool.Get().(*[]byte)
+	bufp, _ := copyBufPool.Get().(*[]byte)
 	defer copyBufPool.Put(bufp)
-	_, err = io.CopyBuffer(out, in, *bufp)
-	return err
+	if _, err := io.CopyBuffer(out, in, *bufp); err != nil {
+		return err
+	}
+
+	mode := inInfo.Mode() & (os.ModePerm | os.ModeSetuid | os.ModeSetgid | os.ModeSticky)
+	if owner, ok := inInfo.Sys().(*syscall.Stat_t); ok {
+		if err := chownCopy(out, int(owner.Uid), int(owner.Gid)); err != nil {
+			return errors.Join(err, out.Chmod(mode&^(os.ModeSetuid|os.ModeSetgid)))
+		}
+	}
+	return out.Chmod(mode)
 }
 
 // resolve looks up a path using the inode graph, falling back to pxar.

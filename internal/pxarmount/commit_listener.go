@@ -2,6 +2,7 @@ package pxarmount
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -54,8 +55,8 @@ func ParseCommitLine(line string) (*CommitRequest, error) {
 	return req, nil
 }
 
-func ResolveDatastoreName(pbsStore string) string {
-	out, err := exec.Command("proxmox-backup-manager", "datastore", "list", "--output-format", "json").Output()
+func ResolveDatastoreName(ctx context.Context, pbsStore string) string {
+	out, err := exec.CommandContext(ctx, "proxmox-backup-manager", "datastore", "list", "--output-format", "json").Output()
 	if err != nil {
 		return filepath.Base(pbsStore)
 	}
@@ -79,11 +80,12 @@ func StartCommitListener(sockPath string, mfs *MutableFS) (net.Listener, error) 
 	if err := os.Remove(sockPath); err != nil && !os.IsNotExist(err) {
 		log.Error(err, "")
 	}
-	l, err := net.Listen("unix", sockPath)
+	var lc net.ListenConfig
+	l, err := lc.Listen(context.Background(), "unix", sockPath)
 	if err != nil {
 		return nil, err
 	}
-	if err := os.Chmod(sockPath, 0o660); err != nil {
+	if err := os.Chmod(sockPath, 0o660); err != nil { //nolint:gosec
 		if err := l.Close(); err != nil {
 			log.Error(err, "")
 		}

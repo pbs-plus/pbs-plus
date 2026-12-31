@@ -2,6 +2,7 @@ package pxarmount
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"unsafe"
 
@@ -16,7 +17,7 @@ func encodeNode(n *GraphNode) []byte {
 	b := make([]byte, total)
 	off := 0
 	b[off] = n.Kind
-	off += 1
+	off++
 	binary.LittleEndian.PutUint32(b[off:], n.Mode)
 	off += 4
 	binary.LittleEndian.PutUint32(b[off:], n.UID)
@@ -32,11 +33,11 @@ func encodeNode(n *GraphNode) []byte {
 	if n.HasData {
 		b[off] = 1
 	}
-	off += 1
+	off++
 	if n.Opaque {
 		b[off] = 1
 	}
-	off += 1
+	off++
 	binary.LittleEndian.PutUint32(b[off:], uint32(stLen))
 	off += 4
 	copy(b[off:], n.SymlinkTgt)
@@ -63,7 +64,7 @@ func encodeNode(n *GraphNode) []byte {
 
 func (j *Journal) verifyChecksum(id int64, data []byte) error {
 	csumData, closer, err := j.db.Get(checksumKey(id))
-	if err == pebble.ErrNotFound {
+	if errors.Is(err, pebble.ErrNotFound) {
 		return nil
 	}
 	if err != nil {
@@ -89,14 +90,14 @@ func bytesToString(b []byte) string {
 	if len(b) == 0 {
 		return ""
 	}
-	return unsafe.String(&b[0], len(b))
+	return unsafe.String(&b[0], len(b)) //nolint:gosec
 }
 
 func decodeNode(data []byte, id int64) *GraphNode {
 	n := &GraphNode{ID: id}
 	off := 0
 	n.Kind = data[off]
-	off += 1
+	off++
 	n.Mode = binary.LittleEndian.Uint32(data[off:])
 	off += 4
 	n.UID = binary.LittleEndian.Uint32(data[off:])
@@ -110,9 +111,9 @@ func decodeNode(data []byte, id int64) *GraphNode {
 	n.CtimeNs = int64(binary.LittleEndian.Uint64(data[off:]))
 	off += 8
 	n.HasData = data[off] != 0
-	off += 1
+	off++
 	n.Opaque = data[off] != 0
-	off += 1
+	off++
 	stLen := binary.LittleEndian.Uint32(data[off:])
 	off += 4
 	n.SymlinkTgt = string(data[off : off+int(stLen)])

@@ -3,20 +3,22 @@ package pxarmount
 import (
 	"bufio"
 	"net"
-	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/pbs-plus/pbs-plus/internal/sockettest"
 )
 
 func TestCommitHubClosesWatchersOnError(t *testing.T) {
-	hub, err := newCommitHub(filepath.Join(t.TempDir(), "commit.sock"), false)
+	hub, err := newCommitHub(sockettest.Path(t, "c.sock"), false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(hub.close)
 
 	hub.startJob()
-	conn, err := net.Dial("unix", hub.sockPath)
+	var dialer net.Dialer
+	conn, err := dialer.DialContext(t.Context(), "unix", hub.sockPath)
 	if err != nil {
 		t.Fatal(err)
 	}

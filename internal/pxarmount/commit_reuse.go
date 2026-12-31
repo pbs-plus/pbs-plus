@@ -313,7 +313,7 @@ func (ow *commitWalkState) emitPxarReencode(e *commitEntry) error {
 }
 
 func (ow *commitWalkState) writeBackedFile(name, childPath string, meta pxar.Metadata) error {
-	f, fileSize, err := ow.mfs.openBackedFile(childPath, nil)
+	f, fileSize, err := ow.mfs.openBackedFile(childPath)
 	if err != nil {
 		return fmt.Errorf("open backed file %q: %w", childPath, err)
 	}

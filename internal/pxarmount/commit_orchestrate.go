@@ -71,7 +71,7 @@ func CommitSnapshotWithContext(ctx context.Context, mfs *MutableFS, req *CommitR
 	}
 	datastoreName := req.Datastore
 	if datastoreName == "" {
-		datastoreName = ResolveDatastoreName(mfs.pbsStore)
+		datastoreName = ResolveDatastoreName(ctx, mfs.pbsStore)
 	}
 	authToken := req.AuthToken
 	if authToken == "" {
@@ -184,8 +184,8 @@ func CommitSnapshotWithContext(ctx context.Context, mfs *MutableFS, req *CommitR
 	if err := writer.Begin(&rootMeta, transfer.Options{Format: format.FormatVersion2}); err != nil {
 		return fmt.Errorf("begin archive: %w", err)
 	}
-	defer writer.Close()
-	defer session.Close()
+	defer func() { _ = writer.Close() }()
+	defer func() { _ = session.Close() }()
 
 	prog.SetPhase(PhaseWalk)
 	prog.SetMsg("Archiving files")
@@ -436,7 +436,7 @@ func snapshotGroupDir(pbsStore, backupType, backupID, namespace string) string {
 	return filepath.Join(base, backupType, backupID)
 }
 
-func ParseOrigSnapshot(pbsStore, ppxarDidx string) snapshotRef {
+func parseOrigSnapshot(pbsStore, ppxarDidx string) snapshotRef {
 	rel := strings.TrimPrefix(ppxarDidx, pbsStore)
 	rel = strings.TrimPrefix(rel, "/")
 	parts := strings.Split(rel, "/")
@@ -511,7 +511,7 @@ func verifyBackedFileHashes(mfs *MutableFS, hashes map[string]uint64, prog Commi
 
 	hasher := func() {
 		buf := make([]byte, 64*1024)
-		h := xxh3Pool.Get().(*xxh3.Hasher)
+		h, _ := xxh3Pool.Get().(*xxh3.Hasher)
 		defer xxh3Pool.Put(h)
 		for {
 			i := int(idx.Add(1) - 1)
@@ -524,7 +524,7 @@ func verifyBackedFileHashes(mfs *MutableFS, hashes map[string]uint64, prog Commi
 				return
 			}
 
-			f, _, err := mfs.openBackedFile(it.relPath, nil)
+			f, _, err := mfs.openBackedFile(it.relPath)
 			if err != nil {
 				recordError(fmt.Errorf("open backed file %q for verification: %w", it.relPath, err))
 				return

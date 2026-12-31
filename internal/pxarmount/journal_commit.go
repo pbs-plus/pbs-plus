@@ -18,16 +18,17 @@ func (j *Journal) pushPendingMany(keys []pebbleSet) {
 
 func (j *Journal) txOne(s pebbleSet) error {
 	j.mu.Lock()
-	if s.deleteEnd != nil {
+	switch {
+	case s.deleteEnd != nil:
 		ks, ke := bytesToString(s.key), bytesToString(s.deleteEnd)
 		for k := range j.overlay {
 			if k >= ks && k < ke {
 				delete(j.overlay, k)
 			}
 		}
-	} else if s.delete {
+	case s.delete:
 		j.overlay[bytesToString(s.key)] = nil
-	} else {
+	default:
 		j.overlay[bytesToString(s.key)] = s.value
 	}
 	j.pushPendingOne(s)
@@ -48,16 +49,17 @@ func (j *Journal) txOne(s pebbleSet) error {
 func (j *Journal) tx(keys ...pebbleSet) error {
 	j.mu.Lock()
 	for _, s := range keys {
-		if s.deleteEnd != nil {
+		switch {
+		case s.deleteEnd != nil:
 			ks, ke := bytesToString(s.key), bytesToString(s.deleteEnd)
 			for k := range j.overlay {
 				if k >= ks && k < ke {
 					delete(j.overlay, k)
 				}
 			}
-		} else if s.delete {
+		case s.delete:
 			j.overlay[bytesToString(s.key)] = nil
-		} else {
+		default:
 			j.overlay[bytesToString(s.key)] = s.value
 		}
 	}
@@ -149,15 +151,16 @@ func (j *Journal) drainAllLocked() {
 	for _, op := range pending {
 		if len(op.keys) > 0 {
 			for _, s := range op.keys {
-				if s.deleteEnd != nil {
+				switch {
+				case s.deleteEnd != nil:
 					if err := pb.DeleteRange(s.key, s.deleteEnd, nil); err != nil {
 						log.Error(err, "")
 					}
-				} else if s.delete {
+				case s.delete:
 					if err := pb.Delete(s.key, nil); err != nil {
 						log.Error(err, "")
 					}
-				} else {
+				default:
 					if err := pb.Set(s.key, s.value, nil); err != nil {
 						log.Error(err, "")
 					}
@@ -165,15 +168,16 @@ func (j *Journal) drainAllLocked() {
 			}
 		} else {
 			s := op.s
-			if s.deleteEnd != nil {
+			switch {
+			case s.deleteEnd != nil:
 				if err := pb.DeleteRange(s.key, s.deleteEnd, nil); err != nil {
 					log.Error(err, "")
 				}
-			} else if s.delete {
+			case s.delete:
 				if err := pb.Delete(s.key, nil); err != nil {
 					log.Error(err, "")
 				}
-			} else {
+			default:
 				if err := pb.Set(s.key, s.value, nil); err != nil {
 					log.Error(err, "")
 				}

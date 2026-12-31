@@ -1,6 +1,7 @@
 package pxarmount
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"os"
@@ -35,11 +36,12 @@ func newCommitHub(mainSocketPath string, verbose bool) (*commitHub, error) {
 		log.Error(err, "")
 	}
 
-	l, err := net.Listen("unix", monPath)
+	var lc net.ListenConfig
+	l, err := lc.Listen(context.Background(), "unix", monPath)
 	if err != nil {
 		return nil, fmt.Errorf("listen monitor socket %s: %w", monPath, err)
 	}
-	if err := os.Chmod(monPath, 0o660); err != nil {
+	if err := os.Chmod(monPath, 0o660); err != nil { //nolint:gosec
 		if err := l.Close(); err != nil {
 			log.Error(err, "")
 		}

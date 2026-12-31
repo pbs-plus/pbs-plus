@@ -36,7 +36,7 @@ func (ow *commitWalkState) commitWalk(journalParentID int64, pxarInode uint64, r
 	var pxarEntries []dirEntrySlim
 	if pxarInode != 0 {
 		var err error
-		pxarEntries, err = ow.mfs.pxar.ReadDirFull(pxarInode, ow.entryCache)
+		pxarEntries, err = ow.mfs.pxar.readDirFull(pxarInode, ow.entryCache)
 		if err != nil {
 			pxarEntries = nil
 		}
@@ -80,7 +80,8 @@ func (ow *commitWalkState) commitWalk(journalParentID int64, pxarInode uint64, r
 	pxarIdx, journalIdx := 0, 0
 	for pxarIdx < len(pxarEntries) || journalIdx < len(journalEdges) {
 		var entry commitEntry
-		if pxarIdx >= len(pxarEntries) {
+		switch {
+		case pxarIdx >= len(pxarEntries):
 			edge := &journalEdges[journalIdx]
 			node, err := ow.mfs.journal.GetNode(edge.ChildID)
 			if err != nil {
@@ -92,13 +93,13 @@ func (ow *commitWalkState) commitWalk(journalParentID int64, pxarInode uint64, r
 			}
 			entry = commitEntry{name: edge.Name, node: node}
 			journalIdx++
-		} else if journalIdx >= len(journalEdges) {
+		case journalIdx >= len(journalEdges):
 			entry = commitEntry{name: pxarEntries[pxarIdx].name, pxarSlim: &pxarEntries[pxarIdx]}
 			pxarIdx++
-		} else if pxarEntries[pxarIdx].name < journalEdges[journalIdx].Name {
+		case pxarEntries[pxarIdx].name < journalEdges[journalIdx].Name:
 			entry = commitEntry{name: pxarEntries[pxarIdx].name, pxarSlim: &pxarEntries[pxarIdx]}
 			pxarIdx++
-		} else if pxarEntries[pxarIdx].name > journalEdges[journalIdx].Name {
+		case pxarEntries[pxarIdx].name > journalEdges[journalIdx].Name:
 			edge := &journalEdges[journalIdx]
 			node, err := ow.mfs.journal.GetNode(edge.ChildID)
 			if err != nil {
@@ -110,7 +111,7 @@ func (ow *commitWalkState) commitWalk(journalParentID int64, pxarInode uint64, r
 			}
 			entry = commitEntry{name: edge.Name, node: node}
 			journalIdx++
-		} else {
+		default:
 			edge := &journalEdges[journalIdx]
 			node, err := ow.mfs.journal.GetNode(edge.ChildID)
 			if err != nil {
@@ -356,7 +357,7 @@ func (ow *commitWalkState) registerPxarDir(pxarEntry *pxar.Entry) {
 		isSymlink:     pxarEntry.IsSymlink(),
 		isReg:         pxarEntry.IsRegularFile(),
 	}
-	ow.mfs.pxar.RegisterSlimNode(&slim, RootInode)
+	ow.mfs.pxar.preregisterSlimNodePtr(&slim, RootInode)
 }
 
 func (ow *commitWalkState) processDeferredDir(dd *deferredDir, parentRelPath string) error {

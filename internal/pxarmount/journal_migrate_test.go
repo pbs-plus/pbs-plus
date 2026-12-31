@@ -212,7 +212,7 @@ func TestOpenJournalRollbackToPebbleV1(t *testing.T) {
 		if err != nil {
 			t.Fatalf("pebble v1 open: %v", err)
 		}
-		defer db.Close()
+		defer func() { _ = db.Close() }()
 		if got := db.FormatMajorVersion(); got != pebblev1.FormatPrePebblev1MarkedCompacted {
 			t.Fatalf("format = %s, want %s", got, pebblev1.FormatPrePebblev1MarkedCompacted)
 		}

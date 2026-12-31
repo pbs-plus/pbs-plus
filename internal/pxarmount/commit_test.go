@@ -1,6 +1,7 @@
 package pxarmount
 
 import (
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -423,7 +424,7 @@ func TestApplyPxarXattrsToFile(t *testing.T) {
 
 	n3, err := unix.Lgetxattr(fpath, "security.capability", buf)
 	if err != nil {
-		if err == unix.ENODATA {
+		if errors.Is(err, unix.ENODATA) {
 			t.Skip("filesystem does not support security.capability xattr")
 		}
 		t.Fatalf("Lgetxattr security.capability: %v", err)
@@ -670,16 +671,17 @@ func TestTwoPointerMergeInterleaved(t *testing.T) {
 
 	pi, ji := 0, 0
 	for pi < len(pxarEntries) || ji < len(journalEdges) {
-		if pi >= len(pxarEntries) {
+		switch {
+		case pi >= len(pxarEntries):
 			result = append(result, merged{journalEdges[ji].Name, false})
 			ji++
-		} else if ji >= len(journalEdges) {
+		case ji >= len(journalEdges):
 			result = append(result, merged{pxarEntries[pi].name, true})
 			pi++
-		} else if pxarEntries[pi].name < journalEdges[ji].Name {
+		case pxarEntries[pi].name < journalEdges[ji].Name:
 			result = append(result, merged{pxarEntries[pi].name, true})
 			pi++
-		} else {
+		default:
 			result = append(result, merged{journalEdges[ji].Name, false})
 			ji++
 		}
@@ -742,16 +744,17 @@ func TestTwoPointerMergeJournalPriority(t *testing.T) {
 	var result []merged
 	pi, ji := 0, 0
 	for pi < len(pxarEntries) || ji < len(journalEdges) {
-		if pi >= len(pxarEntries) {
+		switch {
+		case pi >= len(pxarEntries):
 			result = append(result, merged{journalEdges[ji].Name, false})
 			ji++
-		} else if ji >= len(journalEdges) {
+		case ji >= len(journalEdges):
 			result = append(result, merged{pxarEntries[pi].name, true})
 			pi++
-		} else if pxarEntries[pi].name < journalEdges[ji].Name {
+		case pxarEntries[pi].name < journalEdges[ji].Name:
 			result = append(result, merged{pxarEntries[pi].name, true})
 			pi++
-		} else {
+		default:
 			result = append(result, merged{journalEdges[ji].Name, false})
 			ji++
 		}

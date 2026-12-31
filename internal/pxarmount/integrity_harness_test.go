@@ -423,12 +423,12 @@ func (h *harness) verifyNamespace(bufSize int) {
 		if status := h.mfs.Lookup(nil, hdr, filepath.Base(path), &out); status != fuse.OK {
 			h.t.Fatalf("lookup(%q): %s, want OK", path, status)
 		}
-		gotDir := out.Attr.Mode&fuse.S_IFDIR != 0
+		gotDir := out.Mode&fuse.S_IFDIR != 0
 		if gotDir != want.isDir {
-			h.t.Fatalf("lookup(%q): isDir=%v, want %v (mode 0%o)", path, gotDir, want.isDir, out.Attr.Mode)
+			h.t.Fatalf("lookup(%q): isDir=%v, want %v (mode 0%o)", path, gotDir, want.isDir, out.Mode)
 		}
-		if !want.isDir && out.Attr.Size != uint64(len(want.data)) {
-			h.t.Fatalf("lookup(%q): size %d, want %d", path, out.Attr.Size, len(want.data))
+		if !want.isDir && out.Size != uint64(len(want.data)) {
+			h.t.Fatalf("lookup(%q): size %d, want %d", path, out.Size, len(want.data))
 		}
 	}
 

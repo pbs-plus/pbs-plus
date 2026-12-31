@@ -207,7 +207,7 @@ func TestReadDirRawRequiresNodeCache(t *testing.T) {
 	pbsStoreDir, metaPath, payloadPath := createTestArchive(t)
 	pxarFS := openTestArchive(t, pbsStoreDir, metaPath, payloadPath)
 
-	rootEntries, err := pxarFS.ReadDirRaw(RootInode)
+	rootEntries, err := pxarFS.readDirRaw(RootInode)
 	if err != nil {
 		t.Fatalf("ReadDirRaw(root): %v", err)
 	}
@@ -222,9 +222,9 @@ func TestReadDirRawRequiresNodeCache(t *testing.T) {
 		t.Fatal("dir1 not found in root entries")
 	}
 
-	pxarFS.RegisterSlimNode(dir1Slim, RootInode)
+	pxarFS.preregisterSlimNodePtr(dir1Slim, RootInode)
 
-	entries, err := pxarFS.ReadDirRaw(dir1Slim.inode)
+	entries, err := pxarFS.readDirRaw(dir1Slim.inode)
 	if err != nil {
 		t.Fatalf("ReadDirRaw(dir1) with manually registered node: %v", err)
 	}
@@ -239,7 +239,7 @@ func TestReadDirRawRequiresNodeCache(t *testing.T) {
 	pxarFS.nodes[RootInode] = rootNode
 	pxarFS.mu.Unlock()
 
-	rootEntries2, err := pxarFS.ReadDirRaw(RootInode)
+	rootEntries2, err := pxarFS.readDirRaw(RootInode)
 	if err != nil {
 		t.Fatalf("ReadDirRaw(root) after cache clear: %v", err)
 	}
@@ -262,7 +262,7 @@ func TestReadDirRawRequiresNodeCache(t *testing.T) {
 	childIno := ToInode(dir1Full)
 	t.Logf("dir1: entryStart=%d childIno=%d", dir1EntryStart, childIno)
 
-	_, err = pxarFS.ReadDirRaw(childIno)
+	_, err = pxarFS.readDirRaw(childIno)
 	if err != nil {
 		t.Logf("Root cause confirmed: ReadDirRaw(childIno=%d) requires cached node: %v", childIno, err)
 		t.Logf("The fix is in processDeferredDir/emitPxarDir which now register nodes " +
@@ -417,12 +417,12 @@ func createDeepArchive(t *testing.T) (string, string, string) {
 
 func registerAllNodes(t *testing.T, fs *PxarFS, ino uint64) {
 	t.Helper()
-	entries, err := fs.ReadDirRaw(ino)
+	entries, err := fs.readDirRaw(ino)
 	if err != nil {
 		return
 	}
 	for _, e := range entries {
-		fs.RegisterSlimNode(&e, ino)
+		fs.preregisterSlimNodePtr(&e, ino)
 		if e.isDir {
 			registerAllNodes(t, fs, e.inode)
 		}
@@ -630,7 +630,7 @@ func TestRegisterPxarDirNodesRefCountZero(t *testing.T) {
 	pxarFS := openTestArchive(t, pbsStoreDir, metaPath, payloadPath)
 	mfs := newTestMFS(t, pxarFS)
 
-	rootEntries, err := pxarFS.ReadDirRaw(RootInode)
+	rootEntries, err := pxarFS.readDirRaw(RootInode)
 	if err != nil {
 		t.Fatalf("ReadDirRaw(root): %v", err)
 	}
