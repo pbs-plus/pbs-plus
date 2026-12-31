@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -22,7 +23,7 @@ func mountPidFile(serviceName string) string {
 	return filepath.Join(mountProcessDir, serviceName+".pid")
 }
 
-func startMountProcess(serviceName string, args []string) error {
+func startMountProcess(ctx context.Context, serviceName string, args []string) error {
 	if err := os.MkdirAll(mountProcessDir, 0o755); err != nil {
 		return fmt.Errorf("create mount process dir: %w", err)
 	}
@@ -33,7 +34,7 @@ func startMountProcess(serviceName string, args []string) error {
 	}
 	defer func() { _ = logFile.Close() }()
 
-	cmd := exec.Command("/usr/bin/pxar-mount", args...)
+	cmd := exec.CommandContext(context.WithoutCancel(ctx), "/usr/bin/pxar-mount", args...)
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
@@ -64,8 +65,11 @@ func stopMountProcess(serviceName string) error {
 		}
 		return err
 	}
-	var pid int
-	if _, err := fmt.Sscanf(strings.TrimSpace(string(data)), "%d", &pid); err != nil || pid <= 0 {
+	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	if err != nil {
+		pid = 0
+	}
+	if pid <= 0 {
 		_ = os.Remove(mountPidFile(serviceName))
 		return nil
 	}
@@ -73,7 +77,8 @@ func stopMountProcess(serviceName string) error {
 	_ = syscall.Kill(-pid, syscall.SIGTERM)
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		if syscall.Kill(pid, 0) != nil {
+		alive := syscall.Kill(pid, 0) == nil
+		if !alive {
 			_ = os.Remove(mountPidFile(serviceName))
 			return nil
 		}
@@ -126,16 +131,10 @@ func MountServiceKey(datastore, ns, backupType, backupID, safeTime string) strin
 	return fmt.Sprintf("%s-%s", safeDs, shortHash)
 }
 
-func GenerateMountServiceName(datastore, ns, backupType, backupID, safeTime string) string {
-	name := fmt.Sprintf("pbs-plus-snapshot-mount-%s", MountServiceKey(datastore, ns, backupType, backupID, safeTime))
-
-	return name + ".service"
-}
-
 func CreateMountService(ctx context.Context, serviceName, mountPoint string, args []string) error {
-	conn, err := Conn()
+	conn, err := Conn(ctx)
 	if err != nil {
-		return startMountProcess(serviceName, args)
+		return startMountProcess(ctx, serviceName, args)
 	}
 
 	execStart := append([]string{"/usr/bin/pxar-mount"}, args...)
@@ -180,7 +179,7 @@ func CreateMountService(ctx context.Context, serviceName, mountPoint string, arg
 }
 
 func StopMountService(ctx context.Context, serviceName string) error {
-	conn, err := Conn()
+	conn, err := Conn(ctx)
 	if err != nil {
 		return stopMountProcess(serviceName)
 	}
@@ -198,14 +197,14 @@ func StopMountService(ctx context.Context, serviceName string) error {
 }
 
 func ListMountServices(ctx context.Context) ([]string, error) {
-	conn, err := Conn()
+	conn, err := Conn(ctx)
 	if err != nil {
 		return listMountProcesses()
 	}
 
 	units, err := conn.ListUnitsByPatternsContext(ctx, nil, []string{"pbs-plus-snapshot-mount-*.service"})
 	if err != nil {
-		return []string{}, nil
+		return nil, fmt.Errorf("list mount services: %w", err)
 	}
 
 	services := make([]string, 0, len(units))

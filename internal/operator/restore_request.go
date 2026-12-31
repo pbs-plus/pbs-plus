@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -377,8 +378,7 @@ func (c *RestoreRequestController) reconcile(ctx context.Context, key string) er
 
 	resp, err := c.client.TriggerAgentRestore(ctx, req)
 	if err != nil {
-		// If the target hasn't completed initial sync on PBS Plus yet, trigger sync once and retry briefly.
-		if strings.Contains(err.Error(), "status 404") || strings.Contains(strings.ToLower(err.Error()), "not found") {
+		if isHTTPStatus(err, http.StatusNotFound) {
 			if c.targets != nil {
 				c.targets.syncNow(ctx)
 				resp, err = c.client.TriggerAgentRestore(ctx, req)
@@ -440,8 +440,7 @@ func (c *RestoreRequestController) pollUntilDone(ctx context.Context, info Resto
 
 		resp, err := c.client.GetAgentRestoreStatus(ctx, jobID)
 		if err != nil {
-			errLower := strings.ToLower(err.Error())
-			if strings.Contains(err.Error(), "status 404") || strings.Contains(errLower, "restore job not found") {
+			if isHTTPStatus(err, http.StatusNotFound) {
 				return c.updateStatus(ctx, info, restoreStatusUpdate{
 					phase:     RestorePhaseFailed,
 					jobID:     jobID,
@@ -521,11 +520,7 @@ func (c *RestoreRequestController) cleanupAgentRestore(ctx context.Context, jobI
 	if c.client == nil || jobID == "" {
 		return
 	}
-	baseCtx := ctx
-	if baseCtx.Err() != nil {
-		baseCtx = context.Background()
-	}
-	delCtx, cancel := context.WithTimeout(baseCtx, 15*time.Second)
+	delCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 	defer cancel()
 	if err := c.client.DeleteAgentRestore(delCtx, jobID); err != nil {
 		log.Warn("failed cleaning up finished GitOps restore job on PBS Plus", "restoreID", jobID, "error", err.Error())

@@ -22,7 +22,7 @@ type fakeMount struct {
 	calls     atomic.Int64
 }
 
-func (f *fakeMount) Progress() (mountrpc.StatusReply, error) {
+func (f *fakeMount) Progress(context.Context) (mountrpc.StatusReply, error) {
 	if n, every := f.calls.Add(1), f.failEvery.Load(); every > 0 && n%every != 0 {
 		return mountrpc.StatusReply{}, errors.New("status rpc timed out")
 	}

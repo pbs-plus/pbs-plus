@@ -12,18 +12,18 @@ import (
 func TestNewQueuedTaskReusesLiveTask(t *testing.T) {
 	setupTaskDirs(t)
 
-	first, err := NewQueuedTask("backup", "job-1", true)
+	first, err := NewQueuedTask(t.Context(), "backup", "job-1", true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := NewQueuedTask("backup", "job-1", false)
+	second, err := NewQueuedTask(t.Context(), "backup", "job-1", false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if first != second {
 		t.Fatalf("second NewQueuedTask created %p, want reuse of %p", second, first)
 	}
-	other, err := NewQueuedTask("backup", "job-2", true)
+	other, err := NewQueuedTask(t.Context(), "backup", "job-2", true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -33,7 +33,7 @@ func TestNewQueuedTaskReusesLiveTask(t *testing.T) {
 	other.Close()
 
 	first.Close()
-	fresh, err := NewQueuedTask("backup", "job-1", true)
+	fresh, err := NewQueuedTask(t.Context(), "backup", "job-1", true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,14 +49,14 @@ func TestNewQueuedTaskReusesLiveTask(t *testing.T) {
 func TestNewQueuedTaskFreshAfterCancelClose(t *testing.T) {
 	setupTaskDirs(t)
 
-	minted, err := NewQueuedTask("backup", "job-9", true)
+	minted, err := NewQueuedTask(t.Context(), "backup", "job-9", true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	upid := minted.UPID()
 	minted.CloseErr(errors.New("operation canceled"))
 
-	fresh, err := NewQueuedTask("backup", "job-9", true)
+	fresh, err := NewQueuedTask(t.Context(), "backup", "job-9", true)
 	if err != nil {
 		t.Fatal(err)
 	}

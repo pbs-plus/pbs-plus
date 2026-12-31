@@ -2,6 +2,7 @@ package agent
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -52,21 +53,22 @@ func AgentHTTPRequest(method, url string, body io.Reader, respBody any) (io.Read
 	return nil, fmt.Errorf("AgentHTTPRequest: failed after %d attempts -> %w", maxRetries, lastErr)
 }
 func AgentHTTPRequestAttempt(method, url string, body io.Reader, respBody any) (io.ReadCloser, error) {
-	serverUrl, err := registry.GetEntry(registry.CONFIG, "ServerURL", false)
+	serverURL, err := registry.GetEntry(registry.CONFIG, "ServerURL", false)
 	if err != nil {
 		return nil, fmt.Errorf("AgentHTTPRequestAttempt: server url not found -> %w", err)
 	}
 
-	parsedServerUrl, err := ParseURI(serverUrl.Value)
+	parsedServerURL, err := ParseURI(serverURL.Value)
 	if err != nil {
 		return nil, fmt.Errorf("AgentHTTPRequestAttempt: server url is invalid -> %w", err)
 	}
 
-	req, err := http.NewRequest(
+	req, err := http.NewRequestWithContext(
+		context.Background(),
 		method,
 		fmt.Sprintf(
 			"https://%s%s%s",
-			strings.TrimSuffix(parsedServerUrl.Hostname(), ":"),
+			strings.TrimSuffix(parsedServerURL.Hostname(), ":"),
 			conf.AgentAPIPort,
 			url,
 		),

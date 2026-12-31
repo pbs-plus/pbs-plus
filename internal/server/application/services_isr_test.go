@@ -27,7 +27,7 @@ func TestGetStatusEntriesMerge(t *testing.T) {
 	}
 	service.statusCache.Set("cached", StatusEntry{ConnectionStatus: new(true), AgentVersion: "9.9", CheckedAt: time.Now()})
 
-	entries := service.GetStatusEntries(targets)
+	entries := service.GetStatusEntries(t.Context(), targets)
 
 	if e := entries["cached"]; e.ConnectionStatus == nil || !*e.ConnectionStatus || e.AgentVersion != "9.9" {
 		t.Errorf("cached entry = %#v", e)
@@ -53,7 +53,7 @@ func TestGetStatusEntriesRevalidatesStaleAndEvicts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	service := NewTargetService(db, arpc.NewAgentsManager())
 	localPath := t.TempDir()
@@ -78,7 +78,7 @@ func TestGetStatusEntriesRevalidatesStaleAndEvicts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	entries := service.GetStatusEntries(targets)
+	entries := service.GetStatusEntries(t.Context(), targets)
 	if entries["local-ok"].ConnectionStatus == nil || *entries["local-ok"].ConnectionStatus {
 		t.Fatal("stale entry should be served unchanged")
 	}
@@ -103,7 +103,7 @@ func TestGetStatusEntriesRevalidatesStaleAndEvicts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	service.GetStatusEntries(remaining)
+	service.GetStatusEntries(t.Context(), remaining)
 	if _, found := service.statusCache.Get("local-ok"); found {
 		t.Error("evicted target still cached")
 	}

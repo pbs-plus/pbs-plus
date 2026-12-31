@@ -22,7 +22,7 @@ var (
 	backupTypeRegex    = regexp.MustCompile(`^(vm|ct|host)$`)
 	backupIDRegex      = regexp.MustCompile(`^[a-zA-Z0-9_.-]+$`)
 	fileNameRegex      = regexp.MustCompile(`^[a-zA-Z0-9_.-]+\.(pxar|img|fidx|didx)$`)
-	jobIdRegex         = regexp.MustCompile(`^(?:[A-Za-z0-9_][A-Za-z0-9._\-]*)$`)
+	jobIDRegex         = regexp.MustCompile(`^(?:[A-Za-z0-9_][A-Za-z0-9._\-]*)$`)
 	snapshotRegex      = regexp.MustCompile(`^[a-zA-Z0-9/_:.-]+$`)
 	subpathRegex       = regexp.MustCompile(`^[a-zA-Z0-9/_.\\ :~@+()!,=\[\]{} -]*$`)
 	exclusionPathRegex = regexp.MustCompile(`^[a-zA-Z0-9/_.\\ :~@+()!,=\[\]{} *?$-]+$`)
@@ -34,10 +34,10 @@ func IsValidNamespace(namespace string) bool {
 }
 
 func IsValidID(id string) bool {
-	return ValidateJobId(id) == nil
+	return ValidateJobID(id) == nil
 }
 
-func ValidateJobId(jobID string) error {
+func ValidateJobID(jobID string) error {
 	if jobID == "" {
 		return errors.New("jobID cannot be empty")
 	}
@@ -46,7 +46,7 @@ func ValidateJobId(jobID string) error {
 		return errors.New("jobID exceeds maximum length")
 	}
 
-	if !jobIdRegex.MatchString(jobID) {
+	if !jobIDRegex.MatchString(jobID) {
 		return errors.New("jobID contains invalid characters")
 	}
 
@@ -268,9 +268,10 @@ func Slugify(input string) string {
 	runes := []rune(input)
 	var hasHyphen, hasSpace bool
 	for _, r := range runes {
-		if r == '-' {
+		switch r {
+		case '-':
 			hasHyphen = true
-		} else if r == ' ' {
+		case ' ':
 			hasSpace = true
 		}
 		if hasHyphen && hasSpace {
@@ -394,7 +395,7 @@ func IsValidShellScriptWithShebang(scriptContent string) bool {
 }
 
 func SaveScriptToFile(scriptContent string) (string, error) {
-	if err := os.MkdirAll(conf.ScriptsBasePath, 0755); err != nil {
+	if err := os.MkdirAll(conf.ScriptsBasePath, 0o755); err != nil {
 		return "", fmt.Errorf("failed to create directory %s: %w", conf.ScriptsBasePath, err)
 	}
 	tmpfile, err := os.CreateTemp(conf.ScriptsBasePath, "script-*.sh")
@@ -417,7 +418,7 @@ func UpdateScriptContentToFile(filePath string, newScriptContent string) error {
 	if !strings.HasPrefix(absPath, conf.ScriptsBasePath) {
 		return fmt.Errorf("invalid file path: %s is outside the allowed directory", absPath)
 	}
-	err = os.WriteFile(absPath, []byte(newScriptContent), 0644)
+	err = os.WriteFile(absPath, []byte(newScriptContent), 0o644)
 	if err != nil {
 		return fmt.Errorf("failed to update file %s: %w", absPath, err)
 	}
@@ -437,7 +438,7 @@ func DecodeJobIDs(encoded []string) ([]string, error) {
 	seen := make(map[string]bool, len(encoded))
 	for _, raw := range encoded {
 		id := DecodePath(raw)
-		if err := ValidateJobId(id); err != nil {
+		if err := ValidateJobID(id); err != nil {
 			return nil, err
 		}
 		if seen[id] {

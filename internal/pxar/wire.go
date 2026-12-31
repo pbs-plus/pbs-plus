@@ -29,11 +29,6 @@ type readDirReq struct {
 	EntryEnd uint64 `cbor:"entry_end"`
 }
 
-type getAttrReq struct {
-	EntryStart uint64 `cbor:"entry_start"`
-	EntryEnd   uint64 `cbor:"entry_end"`
-}
-
 type readLinkReq struct {
 	EntryStart uint64 `cbor:"entry_start"`
 	EntryEnd   uint64 `cbor:"entry_end"`

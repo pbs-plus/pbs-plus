@@ -66,7 +66,7 @@ func TestQuicReconnectDoesNotEvictNewSession(t *testing.T) {
 		MinVersion:   tls.VersionTLS13,
 	}
 
-	transport, err := NewQuicTransport("127.0.0.1:0", nil)
+	transport, err := newTestQuicTransport("127.0.0.1:0", nil)
 	if err != nil {
 		t.Fatalf("quic transport: %v", err)
 	}
@@ -138,7 +138,7 @@ func TestQuicPipeCarriesAgentVersion(t *testing.T) {
 		MinVersion:   tls.VersionTLS13,
 	}
 
-	transport, err := NewQuicTransport("127.0.0.1:0", nil)
+	transport, err := newTestQuicTransport("127.0.0.1:0", nil)
 	if err != nil {
 		t.Fatalf("quic transport: %v", err)
 	}

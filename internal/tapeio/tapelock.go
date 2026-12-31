@@ -36,10 +36,10 @@ func escapeUnitPath(devicePath string) string {
 			continue
 		}
 		if (i == 0 && c == '.') ||
-			!(c == '_' || c == '.' ||
-				(c >= '0' && c <= '9') ||
-				(c >= 'A' && c <= 'Z') ||
-				(c >= 'a' && c <= 'z')) {
+			(c != '_' && c != '.' &&
+				(c < '0' || c > '9') &&
+				(c < 'A' || c > 'Z') &&
+				(c < 'a' || c > 'z')) {
 			b = append(b, '\\', 'x')
 			const hex = "0123456789abcdef"
 			b = append(b, hex[c>>4], hex[c&0xf])
@@ -63,10 +63,10 @@ func LockTapeDeviceTimeout(devicePath string, timeout time.Duration) (*TapeDevic
 		return nil, errors.New("tapeio: device path required for drive lock")
 	}
 	path := lockFilePath(devicePath)
-	if err := os.MkdirAll(driveLockDir, 0o770); err != nil {
+	if err := os.MkdirAll(driveLockDir, 0o770); err != nil { //nolint:gosec
 		return nil, fmt.Errorf("tapeio: create drive lock dir %s: %w", driveLockDir, err)
 	}
-	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_APPEND, 0o660)
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_APPEND, 0o660) //nolint:gosec
 	if err != nil {
 		return nil, fmt.Errorf("tapeio: open drive lock %s: %w", path, err)
 	}

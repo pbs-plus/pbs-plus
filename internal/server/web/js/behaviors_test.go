@@ -21,7 +21,7 @@ func TestCodeMirrorField(t *testing.T) {
 	if err := os.WriteFile(path, []byte(field.AfterRender), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	output, err := exec.Command(node, "testdata/code_editor.cjs", path, "../views/pre/2_utils.js").CombinedOutput()
+	output, err := exec.CommandContext(t.Context(), node, "testdata/code_editor.cjs", path, "../views/pre/2_utils.js").CombinedOutput()
 	if err != nil {
 		t.Fatalf("code editor runtime failed: %v\n%s", err, output)
 	}

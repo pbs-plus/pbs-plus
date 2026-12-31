@@ -7,7 +7,6 @@ import (
 	pxar "github.com/pbs-plus/pxar"
 
 	mtf "github.com/pbs-plus/go-mtf"
-	_ "github.com/pbs-plus/go-mtf/besetmap"
 
 	"github.com/pbs-plus/pbs-plus/internal/log"
 )

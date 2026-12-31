@@ -3,7 +3,8 @@
 package objectstore
 
 import (
-	"crypto/md5"
+	"context"
+	"crypto/md5" //nolint:gosec
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -24,10 +25,12 @@ import (
 )
 
 const (
-	multipartJournalName   = "journal.json"
-	multipartReapAge       = 7 * 24 * time.Hour
-	maxMultipartPartNumber = 10000
-	multipartSpoolMode     = 0o700
+	multipartJournalName    = "journal.json"
+	multipartReapAge        = 7 * 24 * time.Hour
+	maxMultipartPartNumber  = 10000
+	multipartSpoolMode      = 0o700
+	multipartUploadIDBytes  = 16
+	multipartCopyBufferSize = 256 << 10
 )
 
 var errNoSuchUpload = errors.New("multipart upload not found")
@@ -49,7 +52,7 @@ type multipartJournal struct {
 
 var multipartCopyBuffers = sync.Pool{
 	New: func() any {
-		buffer := make([]byte, 256<<10)
+		buffer := make([]byte, multipartCopyBufferSize)
 		return &buffer
 	},
 }
@@ -68,10 +71,26 @@ func (h *Handler) OpenMultipartSpool(path string) error {
 // spool inside the bucket's datastore at .pbs-plus/objectstore/uploads, the
 // same convention the rw mount uses for overlays, so large uploads land on
 // the datastore volume instead of the root filesystem.
-func (h *Handler) uploadDir(bucket Bucket, uploadID string) (string, error) {
+func isValidUploadID(id string) bool {
+	if len(id) != hex.EncodedLen(multipartUploadIDBytes) {
+		return false
+	}
+	for i := range len(id) {
+		c := id[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+func (h *Handler) uploadDir(ctx context.Context, bucket Bucket, uploadID string) (string, error) {
+	if !isValidUploadID(uploadID) {
+		return "", errNoSuchUpload
+	}
 	root := h.multipartDir
 	if root == "" {
-		datastoreRoot, err := h.datastoreRoot(bucket.Datastore)
+		datastoreRoot, err := h.datastoreRoot(ctx, bucket.Datastore)
 		if err != nil {
 			return "", err
 		}
@@ -81,7 +100,7 @@ func (h *Handler) uploadDir(bucket Bucket, uploadID string) (string, error) {
 }
 
 func loadMultipartJournal(dir string) (multipartJournal, error) {
-	data, err := os.ReadFile(filepath.Join(dir, multipartJournalName))
+	data, err := os.ReadFile(filepath.Join(dir, multipartJournalName)) //nolint:gosec
 	if err != nil {
 		return multipartJournal{}, err
 	}
@@ -95,7 +114,7 @@ func loadMultipartJournal(dir string) (multipartJournal, error) {
 // lockMultipartJournal takes the blocking per-upload lock that serializes part
 // renames and journal updates against concurrent UploadPart requests.
 func lockMultipartJournal(dir string) (*os.File, error) {
-	file, err := os.OpenFile(filepath.Join(dir, ".lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	file, err := os.OpenFile(filepath.Join(dir, ".lock"), os.O_CREATE|os.O_RDWR, 0o600) //nolint:gosec
 	if err != nil {
 		return nil, err
 	}
@@ -118,7 +137,7 @@ func writeMultipartJournal(dir string, journal multipartJournal) error {
 		return err
 	}
 	name := file.Name()
-	defer func() { _ = os.Remove(name) }()
+	defer func() { _ = os.Remove(name) }() //nolint:gosec
 	if err := file.Chmod(0o600); err != nil {
 		_ = file.Close()
 		return err
@@ -134,10 +153,10 @@ func writeMultipartJournal(dir string, journal multipartJournal) error {
 	if err := file.Close(); err != nil {
 		return err
 	}
-	if err := os.Rename(name, filepath.Join(dir, multipartJournalName)); err != nil {
+	if err := os.Rename(name, filepath.Join(dir, multipartJournalName)); err != nil { //nolint:gosec
 		return err
 	}
-	directory, err := os.Open(dir)
+	directory, err := os.Open(dir) //nolint:gosec
 	if err != nil {
 		return err
 	}
@@ -209,8 +228,8 @@ func (h *Handler) serveMultipartRequest(w http.ResponseWriter, r *http.Request, 
 	}
 }
 
-func (h *Handler) loadUpload(bucket Bucket, key, uploadID string) (multipartJournal, string, error) {
-	dir, err := h.uploadDir(bucket, uploadID)
+func (h *Handler) loadUpload(ctx context.Context, bucket Bucket, key, uploadID string) (multipartJournal, string, error) {
+	dir, err := h.uploadDir(ctx, bucket, uploadID)
 	if err != nil {
 		return multipartJournal{}, "", err
 	}
@@ -237,13 +256,13 @@ func (h *Handler) createMultipartUpload(w http.ResponseWriter, r *http.Request, 
 		writeError(w, r, http.StatusForbidden, "AccessDenied", "Access Denied.")
 		return
 	}
-	var id [16]byte
+	var id [multipartUploadIDBytes]byte
 	if _, err := rand.Read(id[:]); err != nil {
 		writeError(w, r, http.StatusInternalServerError, "InternalError", err.Error())
 		return
 	}
 	uploadID := hex.EncodeToString(id[:])
-	dir, err := h.uploadDir(bucket, uploadID)
+	dir, err := h.uploadDir(r.Context(), bucket, uploadID)
 	if err != nil {
 		writeError(w, r, http.StatusInternalServerError, "InternalError", err.Error())
 		return
@@ -282,14 +301,14 @@ func (h *Handler) uploadPart(w http.ResponseWriter, r *http.Request, bucket Buck
 		writeError(w, r, http.StatusBadRequest, "InvalidArgument", "Part number must be an integer between 1 and 10000, inclusive.")
 		return
 	}
-	journal, dir, err := h.loadUpload(bucket, key, uploadID)
+	journal, dir, err := h.loadUpload(r.Context(), bucket, key, uploadID)
 	if err != nil {
 		writeObjectError(w, r, err)
 		return
 	}
 	payload, decodedLength, err := newVerifiedPayload(r, credential)
 	if err != nil {
-		writeObjectError(w, r, fmt.Errorf("%w: %v", errInvalidPayload, err))
+		writeObjectError(w, r, fmt.Errorf("%w: %w", errInvalidPayload, err))
 		return
 	}
 	defer func() { _ = payload.Close() }()
@@ -306,9 +325,13 @@ func (h *Handler) uploadPart(w http.ResponseWriter, r *http.Request, bucket Buck
 		return
 	}
 	tempName := temp.Name()
-	defer func() { _ = os.Remove(tempName) }()
-	buffer := multipartCopyBuffers.Get().(*[]byte)
-	digest := md5.New()
+	defer func() { _ = os.Remove(tempName) }() //nolint:gosec
+	buffer, ok := multipartCopyBuffers.Get().(*[]byte)
+	if !ok {
+		b := make([]byte, multipartCopyBufferSize)
+		buffer = &b
+	}
+	digest := md5.New() //nolint:gosec
 	written, copyErr := io.CopyBuffer(io.MultiWriter(temp, digest), payload, *buffer)
 	multipartCopyBuffers.Put(buffer)
 	syncErr := temp.Sync()
@@ -329,7 +352,7 @@ func (h *Handler) uploadPart(w http.ResponseWriter, r *http.Request, bucket Buck
 		return
 	}
 	defer func() { _ = lock.Close() }()
-	if err := os.Rename(tempName, filepath.Join(dir, "part-"+strconv.Itoa(partNumber))); err != nil {
+	if err := os.Rename(tempName, filepath.Join(dir, "part-"+strconv.Itoa(partNumber))); err != nil { //nolint:gosec
 		writeError(w, r, http.StatusInternalServerError, "InternalError", err.Error())
 		return
 	}
@@ -390,14 +413,14 @@ func (h *Handler) completeMultipartUpload(w http.ResponseWriter, r *http.Request
 		writeError(w, r, http.StatusForbidden, "AccessDenied", "Access Denied.")
 		return
 	}
-	journal, dir, err := h.loadUpload(bucket, key, uploadID)
+	journal, dir, err := h.loadUpload(r.Context(), bucket, key, uploadID)
 	if err != nil {
 		writeObjectError(w, r, err)
 		return
 	}
 	payload, _, err := newVerifiedPayload(r, credential)
 	if err != nil {
-		writeObjectError(w, r, fmt.Errorf("%w: %v", errInvalidPayload, err))
+		writeObjectError(w, r, fmt.Errorf("%w: %w", errInvalidPayload, err))
 		return
 	}
 	data, readErr := io.ReadAll(io.LimitReader(payload, 1<<20))
@@ -464,7 +487,7 @@ func (h *Handler) completeMultipartUpload(w http.ResponseWriter, r *http.Request
 		writeObjectError(w, r, err)
 		return
 	}
-	if err := os.RemoveAll(dir); err != nil {
+	if err := os.RemoveAll(dir); err != nil { //nolint:gosec
 		writeError(w, r, http.StatusInternalServerError, "InternalError", err.Error())
 		return
 	}
@@ -493,7 +516,7 @@ func multipartETag(parts []multipartPart) string {
 		}
 		digests = append(digests, raw...)
 	}
-	sum := md5.Sum(digests)
+	sum := md5.Sum(digests) //nolint:gosec
 	return `"` + hex.EncodeToString(sum[:]) + "-" + strconv.Itoa(len(parts)) + `"`
 }
 
@@ -502,12 +525,12 @@ func (h *Handler) abortMultipartUpload(w http.ResponseWriter, r *http.Request, b
 		writeError(w, r, http.StatusForbidden, "AccessDenied", "Access Denied.")
 		return
 	}
-	_, dir, err := h.loadUpload(bucket, key, uploadID)
+	_, dir, err := h.loadUpload(r.Context(), bucket, key, uploadID)
 	if err != nil {
 		writeObjectError(w, r, err)
 		return
 	}
-	if err := os.RemoveAll(dir); err != nil {
+	if err := os.RemoveAll(dir); err != nil { //nolint:gosec
 		writeError(w, r, http.StatusInternalServerError, "InternalError", err.Error())
 		return
 	}
@@ -540,7 +563,7 @@ func (h *Handler) listParts(w http.ResponseWriter, r *http.Request, bucket Bucke
 		writeError(w, r, http.StatusForbidden, "AccessDenied", "Access Denied.")
 		return
 	}
-	journal, _, err := h.loadUpload(bucket, key, uploadID)
+	journal, _, err := h.loadUpload(r.Context(), bucket, key, uploadID)
 	if err != nil {
 		writeObjectError(w, r, err)
 		return
@@ -617,7 +640,7 @@ type listUploadsEntry struct {
 // multipartSpoolRoots lists every directory multipart uploads can spool into:
 // the explicit override when one is configured, otherwise the
 // .pbs-plus/objectstore/uploads tree inside each configured datastore.
-func (h *Handler) multipartSpoolRoots() []string {
+func (h *Handler) multipartSpoolRoots(ctx context.Context) []string {
 	if h.multipartDir != "" {
 		return []string{h.multipartDir}
 	}
@@ -625,7 +648,7 @@ func (h *Handler) multipartSpoolRoots() []string {
 	roots := make([]string, 0, len(buckets))
 	seen := make(map[string]struct{}, len(buckets))
 	for _, bucket := range buckets {
-		datastoreRoot, err := h.datastoreRoot(bucket.Datastore)
+		datastoreRoot, err := h.datastoreRoot(ctx, bucket.Datastore)
 		if err != nil {
 			continue
 		}
@@ -645,7 +668,7 @@ func (h *Handler) listMultipartUploads(w http.ResponseWriter, r *http.Request, b
 		return
 	}
 	uploads := make([]listUploadsEntry, 0)
-	for _, root := range h.multipartSpoolRoots() {
+	for _, root := range h.multipartSpoolRoots(r.Context()) {
 		entries, err := os.ReadDir(root)
 		if err != nil {
 			if !os.IsNotExist(err) {
@@ -655,7 +678,7 @@ func (h *Handler) listMultipartUploads(w http.ResponseWriter, r *http.Request, b
 			continue
 		}
 		for _, entry := range entries {
-			if !entry.IsDir() {
+			if !entry.IsDir() || !isValidUploadID(entry.Name()) {
 				continue
 			}
 			journal, loadErr := loadMultipartJournal(filepath.Join(root, entry.Name()))
@@ -718,8 +741,8 @@ func (h *Handler) listMultipartUploads(w http.ResponseWriter, r *http.Request, b
 }
 
 // ReapMultipartUploads removes spooled uploads with no activity for the reap age.
-func (h *Handler) ReapMultipartUploads(now time.Time) error {
-	for _, root := range h.multipartSpoolRoots() {
+func (h *Handler) ReapMultipartUploads(ctx context.Context, now time.Time) error {
+	for _, root := range h.multipartSpoolRoots(ctx) {
 		entries, err := os.ReadDir(root)
 		if os.IsNotExist(err) {
 			continue

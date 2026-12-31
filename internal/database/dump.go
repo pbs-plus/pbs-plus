@@ -88,7 +88,7 @@ func StageDump(ctx context.Context, parent string, target Target, password strin
 			_ = os.RemoveAll(root)
 		}
 	}()
-	if err = os.Chmod(root, 0o700); err != nil {
+	if err = os.Chmod(root, 0o700); err != nil { //nolint:gosec
 		return nil, fmt.Errorf("secure database staging directory: %w", err)
 	}
 
@@ -101,11 +101,12 @@ func StageDump(ctx context.Context, parent string, target Target, password strin
 	}
 
 	var manifest Manifest
-	if target.Engine == EngineLDAP {
+	switch {
+	case target.Engine == EngineLDAP:
 		manifest, err = stageLdapDump(ctx, archiveDir, target, password, options, bundle, secretsDir)
-	} else if options.Scope == "server" {
+	case options.Scope == "server":
 		manifest, err = stageServerDump(ctx, archiveDir, target, password, bundle, secretsDir, options.LogWriter)
-	} else {
+	default:
 		manifest, err = stageDatabaseDump(ctx, archiveDir, target, password, options, bundle, secretsDir)
 	}
 	if err != nil {
@@ -164,7 +165,7 @@ func stageServerDump(ctx context.Context, archiveDir string, target Target, pass
 			return Manifest{}, err
 		}
 		manifest := Manifest{Version: ManifestVersionV2, Engine: target.Engine, Scope: "server", Globals: []ManifestFile{grants}}
-		manifest.Databases, manifest.Failed, err = dumpDatabases(ctx, archiveDir, databases, password, build, logWriter)
+		manifest.Databases, manifest.Failed, err = dumpDatabases(archiveDir, databases, password, build, logWriter)
 		if err != nil {
 			return Manifest{}, err
 		}
@@ -180,7 +181,7 @@ func stageServerDump(ctx context.Context, archiveDir string, target Target, pass
 		return Manifest{}, err
 	}
 	manifest := Manifest{Version: ManifestVersionV2, Engine: target.Engine, Scope: "server", Globals: globals}
-	manifest.Databases, manifest.Failed, err = dumpDatabases(ctx, archiveDir, databases, password, build, logWriter)
+	manifest.Databases, manifest.Failed, err = dumpDatabases(archiveDir, databases, password, build, logWriter)
 	if err != nil {
 		return Manifest{}, err
 	}
@@ -389,7 +390,7 @@ func runDumpToFile(cmd *exec.Cmd, path, password string, logWriter io.Writer) er
 }
 
 // dumpDatabases isolates per-database failures into the failed list instead of failing the backup.
-func dumpDatabases(ctx context.Context, archiveDir string, databases []string, password string, build func(database string) (*exec.Cmd, error), logWriter io.Writer) (entries []ManifestFile, failed []string, err error) {
+func dumpDatabases(archiveDir string, databases []string, password string, build func(database string) (*exec.Cmd, error), logWriter io.Writer) (entries []ManifestFile, failed []string, err error) {
 	if err := os.Mkdir(filepath.Join(archiveDir, databasesDirName), 0o700); err != nil {
 		return nil, nil, fmt.Errorf("create database dump directory: %w", err)
 	}
@@ -659,7 +660,7 @@ func fileSHA256(path string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("open database dump for checksum: %w", err)
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 	hash := sha256.New()
 	if _, err := io.Copy(hash, file); err != nil {
 		return "", fmt.Errorf("checksum database dump: %w", err)
@@ -784,7 +785,7 @@ func filterLdapOperationalAttributes(rawPath, outPath string) error {
 	if err != nil {
 		return fmt.Errorf("open LDAP dump: %w", err)
 	}
-	defer raw.Close()
+	defer func() { _ = raw.Close() }()
 	out, err := os.OpenFile(outPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		return fmt.Errorf("write filtered LDAP dump: %w", err)

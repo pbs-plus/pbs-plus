@@ -1,4 +1,4 @@
-//go:build agent && unix
+//go:build (agent && unix) || windows
 
 package main
 
@@ -18,14 +18,21 @@ import (
 	"github.com/pbs-plus/pbs-plus/internal/agent/binswap"
 	"github.com/pbs-plus/pbs-plus/internal/agent/cli"
 	"github.com/pbs-plus/pbs-plus/internal/agent/lifecycle"
-	"github.com/pbs-plus/pbs-plus/internal/agent/migration"
-	"github.com/pbs-plus/pbs-plus/internal/agent/registry"
 	"github.com/pbs-plus/pbs-plus/internal/agent/updater"
 	"github.com/pbs-plus/pbs-plus/internal/conf"
 	"github.com/pbs-plus/pbs-plus/internal/crypto"
 	"github.com/pbs-plus/pbs-plus/internal/log"
 
-	_ "net/http/pprof"
+	_ "net/http/pprof" //nolint:gosec
+)
+
+const (
+	updaterMinConstraint = ">= 0.52.0"
+	updaterPollInterval  = 2 * time.Minute
+	arpcRetryInterval    = 10 * time.Second
+	hostNotExpectedWait  = 5 * time.Minute
+	rebootstrapRetryWait = 5 * time.Second
+	serviceStopTimeout   = 30 * time.Second
 )
 
 var Version = "v0.0.0"
@@ -37,53 +44,32 @@ type pbsService struct {
 }
 
 func (p *pbsService) Start(s service.Service) error {
-	if os.Getenv("PBS_PLUS_DISABLE_AUTO_UPDATE") != "true" && os.Getenv("PBS_PLUS__I_AM_INSIDE_CONTAINER") != "true" {
-		_, _ = updater.New(updater.Config{
-			MinConstraint:  ">= 0.52.0",
-			PollInterval:   2 * time.Minute,
-			FetchOnStart:   true,
+	if shouldInitUpdater() {
+		cfg := updater.Config{
+			MinConstraint:  updaterMinConstraint,
 			UpgradeConfirm: func(v string) bool { return true },
-			Exit: func(err error) {
-				if err != nil {
-					log.Error(err, "updater exiting with error")
-				}
-				log.Info("exiting for service manager to restart with updated binary")
-				os.Exit(1)
-			},
+			Exit:           updaterExit,
 			Service:        s,
 			Context:        p.ctx,
-			BootstrapReady: lifecycle.BootstrapReady(),
-		})
-		// Register a singleton updater (no polling) so the server can still
-		// push updates on demand via aRPC.
-		_, _ = updater.New(updater.Config{
-			MinConstraint:  ">= 0.52.0",
-			PollInterval:   0,
-			FetchOnStart:   false,
-			UpgradeConfirm: func(v string) bool { return true },
-			Exit: func(err error) {
-				if err != nil {
-					log.Error(err, "updater exiting with error")
-				}
-				log.Info("exiting for service manager to restart with updated binary")
-				os.Exit(1)
-			},
-			Service: s,
-			Context: p.ctx,
-		})
+		}
+		if autoUpdateEnabled() {
+			cfg.PollInterval = updaterPollInterval
+			cfg.FetchOnStart = true
+			cfg.BootstrapReady = lifecycle.BootstrapReady()
+		}
+		if _, err := updater.New(cfg); err != nil {
+			log.Error(err, "updater initialization failed")
+		}
 	}
 	go p.run()
 	return nil
 }
 
 func (p *pbsService) run() {
-	_ = log.L.SetServiceLogger()
-	_ = registry.CreateEntryIfNotExists(&registry.RegistryEntry{Path: registry.CONFIG, Key: "ServerURL", Value: os.Getenv("PBS_PLUS_INIT_SERVER_URL")})
-	_ = registry.CreateEntryIfNotExists(&registry.RegistryEntry{Path: registry.CONFIG, Key: "BootstrapToken", Value: os.Getenv("PBS_PLUS_INIT_BOOTSTRAP_TOKEN")})
-	_ = registry.CreateEntryIfNotExists(&registry.RegistryEntry{Path: registry.CONFIG, Key: "ServerCAFingerprint", Value: os.Getenv("PBS_PLUS_INIT_SERVER_CA_FINGERPRINT")})
-	if roots := os.Getenv("PBS_PLUS_INIT_ALLOWED_ROOTS"); roots != "" {
-		_ = registry.CreateEntryIfNotExists(&registry.RegistryEntry{Path: registry.CONFIG, Key: allowedroots.ConfigKey, Value: roots})
+	if err := log.L.SetServiceLogger(); err != nil {
+		log.Error(err, "failed to initialize service logger")
 	}
+	prepareRun()
 
 	if err := lifecycle.WaitForServerURL(p.ctx); err != nil {
 		return
@@ -100,8 +86,10 @@ func (p *pbsService) run() {
 		}
 		log.Info("bootstrap complete, starting session")
 
-		if store, err := agent.NewBackupStore(); err == nil {
-			_ = store.ClearAll()
+		if store, err := agent.NewBackupStore(); err != nil {
+			log.Error(err, "failed to open backup store")
+		} else if err := store.ClearAll(); err != nil {
+			log.Error(err, "failed to clear active backup sessions")
 		}
 
 		innerCtx, innerCancel := context.WithCancel(p.ctx)
@@ -158,8 +146,7 @@ func (p *pbsService) run() {
 
 		certErrCh, err := lifecycle.ConnectARPC(innerCtx, Version)
 		if err != nil {
-			log.Error(err,
-				"failed to start arpc connection")
+			log.Error(err, "failed to start arpc connection")
 
 			innerCancel()
 			innerWg.Wait()
@@ -167,7 +154,7 @@ func (p *pbsService) run() {
 			select {
 			case <-p.ctx.Done():
 				return
-			case <-time.After(10 * time.Second):
+			case <-time.After(arpcRetryInterval):
 				continue
 			}
 		}
@@ -181,13 +168,12 @@ func (p *pbsService) run() {
 		case err := <-driveErrCh:
 			innerCancel()
 			innerWg.Wait()
-			log.Error(err,
-				"host not expected by server (detected via HTTP), waiting for re-bootstrap")
+			log.Error(err, "host not expected by server (detected via HTTP), waiting for re-bootstrap")
 
 			select {
 			case <-p.ctx.Done():
 				return
-			case <-time.After(5 * time.Minute):
+			case <-time.After(hostNotExpectedWait):
 			}
 
 		case certErr, ok := <-certErrCh:
@@ -199,24 +185,22 @@ func (p *pbsService) run() {
 			}
 
 			if errors.Is(certErr, lifecycle.ErrHostNotExpected) {
-				log.Error(certErr,
-					"host not expected by server, waiting for re-bootstrap")
+				log.Error(certErr, "host not expected by server, waiting for re-bootstrap")
 
 				select {
 				case <-p.ctx.Done():
 					return
-				case <-time.After(5 * time.Minute):
+				case <-time.After(hostNotExpectedWait):
 				}
 			} else {
-				log.Error(certErr,
-					"clearing certificates and re-bootstrapping")
+				log.Error(certErr, "clearing certificates and re-bootstrapping")
 
 				lifecycle.ClearCertificates()
 
 				select {
 				case <-p.ctx.Done():
 					return
-				case <-time.After(5 * time.Second):
+				case <-time.After(rebootstrapRetryWait):
 				}
 			}
 		}
@@ -231,17 +215,33 @@ func (p *pbsService) Stop(s service.Service) error {
 	go func() { p.wg.Wait(); close(done) }()
 	select {
 	case <-done:
-	case <-time.After(30 * time.Second):
+	case <-time.After(serviceStopTimeout):
 	}
 	return nil
 }
 
+func initBoot(checkPending func() bool, assertFIPS func() error) (bool, error) {
+	pending := checkPending()
+	if err := assertFIPS(); err != nil {
+		return pending, err
+	}
+	return pending, nil
+}
+
+func writePanicLog(path, panicValue string, stack []byte) {
+	_ = os.WriteFile(path, fmt.Appendf(nil, "Panic: %s\n%s", panicValue, stack), 0o644)
+}
+
 func main() {
-	pending := updater.CheckPendingOnBoot()
+	pending, err := initBoot(updater.CheckPendingOnBoot, crypto.AssertFIPS)
+	if err != nil {
+		log.Error(err, "FIPS assertion failed")
+		os.Exit(1)
+	}
 
 	defer func() {
 		if r := recover(); r != nil {
-			_ = os.WriteFile("panic.log", fmt.Appendf(nil, "Panic: %v\n%s", r, debug.Stack()), 0644)
+			writePanicLog("panic.log", fmt.Sprint(r), debug.Stack())
 			os.Exit(1)
 		}
 	}()
@@ -249,38 +249,18 @@ func main() {
 
 	if pending {
 		go func() {
-			select {
-			case <-time.After(binswap.CommitGrace):
-				updater.CommitUpdate()
-			}
+			<-time.After(binswap.CommitGrace)
+			updater.CommitUpdate()
 		}()
 	}
 
-	if err := crypto.AssertFIPS(); err != nil {
-		log.Error(err, "FIPS assertion failed")
-		os.Exit(1)
-	}
-
-	// This is best-effort; if it fails due to permissions, the agent will fall back
-	// to using the legacy paths automatically via initPaths() in conf package.
-	_ = migration.TryMigrate()
-
+	prepareMain()
 	cli.Entry()
 
-	svcConfig := &service.Config{
-		Name:        "pbs-plus-agent",
-		DisplayName: "PBS Plus Agent",
-		Description: "Agent for orchestrating backups with PBS Plus",
-		UserName:    "pbsplus",
-		Option: service.KeyValue{
-			"SystemdScript": lifecycle.SYSTEMD_SCRIPT,
-			"OpenRCScript":  lifecycle.OPENRC_SCRIPT,
-		},
-	}
 	prg := &pbsService{}
 	prg.ctx, prg.cancel = context.WithCancel(context.Background())
 
-	s, err := service.New(prg, svcConfig)
+	s, err := service.New(prg, serviceConfig())
 	if err != nil {
 		stdlog.Fatal(err)
 	}
@@ -291,24 +271,18 @@ func main() {
 			return
 		}
 		if err := service.Control(s, os.Args[1]); err != nil {
-			log.Error(err,
-
-				"service control failed", "action", os.Args[1])
-
+			log.Error(err, "service control failed", "action", os.Args[1])
 			stdlog.Fatal(err)
 		}
 		return
 	}
 
-	dockerEnv := os.Getenv("PBS_PLUS__I_AM_INSIDE_CONTAINER")
-
-	if service.Interactive() || dockerEnv == "true" {
+	if runInteractive() {
 		prg.run()
 		return
 	}
 
-	err = s.Run()
-	if err != nil {
+	if err := s.Run(); err != nil {
 		stdlog.Fatal(err)
 	}
 }

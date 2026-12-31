@@ -17,9 +17,7 @@ import (
 	"github.com/pbs-plus/pbs-plus/internal/server/jobs"
 	"github.com/pbs-plus/pbs-plus/internal/server/mtf/mtfdb"
 	"github.com/pbs-plus/pbs-plus/internal/server/notification"
-	arpcfs "github.com/pbs-plus/pbs-plus/internal/server/vfs/arpcfs"
-
-	_ "modernc.org/sqlite"
+	"github.com/pbs-plus/pbs-plus/internal/server/vfs/arpcfs"
 )
 
 type Runtime struct {
@@ -61,7 +59,7 @@ func New(ctx context.Context, paths map[string]string) (*Runtime, error) {
 
 	db, err := coredb.Initialize(ctx, sqlitePath)
 	if err != nil {
-		return nil, fmt.Errorf("Initialize: error initializing database -> %w", err)
+		return nil, fmt.Errorf("initialize database: %w", err)
 	}
 
 	agentsManager := arpc.NewAgentsManager()

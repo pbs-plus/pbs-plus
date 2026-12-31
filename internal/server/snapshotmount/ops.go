@@ -5,6 +5,8 @@ package snapshotmount
 import (
 	"bufio"
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -64,8 +66,44 @@ func IsMounted(path string) bool {
 	return false
 }
 
-func UnmountPath(mountPoint string) error {
-	return vfs.ForceUnmount(context.Background(), mountPoint)
+func UnmountPath(ctx context.Context, mountPoint string) error {
+	return vfs.ForceUnmount(context.WithoutCancel(ctx), mountPoint)
+}
+
+var (
+	ErrStillMounted    = errors.New("path is still mounted")
+	parseMountPointsFn = ParseMountPoints
+)
+
+func RemoveUnmounted(path string) error {
+	if path == "" {
+		return nil
+	}
+	mountPoints, err := parseMountPointsFn()
+	if err != nil {
+		return fmt.Errorf("read mount points before removing %s: %w", path, err)
+	}
+	return removeUnmountedWithMounts(path, mountPoints)
+}
+
+func removeUnmountedWithMounts(path string, mountPoints []string) error {
+	if path == "" {
+		return nil
+	}
+	cleanPath := filepath.Clean(path)
+	if abs, absErr := filepath.Abs(cleanPath); absErr == nil {
+		cleanPath = abs
+	}
+	resolved, rerr := filepath.EvalSymlinks(cleanPath)
+	if rerr == nil {
+		resolved = filepath.Clean(resolved)
+	}
+	for _, mountPoint := range mountPoints {
+		if validate.IsPathWithin(cleanPath, mountPoint) || (rerr == nil && validate.IsPathWithin(resolved, mountPoint)) {
+			return fmt.Errorf("refusing to remove %s: %s: %w", path, mountPoint, ErrStillMounted)
+		}
+	}
+	return os.RemoveAll(path)
 }
 
 func RemoveEmptyDirsToBase(path, basePath string) {

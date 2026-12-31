@@ -71,7 +71,7 @@ func buildSelection(stagingDir, mailDir, sourceMailbox, destinationMailbox strin
 		return "", "", err
 	}
 	if len(sources) == 0 {
-		return "", "", errors.New("Dovecot message selection matched no messages")
+		return "", "", errors.New("dovecot message selection matched no messages")
 	}
 
 	root, err := os.MkdirTemp(stagingDir, ".pbs-plus-dovecot-selection-")
@@ -83,7 +83,7 @@ func buildSelection(stagingDir, mailDir, sourceMailbox, destinationMailbox strin
 			_ = os.RemoveAll(root)
 		}
 	}()
-	if err = os.Chmod(root, 0o700); err != nil {
+	if err = os.Chmod(root, 0o700); err != nil { //nolint:gosec
 		return "", "", fmt.Errorf("secure Dovecot selection directory: %w", err)
 	}
 	selectionMailDir := filepath.Join(root, mailDirName)
@@ -146,14 +146,14 @@ func messagePath(mailDir, message string) (string, error) {
 	path := filepath.Join(mailDir, cleaned)
 	relative, err := filepath.Rel(mailDir, path)
 	if err != nil || relative == "." || strings.HasPrefix(relative, "..") {
-		return "", fmt.Errorf("Dovecot message %q is outside the backup", message)
+		return "", fmt.Errorf("dovecot message %q is outside the backup", message)
 	}
 	info, err := os.Lstat(path)
 	if err != nil {
 		return "", fmt.Errorf("read Dovecot message %q: %w", message, err)
 	}
 	if !info.Mode().IsRegular() {
-		return "", fmt.Errorf("Dovecot message %q is not a regular file", message)
+		return "", fmt.Errorf("dovecot message %q is not a regular file", message)
 	}
 	return path, nil
 }

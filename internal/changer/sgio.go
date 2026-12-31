@@ -107,7 +107,7 @@ func (d *device) scsi(cdb []byte, data []byte, fromDevice bool, timeoutMs uint32
 	if len(data) > 0 {
 		req.Dxferp = &data[0]
 	}
-	_, _, errno := syscall.Syscall(syscall.SYS_IOCTL, uintptr(d.fd()), uintptr(ioctlSGIO), uintptr(unsafe.Pointer(&req)))
+	_, _, errno := syscall.Syscall(syscall.SYS_IOCTL, uintptr(d.fd()), uintptr(ioctlSGIO), uintptr(unsafe.Pointer(&req))) //nolint:gosec
 	if errno != 0 {
 		return nil, fmt.Errorf("sg_io ioctl: %w (status=0x%02x host=%d driver=%d)",
 			errno, req.Status, req.HostStatus, req.DriverStatus)

@@ -31,7 +31,7 @@ func Initialize(ctx context.Context, dbPath string) (*Store, error) {
 		dbPath = "/etc/proxmox-backup/pbs-plus/tapes.db"
 	}
 
-	db, err := sqldb.Open(dbPath, migrations, "migrations")
+	db, err := sqldb.Open(dbPath, migrations, "migrations") //nolint:contextcheck
 	if err != nil {
 		return nil, fmt.Errorf("tapestore: %w", err)
 	}

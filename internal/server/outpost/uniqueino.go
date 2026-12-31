@@ -38,11 +38,12 @@ func statOf(fi os.FileInfo) *syscall.Stat_t {
 		return st
 	}
 	st := &syscall.Stat_t{Size: fi.Size()}
-	if fi.Mode()&os.ModeDir != 0 {
+	switch {
+	case fi.Mode()&os.ModeDir != 0:
 		st.Mode = syscall.S_IFDIR | uint32(fi.Mode().Perm())
-	} else if fi.Mode()&os.ModeSymlink != 0 {
+	case fi.Mode()&os.ModeSymlink != 0:
 		st.Mode = syscall.S_IFLNK | uint32(fi.Mode().Perm())
-	} else {
+	default:
 		st.Mode = syscall.S_IFREG | uint32(fi.Mode().Perm())
 	}
 	return st

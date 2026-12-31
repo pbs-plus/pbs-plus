@@ -19,15 +19,17 @@ import (
 )
 
 const (
-	registryDir      = "/etc/pbs-plus-agent"
-	registryFilePath = "/etc/pbs-plus-agent/registry.toml"
-	lockFilePath     = "/etc/pbs-plus-agent/registry.lock"
-	keyFile          = "/etc/pbs-plus-agent/.registry.key"
-
+	registryDir            = "/etc/pbs-plus-agent"
+	keyFile                = "/etc/pbs-plus-agent/.registry.key"
 	legacyRegistryBasePath = "/etc/pbs-plus-agent/registry"
 	legacyKeyFile          = "/etc/pbs-plus-agent/registry/.key"
 	valueFileSuffix        = ".value"
 	metaFileName           = ".index.json"
+)
+
+var (
+	registryFilePath = "/etc/pbs-plus-agent/registry.toml"
+	lockFilePath     = "/etc/pbs-plus-agent/registry.lock"
 )
 
 var (
@@ -86,11 +88,11 @@ func GetEntry(path string, key string, isSecret bool) (*RegistryEntry, error) {
 		k := toTomlKey(key)
 		section, ok := reg[p]
 		if !ok {
-			return fmt.Errorf("GetEntry error: path not found")
+			return fmt.Errorf("GetEntry error: path %w", ErrNotFound)
 		}
 		val, ok := section[k]
 		if !ok {
-			return fmt.Errorf("GetEntry error: key not found")
+			return fmt.Errorf("GetEntry error: key %w", ErrNotFound)
 		}
 		if isSecret {
 			decrypted, err := decrypt(val)
@@ -235,11 +237,11 @@ func migrateLegacy() error {
 		reg := make(fullRegistry)
 		if err := filepath.Walk(legacyRegistryBasePath, func(path string, info os.FileInfo, err error) error {
 			if err != nil || info.IsDir() {
-				return nil
+				return nil //nolint:nilerr
 			}
 			if strings.HasSuffix(info.Name(), ".json") && info.Name() != metaFileName {
 				p := strings.TrimSuffix(info.Name(), ".json")
-				b, err := os.ReadFile(path)
+				b, err := os.ReadFile(path) //nolint:gosec
 				if err != nil {
 					log.Error(err, "")
 				}
@@ -264,7 +266,7 @@ func migrateLegacy() error {
 				if reg[pathKey] == nil {
 					reg[pathKey] = make(map[string]string)
 				}
-				b, err := os.ReadFile(path)
+				b, err := os.ReadFile(path) //nolint:gosec
 				if err != nil {
 					log.Error(err, "")
 				}

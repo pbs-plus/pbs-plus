@@ -187,7 +187,9 @@ func (e *Engine) Close() {
 	}
 	e.cancel()
 	e.running.Range(func(_, value any) bool {
-		value.(context.CancelFunc)()
+		if cancel, ok := value.(context.CancelFunc); ok {
+			cancel()
+		}
 		return true
 	})
 	e.wg.Wait()
@@ -295,7 +297,9 @@ func (e *Engine) Cancel(ctx context.Context, id string) (jobdb.Execution, error)
 		return jobdb.Execution{}, err
 	}
 	if value, ok := e.running.Load(id); ok {
-		value.(context.CancelFunc)()
+		if cancel, ok := value.(context.CancelFunc); ok {
+			cancel()
+		}
 	}
 	e.signal()
 	return execution, nil
@@ -555,7 +559,9 @@ func (e *Engine) runExecution(execution jobdb.Execution) {
 			}
 		case <-e.ctx.Done():
 			cancel()
-			<-done
+			if err := <-done; err != nil && !errors.Is(err, context.Canceled) {
+				log.Error(err, "workflow stopped with error during shutdown", "executionID", execution.ID)
+			}
 			return
 		}
 	}

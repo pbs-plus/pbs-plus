@@ -3,6 +3,7 @@
 package coredb
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -15,7 +16,7 @@ import (
 	"github.com/pbs-plus/pbs-plus/internal/log"
 	"github.com/pbs-plus/pbs-plus/internal/proxmox/tasklog"
 	"github.com/pbs-plus/pbs-plus/internal/server/coredb/corequery"
-
+	"github.com/pbs-plus/pbs-plus/internal/sqldb"
 	"github.com/pbs-plus/pbs-plus/internal/validate"
 )
 
@@ -25,78 +26,86 @@ func (db *Store) generateUniqueRestoreID(restore Restore) (string, error) {
 		return "", fmt.Errorf("invalid target: slugified value is empty")
 	}
 
-	for idx := range maxAttempts {
-		var newID string
-		if idx == 0 {
-			newID = baseID
-		} else {
-			newID = fmt.Sprintf("%s-%d", baseID, idx)
-		}
-
+	return sqldb.RetryUniqueID(baseID, maxAttempts, func(newID string) (bool, error) {
 		_, err := db.readQueries.RestoreExists(db.ctx, newID)
 		if errors.Is(err, sql.ErrNoRows) {
-			return newID, nil
+			return false, nil
 		}
 		if err != nil {
-			return "", fmt.Errorf("generateUniqueRestoreID: error checking restore existence: %w", err)
+			return false, fmt.Errorf("generateUniqueRestoreID: error checking restore existence: %w", err)
 		}
-	}
-	return "", fmt.Errorf("failed to generate a unique restore ID after %d attempts", maxAttempts)
+		return true, nil
+	})
 }
 
-func (db *Store) CreateRestore(tx *Transaction, restore *Restore) (err error) {
-	var commitNeeded bool = false
-	q := db.queries
+func restoreFromRow(row corequery.GetRestoreRow) Restore {
+	restore := Restore{
+		ID:               row.ID,
+		Store:            row.Store,
+		Snapshot:         row.Snapshot,
+		Namespace:        sqldb.FromNullString(row.Namespace),
+		SrcPath:          row.SrcPath,
+		NotificationMode: sqldb.FromNullString(row.NotificationMode),
+		RemoveOnSuccess:  row.RemoveOnSuccess != 0,
+		DestTarget: targetFromFields(targetRow{
+			Name:                        row.DestTarget,
+			TargetType:                  sqldb.FromNullString(row.TargetType),
+			FilesystemAccess:            row.FilesystemAccess,
+			Path:                        row.Path,
+			AgentName:                   row.AgentName,
+			AgentIP:                     row.AgentIp,
+			AgentAuth:                   row.AgentAuth,
+			AgentTokenUsed:              row.AgentTokenUsed,
+			AgentOS:                     row.AgentOs,
+			VolumeID:                    row.VolumeID,
+			MountScript:                 row.MountScript.String,
+			VolumeType:                  row.VolumeType,
+			VolumeName:                  row.VolumeName,
+			VolumeFS:                    row.VolumeFs,
+			VolumeTotalBytes:            row.VolumeTotalBytes,
+			VolumeUsedBytes:             row.VolumeUsedBytes,
+			VolumeFreeBytes:             row.VolumeFreeBytes,
+			VolumeTotal:                 row.VolumeTotal,
+			VolumeUsed:                  row.VolumeUsed,
+			VolumeFree:                  row.VolumeFree,
+			DatabaseHost:                row.DatabaseHost,
+			DatabasePort:                row.DatabasePort,
+			DovecotAPIPort:              row.DovecotApiPort,
+			DatabaseUsername:            row.DatabaseUsername,
+			DatabaseTLSMode:             row.DatabaseTlsMode,
+			DatabaseCACertificate:       row.DatabaseCaCertificate,
+			DatabaseDefaultClientDir:    row.DatabaseDefaultClientDir,
+			DatabaseVariant:             row.DatabaseVariant,
+			DatabaseDefaultClientFamily: row.DatabaseDefaultClientFamily,
+			LDAPBaseDN:                  row.LdapBaseDn,
+		}),
+		DestSubpath: sqldb.FromNullString(row.DestSubpath),
+		Comment:     sqldb.FromNullString(row.Comment),
+		CurrentPID:  fromNullStringToInt(row.CurrentPid),
+		History: JobHistory{
+			LastRunUpid:        sqldb.FromNullString(row.LastRunUpid),
+			LastSuccessfulUpid: sqldb.FromNullString(row.LastSuccessfulUpid),
+			LastRunStatus:      JobStatus(sqldb.FromNullInt64(row.LastRunStatus)),
+			RetryCount:         int(sqldb.FromNullInt64(row.RetryCount)),
+		},
+		Retry:                      int(sqldb.FromNullInt64(row.Retry)),
+		RetryInterval:              int(sqldb.FromNullInt64(row.RetryInterval)),
+		Mode:                       int(row.RestoreMode),
+		PreScript:                  row.PreScript,
+		PostScript:                 row.PostScript,
+		SourceDatabase:             row.SourceDatabase,
+		DestinationDatabase:        row.DestinationDatabase,
+		DovecotSourceUsername:      row.DovecotSourceUsername,
+		DovecotDestinationUsername: row.DovecotDestinationUsername,
+		DovecotMailbox:             row.DovecotMailbox,
+		DovecotDestinationMailbox:  row.DovecotDestinationMailbox,
+		DovecotMessages:            row.DovecotMessages,
+		ReplaceExisting:            row.ReplaceExisting != 0 || row.DovecotReplaceExisting != 0,
+	}
+	return restore
+}
 
-	if tx == nil {
-		tx, err = db.NewTransaction()
-		if err != nil {
-			return fmt.Errorf("CreateRestore: failed to begin transaction: %w", err)
-		}
-		defer func() {
-			if p := recover(); p != nil {
-				if err := tx.Rollback(); err != nil {
-					log.Error(err, "")
-				}
-				panic(p)
-			} else if err != nil {
-				if rbErr := tx.Rollback(); rbErr != nil && !errors.Is(rbErr, sql.ErrTxDone) {
-					log.Error(fmt.Errorf("CreateRestore: failed to rollback transaction: %w", rbErr), "")
-				}
-			} else if commitNeeded {
-				if cErr := tx.Commit(); cErr != nil {
-					err = fmt.Errorf("CreateRestore: failed to commit transaction: %w", cErr)
-					log.Error(err, "")
-				}
-			} else {
-				if rbErr := tx.Rollback(); rbErr != nil && !errors.Is(rbErr, sql.ErrTxDone) {
-					log.Error(fmt.Errorf("CreateRestore: failed to rollback transaction: %w", rbErr), "")
-				}
-			}
-		}()
-	}
-	q = db.queries.WithTx(tx.Tx)
-
-	if restore.ID == "" {
-		id, err := db.generateUniqueRestoreID(*restore)
-		if err != nil {
-			return fmt.Errorf("CreateRestore: failed to generate unique id -> %w", err)
-		}
-		restore.ID = id
-	}
-
-	if restore.DestTarget.Name == "" {
-		return fmt.Errorf("%w: dest target is empty", ErrValidationFailed)
-	}
-	if restore.Snapshot == "" {
-		return fmt.Errorf("%w: snapshot is empty", ErrValidationFailed)
-	}
-	if restore.Store == "" {
-		return fmt.Errorf("%w: datastore is empty", ErrValidationFailed)
-	}
-	if !validate.IsValidID(restore.ID) && restore.ID != "" {
-		return fmt.Errorf("CreateRestore: invalid id string -> %s", restore.ID)
-	}
+func normalizeRestore(restore *Restore) error {
 	if !validate.IsValidPathString(restore.SrcPath) {
 		return fmt.Errorf("invalid source path string: %s", restore.SrcPath)
 	}
@@ -112,41 +121,67 @@ func (db *Store) CreateRestore(tx *Transaction, restore *Restore) (err error) {
 	if restore.Mode < 0 {
 		restore.Mode = 0
 	}
-
-	err = q.CreateRestore(db.ctx, corequery.CreateRestoreParams{
-		ID:                 restore.ID,
-		Store:              restore.Store,
-		Namespace:          sql.NullString{String: restore.Namespace, Valid: restore.Namespace != ""},
-		Snapshot:           restore.Snapshot,
-		SrcPath:            restore.SrcPath,
-		DestTarget:         restore.DestTarget.Name,
-		DestSubpath:        toNullString(restore.DestSubpath),
-		Comment:            toNullString(restore.Comment),
-		CurrentPid:         intToNullString(restore.CurrentPID),
-		LastRunUpid:        toNullString(restore.History.LastRunUpid),
-		LastSuccessfulUpid: toNullString(restore.History.LastSuccessfulUpid),
-		Retry:              toNullInt64(restore.Retry),
-		RetryInterval:      toNullInt64(restore.RetryInterval),
-		PreScript:          restore.PreScript,
-		PostScript:         restore.PostScript,
-		RestoreMode:        int64(restore.Mode),
-		LastRunStatus:      toNullInt64(int(restore.History.LastRunStatus)),
-		RetryCount:         toNullInt64(restore.History.RetryCount),
-		NotificationMode:   toNullString(restore.NotificationMode),
-		RemoveOnSuccess:    boolToNullInt64(restore.RemoveOnSuccess).Int64,
-	})
-	if err != nil {
-		return fmt.Errorf("CreateRestore: error inserting restore: %w", err)
-	}
-	if err = db.storeRestoreDatabaseOptions(q, *restore); err != nil {
-		return fmt.Errorf("CreateRestore: %w", err)
-	}
-	if err = db.storeRestoreDovecotOptions(q, *restore); err != nil {
-		return fmt.Errorf("CreateRestore: %w", err)
-	}
-
-	commitNeeded = true
 	return nil
+}
+
+func (db *Store) CreateRestore(tx *Transaction, restore *Restore) error {
+	return db.withTx(db.ctx, tx, func(q *corequery.Queries) error {
+		if restore.ID == "" {
+			id, err := db.generateUniqueRestoreID(*restore)
+			if err != nil {
+				return fmt.Errorf("CreateRestore: failed to generate unique id -> %w", err)
+			}
+			restore.ID = id
+		}
+
+		if restore.DestTarget.Name == "" {
+			return fmt.Errorf("%w: dest target is empty", ErrValidationFailed)
+		}
+		if restore.Snapshot == "" {
+			return fmt.Errorf("%w: snapshot is empty", ErrValidationFailed)
+		}
+		if restore.Store == "" {
+			return fmt.Errorf("%w: datastore is empty", ErrValidationFailed)
+		}
+		if !validate.IsValidID(restore.ID) && restore.ID != "" {
+			return fmt.Errorf("CreateRestore: invalid id string -> %s", restore.ID)
+		}
+		if err := normalizeRestore(restore); err != nil {
+			return err
+		}
+
+		if err := q.CreateRestore(db.ctx, corequery.CreateRestoreParams{
+			ID:                 restore.ID,
+			Store:              restore.Store,
+			Namespace:          sqldb.NullString(restore.Namespace),
+			Snapshot:           restore.Snapshot,
+			SrcPath:            restore.SrcPath,
+			DestTarget:         restore.DestTarget.Name,
+			DestSubpath:        sqldb.NullString(restore.DestSubpath),
+			Comment:            sqldb.NullString(restore.Comment),
+			CurrentPid:         intToNullString(restore.CurrentPID),
+			LastRunUpid:        sqldb.NullString(restore.History.LastRunUpid),
+			LastSuccessfulUpid: sqldb.NullString(restore.History.LastSuccessfulUpid),
+			Retry:              sqldb.NullInt64(int64(restore.Retry)),
+			RetryInterval:      sqldb.NullInt64(int64(restore.RetryInterval)),
+			PreScript:          restore.PreScript,
+			PostScript:         restore.PostScript,
+			RestoreMode:        int64(restore.Mode),
+			LastRunStatus:      sqldb.NullInt64(int64(restore.History.LastRunStatus)),
+			RetryCount:         sqldb.NullInt64(int64(restore.History.RetryCount)),
+			NotificationMode:   sqldb.NullString(restore.NotificationMode),
+			RemoveOnSuccess:    sqldb.BoolToNullInt64(restore.RemoveOnSuccess).Int64,
+		}); err != nil {
+			return fmt.Errorf("CreateRestore: error inserting restore: %w", err)
+		}
+		if err := db.storeRestoreDatabaseOptions(q, *restore); err != nil {
+			return fmt.Errorf("CreateRestore: %w", err)
+		}
+		if err := db.storeRestoreDovecotOptions(q, *restore); err != nil {
+			return fmt.Errorf("CreateRestore: %w", err)
+		}
+		return nil
+	})
 }
 
 func (db *Store) GetRestore(id string) (Restore, error) {
@@ -158,85 +193,14 @@ func (db *Store) GetRestore(id string) (Restore, error) {
 		return Restore{}, fmt.Errorf("GetRestore: error querying restore: %w", err)
 	}
 
-	restore := Restore{
-		ID:               row.ID,
-		Store:            row.Store,
-		Snapshot:         row.Snapshot,
-		SrcPath:          row.SrcPath,
-		NotificationMode: fromNullString(row.NotificationMode),
-		RemoveOnSuccess:  row.RemoveOnSuccess != 0,
-		DestTarget: Target{
-			Name:   row.DestTarget,
-			Type:   TargetType(fromNullString(row.TargetType)),
-			Access: FilesystemAccess(row.FilesystemAccess),
-			Path:   row.Path,
-			AgentHost: AgentHost{
-				Name:            row.AgentName.String,
-				IP:              row.AgentIp.String,
-				Auth:            row.AgentAuth.String,
-				TokenUsed:       row.AgentTokenUsed.String,
-				OperatingSystem: row.AgentOs.String,
-			},
-			VolumeID:         row.VolumeID.String,
-			MountScript:      row.MountScript.String,
-			VolumeType:       row.VolumeType.String,
-			VolumeName:       row.VolumeName.String,
-			VolumeFS:         row.VolumeFs.String,
-			VolumeTotalBytes: int(row.VolumeTotalBytes.Int64),
-			VolumeUsedBytes:  int(row.VolumeUsedBytes.Int64),
-			VolumeFreeBytes:  int(row.VolumeFreeBytes.Int64),
-			VolumeTotal:      row.VolumeTotal.String,
-			VolumeUsed:       row.VolumeUsed.String,
-			VolumeFree:       row.VolumeFree.String,
-		},
-		DestSubpath: fromNullString(row.DestSubpath),
-		Comment:     fromNullString(row.Comment),
-		CurrentPID:  fromNullStringToInt(row.CurrentPid),
-		History: JobHistory{
-			LastRunUpid:        fromNullString(row.LastRunUpid),
-			LastSuccessfulUpid: fromNullString(row.LastSuccessfulUpid),
-			LastRunStatus:      JobStatus(fromNullInt64(row.LastRunStatus)),
-			RetryCount:         fromNullInt64(row.RetryCount),
-		},
-		Retry:                      fromNullInt64(row.Retry),
-		RetryInterval:              fromNullInt64(row.RetryInterval),
-		Mode:                       int(row.RestoreMode),
-		PreScript:                  row.PreScript,
-		PostScript:                 row.PostScript,
-		SourceDatabase:             row.SourceDatabase,
-		DestinationDatabase:        row.DestinationDatabase,
-		DovecotSourceUsername:      row.DovecotSourceUsername,
-		DovecotDestinationUsername: row.DovecotDestinationUsername,
-		DovecotMailbox:             row.DovecotMailbox,
-		DovecotDestinationMailbox:  row.DovecotDestinationMailbox,
-		DovecotMessages:            row.DovecotMessages,
-		ReplaceExisting:            row.ReplaceExisting != 0 || row.DovecotReplaceExisting != 0,
-	}
-	restore.DestTarget.DatabaseHost = row.DatabaseHost
-	restore.DestTarget.DatabasePort = int(row.DatabasePort)
-	restore.DestTarget.DovecotAPIPort = int(row.DovecotApiPort)
-	restore.DestTarget.DatabaseUsername = row.DatabaseUsername
-	restore.DestTarget.DatabaseTLSMode = row.DatabaseTlsMode
-	restore.DestTarget.DatabaseCACertificate = row.DatabaseCaCertificate
-	restore.DestTarget.DatabaseDefaultClientDir = row.DatabaseDefaultClientDir
-	restore.DestTarget.DatabaseVariant = row.DatabaseVariant
-	restore.DestTarget.DatabaseClientFamily = row.DatabaseDefaultClientFamily
-	restore.DestTarget.LdapBaseDN = row.LdapBaseDn
-
-	restore.DestTarget.populateInfo()
-
-	if row.Namespace.Valid {
-		restore.Namespace = row.Namespace.String
-	}
-
+	restore := restoreFromRow(row)
 	db.populateRestoreExtras(&restore)
-
 	return restore, nil
 }
 
 func (db *Store) populateRestoreExtras(restore *Restore) {
 	if restore.History.LastRunUpid != "" {
-		task, err := tasklog.GetTaskByUPID(restore.History.LastRunUpid)
+		task, err := tasklog.GetTaskByUPID(db.ctx, restore.History.LastRunUpid)
 		if err == nil {
 			restore.History.LastRunEndtime = task.EndTime
 			if task.Status == "stopped" {
@@ -250,150 +214,69 @@ func (db *Store) populateRestoreExtras(restore *Restore) {
 		}
 	}
 	if restore.History.LastSuccessfulUpid != "" {
-		if successTask, err := tasklog.GetTaskByUPID(restore.History.LastSuccessfulUpid); err == nil {
+		if successTask, err := tasklog.GetTaskByUPID(db.ctx, restore.History.LastSuccessfulUpid); err == nil {
 			restore.History.LastSuccessfulEndtime = successTask.EndTime
 		}
 	}
 }
 
-func (db *Store) UpdateRestore(tx *Transaction, restore Restore) (err error) {
-	var commitNeeded bool = false
-	q := db.queries
-
-	if tx == nil {
-		tx, err = db.NewTransaction()
-		if err != nil {
-			return fmt.Errorf("UpdateRestore: failed to begin transaction: %w", err)
+func (db *Store) UpdateRestore(tx *Transaction, restore Restore) error {
+	if err := db.withTx(db.ctx, tx, func(q *corequery.Queries) error {
+		if !validate.IsValidID(restore.ID) && restore.ID != "" {
+			return fmt.Errorf("UpdateRestore: invalid id string -> %s", restore.ID)
 		}
-		defer func() {
-			if p := recover(); p != nil {
-				if err := tx.Rollback(); err != nil {
-					log.Error(err, "")
-				}
-				panic(p)
-			} else if err != nil {
-				if rbErr := tx.Rollback(); rbErr != nil && !errors.Is(rbErr, sql.ErrTxDone) {
-					log.Error(fmt.Errorf("UpdateRestore: failed to rollback transaction: %w", rbErr), "")
-				}
-			} else if commitNeeded {
-				if cErr := tx.Commit(); cErr != nil {
-					err = fmt.Errorf("UpdateRestore: failed to commit transaction: %w", cErr)
-					log.Error(err, "")
-				}
-			} else {
-				if rbErr := tx.Rollback(); rbErr != nil && !errors.Is(rbErr, sql.ErrTxDone) {
-					log.Error(fmt.Errorf("UpdateRestore: failed to rollback transaction: %w", rbErr), "")
-				}
-			}
-		}()
-	}
-	q = db.queries.WithTx(tx.Tx)
+		if restore.DestTarget.Name == "" {
+			return fmt.Errorf("%w: dest target is empty", ErrValidationFailed)
+		}
+		if restore.Snapshot == "" {
+			return fmt.Errorf("%w: snapshot is empty", ErrValidationFailed)
+		}
+		if restore.Store == "" {
+			return fmt.Errorf("%w: datastore is empty", ErrValidationFailed)
+		}
+		if err := normalizeRestore(&restore); err != nil {
+			return err
+		}
 
-	if !validate.IsValidID(restore.ID) && restore.ID != "" {
-		return fmt.Errorf("UpdateRestore: invalid id string -> %s", restore.ID)
-	}
-	if restore.DestTarget.Name == "" {
-		return fmt.Errorf("%w: dest target is empty", ErrValidationFailed)
-	}
-	if restore.Snapshot == "" {
-		return fmt.Errorf("%w: snapshot is empty", ErrValidationFailed)
-	}
-	if restore.Store == "" {
-		return fmt.Errorf("%w: datastore is empty", ErrValidationFailed)
-	}
-	if !validate.IsValidPathString(restore.SrcPath) {
-		return fmt.Errorf("invalid source path string: %s", restore.SrcPath)
-	}
-	if !validate.IsValidPathString(restore.DestSubpath) {
-		return fmt.Errorf("invalid dest path string: %s", restore.DestSubpath)
-	}
-	if restore.RetryInterval <= 0 {
-		restore.RetryInterval = 1
-	}
-	if restore.Retry < 0 {
-		restore.Retry = 0
-	}
-	if restore.Mode < 0 {
-		restore.Mode = 0
-	}
-
-	err = q.UpdateRestore(db.ctx, corequery.UpdateRestoreParams{
-		Store:              restore.Store,
-		Namespace:          sql.NullString{String: restore.Namespace, Valid: restore.Namespace != ""},
-		Snapshot:           restore.Snapshot,
-		SrcPath:            restore.SrcPath,
-		RestoreMode:        int64(restore.Mode),
-		DestTarget:         restore.DestTarget.Name,
-		DestSubpath:        toNullString(restore.DestSubpath),
-		Comment:            toNullString(restore.Comment),
-		CurrentPid:         intToNullString(restore.CurrentPID),
-		LastRunUpid:        toNullString(restore.History.LastRunUpid),
-		LastSuccessfulUpid: toNullString(restore.History.LastSuccessfulUpid),
-		Retry:              toNullInt64(restore.Retry),
-		RetryInterval:      toNullInt64(restore.RetryInterval),
-		PreScript:          restore.PreScript,
-		PostScript:         restore.PostScript,
-		LastRunStatus:      toNullInt64(int(restore.History.LastRunStatus)),
-		RetryCount:         toNullInt64(restore.History.RetryCount),
-		NotificationMode:   toNullString(restore.NotificationMode),
-		RemoveOnSuccess:    boolToNullInt64(restore.RemoveOnSuccess).Int64,
-		ID:                 restore.ID,
-	})
-	if err != nil {
-		return fmt.Errorf("UpdateRestore: error updating restore: %w", err)
-	}
-	if err = db.storeRestoreDatabaseOptions(q, restore); err != nil {
-		return fmt.Errorf("UpdateRestore: %w", err)
-	}
-	if err = db.storeRestoreDovecotOptions(q, restore); err != nil {
-		return fmt.Errorf("UpdateRestore: %w", err)
+		if err := q.UpdateRestore(db.ctx, corequery.UpdateRestoreParams{
+			Store:              restore.Store,
+			Namespace:          sqldb.NullString(restore.Namespace),
+			Snapshot:           restore.Snapshot,
+			SrcPath:            restore.SrcPath,
+			RestoreMode:        int64(restore.Mode),
+			DestTarget:         restore.DestTarget.Name,
+			DestSubpath:        sqldb.NullString(restore.DestSubpath),
+			Comment:            sqldb.NullString(restore.Comment),
+			CurrentPid:         intToNullString(restore.CurrentPID),
+			LastRunUpid:        sqldb.NullString(restore.History.LastRunUpid),
+			LastSuccessfulUpid: sqldb.NullString(restore.History.LastSuccessfulUpid),
+			Retry:              sqldb.NullInt64(int64(restore.Retry)),
+			RetryInterval:      sqldb.NullInt64(int64(restore.RetryInterval)),
+			PreScript:          restore.PreScript,
+			PostScript:         restore.PostScript,
+			LastRunStatus:      sqldb.NullInt64(int64(restore.History.LastRunStatus)),
+			RetryCount:         sqldb.NullInt64(int64(restore.History.RetryCount)),
+			NotificationMode:   sqldb.NullString(restore.NotificationMode),
+			RemoveOnSuccess:    sqldb.BoolToNullInt64(restore.RemoveOnSuccess).Int64,
+			ID:                 restore.ID,
+		}); err != nil {
+			return fmt.Errorf("UpdateRestore: error updating restore: %w", err)
+		}
+		if err := db.storeRestoreDatabaseOptions(q, restore); err != nil {
+			return fmt.Errorf("UpdateRestore: %w", err)
+		}
+		if err := db.storeRestoreDovecotOptions(q, restore); err != nil {
+			return fmt.Errorf("UpdateRestore: %w", err)
+		}
+		return nil
+	}); err != nil {
+		return err
 	}
 
 	if restore.History.LastRunUpid != "" {
-		go db.linkRestoreLog(restore.ID, restore.History.LastRunUpid)
+		go linkJobLog(conf.RestoreLogsBasePath, "linkRestoreLog", restore.ID, restore.History.LastRunUpid)
 	}
-
-	commitNeeded = true
 	return nil
-}
-
-func (db *Store) linkRestoreLog(restoreID, upid string) {
-	restoreLogsPath := filepath.Join(conf.RestoreLogsBasePath, restoreID)
-	if err := os.MkdirAll(restoreLogsPath, 0755); err != nil {
-		log.Error(fmt.Errorf("linkRestoreLog: failed to create log dir: %w", err), "", "id", restoreID)
-
-		return
-	}
-
-	restoreLogPath := filepath.Join(restoreLogsPath, upid)
-	if _, err := os.Lstat(restoreLogPath); err != nil && !os.IsNotExist(err) {
-		log.Error(fmt.Errorf("linkRestoreLog: failed to stat potential symlink: %w", err), "", "path", restoreLogPath)
-
-		return
-	}
-
-	origLogPath, err := tasklog.UPIDLogPath(upid)
-	if err != nil {
-		log.Error(fmt.Errorf("linkRestoreLog: failed to get original log path: %w", err), "", "upid", upid, "id", restoreID)
-
-		return
-	}
-
-	if _, err := os.Stat(origLogPath); err != nil {
-		log.Error(fmt.Errorf("linkRestoreLog: original log path does not exist: %w", err), "", "id", restoreID, "orig_path", origLogPath)
-
-		return
-	}
-
-	if err := os.Remove(restoreLogPath); err != nil && !os.IsNotExist(err) {
-		log.Error(err, "")
-	}
-
-	err = os.Symlink(origLogPath, restoreLogPath)
-	if err != nil {
-		log.Error(fmt.Errorf("linkRestoreLog: failed to create symlink: %w", err), "", "link", restoreLogPath, "source", origLogPath, "id", restoreID)
-
-	}
 }
 
 func (db *Store) GetAllRestores() ([]Restore, error) {
@@ -404,77 +287,7 @@ func (db *Store) GetAllRestores() ([]Restore, error) {
 
 	restores := make([]Restore, len(rows))
 	for i, row := range rows {
-		restore := Restore{
-			ID:               row.ID,
-			Store:            row.Store,
-			Snapshot:         row.Snapshot,
-			SrcPath:          row.SrcPath,
-			Mode:             int(row.RestoreMode),
-			NotificationMode: fromNullString(row.NotificationMode),
-			RemoveOnSuccess:  row.RemoveOnSuccess != 0,
-			DestTarget: Target{
-				Name:   row.DestTarget,
-				Type:   TargetType(fromNullString(row.TargetType)),
-				Access: FilesystemAccess(row.FilesystemAccess),
-				Path:   row.Path,
-				AgentHost: AgentHost{
-					Name:            row.AgentName.String,
-					IP:              row.AgentIp.String,
-					Auth:            row.AgentAuth.String,
-					TokenUsed:       row.AgentTokenUsed.String,
-					OperatingSystem: row.AgentOs.String,
-				},
-				VolumeID:         row.VolumeID.String,
-				MountScript:      row.MountScript.String,
-				VolumeType:       row.VolumeType.String,
-				VolumeName:       row.VolumeName.String,
-				VolumeFS:         row.VolumeFs.String,
-				VolumeTotalBytes: int(row.VolumeTotalBytes.Int64),
-				VolumeUsedBytes:  int(row.VolumeUsedBytes.Int64),
-				VolumeFreeBytes:  int(row.VolumeFreeBytes.Int64),
-				VolumeTotal:      row.VolumeTotal.String,
-				VolumeUsed:       row.VolumeUsed.String,
-				VolumeFree:       row.VolumeFree.String,
-			},
-			DestSubpath: fromNullString(row.DestSubpath),
-			Comment:     fromNullString(row.Comment),
-			CurrentPID:  fromNullStringToInt(row.CurrentPid),
-			History: JobHistory{
-				LastRunUpid:        fromNullString(row.LastRunUpid),
-				LastSuccessfulUpid: fromNullString(row.LastSuccessfulUpid),
-				LastRunStatus:      JobStatus(fromNullInt64(row.LastRunStatus)),
-				RetryCount:         fromNullInt64(row.RetryCount),
-			},
-			Retry:                      fromNullInt64(row.Retry),
-			RetryInterval:              fromNullInt64(row.RetryInterval),
-			PreScript:                  row.PreScript,
-			PostScript:                 row.PostScript,
-			SourceDatabase:             row.SourceDatabase,
-			DestinationDatabase:        row.DestinationDatabase,
-			DovecotSourceUsername:      row.DovecotSourceUsername,
-			DovecotDestinationUsername: row.DovecotDestinationUsername,
-			DovecotMailbox:             row.DovecotMailbox,
-			DovecotDestinationMailbox:  row.DovecotDestinationMailbox,
-			DovecotMessages:            row.DovecotMessages,
-			ReplaceExisting:            row.ReplaceExisting != 0 || row.DovecotReplaceExisting != 0,
-		}
-		restore.DestTarget.DatabaseHost = row.DatabaseHost
-		restore.DestTarget.DatabasePort = int(row.DatabasePort)
-		restore.DestTarget.DovecotAPIPort = int(row.DovecotApiPort)
-		restore.DestTarget.DatabaseUsername = row.DatabaseUsername
-		restore.DestTarget.DatabaseTLSMode = row.DatabaseTlsMode
-		restore.DestTarget.DatabaseCACertificate = row.DatabaseCaCertificate
-		restore.DestTarget.DatabaseDefaultClientDir = row.DatabaseDefaultClientDir
-		restore.DestTarget.DatabaseVariant = row.DatabaseVariant
-		restore.DestTarget.DatabaseClientFamily = row.DatabaseDefaultClientFamily
-		restore.DestTarget.LdapBaseDN = row.LdapBaseDn
-
-		if row.Namespace.Valid {
-			restore.Namespace = row.Namespace.String
-		}
-
-		restore.DestTarget.populateInfo()
-
+		restore := restoreFromRow(corequery.GetRestoreRow(row))
 		db.populateRestoreExtras(&restore)
 		restores[i] = restore
 	}
@@ -490,7 +303,7 @@ func (db *Store) DeleteRestore(tx *Transaction, id string) error {
 
 func (db *Store) DeleteSucceededOneShotRestore(id, upid string) (bool, error) {
 	err := db.deleteRestore(nil, id, func(q *corequery.Queries) (int64, error) {
-		return q.DeleteSucceededOneShotRestore(db.ctx, corequery.DeleteSucceededOneShotRestoreParams{ID: id, Upid: toNullString(upid)})
+		return q.DeleteSucceededOneShotRestore(db.ctx, corequery.DeleteSucceededOneShotRestoreParams{ID: id, Upid: sqldb.NullString(upid)})
 	})
 	if errors.Is(err, ErrRestoreNotFound) {
 		return false, nil
@@ -499,7 +312,7 @@ func (db *Store) DeleteSucceededOneShotRestore(id, upid string) (bool, error) {
 }
 
 func (db *Store) deleteRestore(tx *Transaction, id string, del func(*corequery.Queries) (int64, error)) error {
-	run := func(_ *Transaction, q *corequery.Queries) error {
+	if err := db.withTx(db.ctx, tx, func(q *corequery.Queries) error {
 		rows, err := del(q)
 		if err != nil {
 			return fmt.Errorf("DeleteRestore: error deleting restore %s: %w", id, err)
@@ -508,12 +321,7 @@ func (db *Store) deleteRestore(tx *Transaction, id string, del func(*corequery.Q
 			return ErrRestoreNotFound
 		}
 		return nil
-	}
-	if tx != nil {
-		if err := run(tx, db.queries.WithTx(tx.Tx)); err != nil {
-			return err
-		}
-	} else if err := db.RunInTransaction(db.ctx, run); err != nil {
+	}); err != nil {
 		return err
 	}
 
@@ -523,12 +331,12 @@ func (db *Store) deleteRestore(tx *Transaction, id string, del func(*corequery.Q
 	return nil
 }
 
-func (r *Restore) GetAllUPIDs() []Tasks {
-	return jobTasks(conf.RestoreLogsBasePath, r.ID, 0)
+func (r *Restore) GetAllUPIDs(ctx context.Context) []Tasks {
+	return jobTasks(ctx, conf.RestoreLogsBasePath, r.ID, 0)
 }
 
-func (r *Restore) RecentTasks(limit int) []Tasks {
-	return jobTasks(conf.RestoreLogsBasePath, r.ID, limit)
+func (r *Restore) RecentTasks(ctx context.Context, limit int) []Tasks {
+	return jobTasks(ctx, conf.RestoreLogsBasePath, r.ID, limit)
 }
 
 func (r *Restore) GetStreamID() string {
@@ -592,7 +400,7 @@ func (db *Store) storeRestoreDatabaseOptions(q *corequery.Queries, restore Resto
 		RestoreID:           restore.ID,
 		SourceDatabase:      restore.SourceDatabase,
 		DestinationDatabase: restore.DestinationDatabase,
-		ReplaceExisting:     boolToNullInt64(restore.ReplaceExisting).Int64,
+		ReplaceExisting:     sqldb.BoolToNullInt64(restore.ReplaceExisting).Int64,
 	})
 }
 
@@ -609,13 +417,13 @@ func (db *Store) storeRestoreDovecotOptions(q *corequery.Queries, restore Restor
 		return q.DeleteRestoreDovecotOptions(db.ctx, restore.ID)
 	}
 	if restore.DovecotSourceUsername == "" {
-		return errors.New("Dovecot source username is required")
+		return errors.New("dovecot source username is required")
 	}
 	if restore.DovecotDestinationUsername == "" {
 		restore.DovecotDestinationUsername = restore.DovecotSourceUsername
 	}
 	if restore.ReplaceExisting && (restore.DovecotDestinationMailbox != "" || restore.DovecotMessages != "") {
-		return errors.New("Dovecot replace-existing cannot select messages or a destination mailbox")
+		return errors.New("dovecot replace-existing cannot select messages or a destination mailbox")
 	}
 	return q.UpsertRestoreDovecotOptions(db.ctx, corequery.UpsertRestoreDovecotOptionsParams{
 		RestoreID:           restore.ID,
@@ -624,6 +432,6 @@ func (db *Store) storeRestoreDovecotOptions(q *corequery.Queries, restore Restor
 		Mailbox:             restore.DovecotMailbox,
 		DestinationMailbox:  restore.DovecotDestinationMailbox,
 		Messages:            restore.DovecotMessages,
-		ReplaceExisting:     boolToNullInt64(restore.ReplaceExisting).Int64,
+		ReplaceExisting:     sqldb.BoolToNullInt64(restore.ReplaceExisting).Int64,
 	})
 }

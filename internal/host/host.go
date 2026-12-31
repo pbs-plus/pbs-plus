@@ -40,7 +40,7 @@ func ValidateHostname(host string) error {
 			return fmt.Errorf("hostname segment too long: %s", part)
 		}
 		for _, c := range part {
-			if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-') {
+			if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') && c != '-' {
 				return fmt.Errorf("hostname segment %q contains invalid character %q", part, string(c))
 			}
 		}

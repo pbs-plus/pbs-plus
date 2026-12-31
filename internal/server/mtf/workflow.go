@@ -37,12 +37,12 @@ func RegisterMigration(engine *jobs.Engine, app *application.Runtime) error {
 func runMigration(w *jobs.WorkflowContext, j *mtfJob) error {
 	defer j.cleanup()
 	j.executionID = w.ExecutionID()
-	queued, err := jobrun.Begin(w, j.job.ID, mtfWorkerType, tasklog.FormatWorkerID(j.job.Datastore, "mtf-", j.job.ID), w.Execution.Trigger == "manual")
+	queued, err := jobrun.Begin(w.Context, w, j.job.ID, mtfWorkerType, tasklog.FormatWorkerID(j.job.Datastore, "mtf-", j.job.ID), w.Execution.Trigger == "manual")
 	if err != nil {
 		return fmt.Errorf("creating queued MTF migration task: %w", err)
 	}
 
-	if err := jobrun.IgnoreFinalized(j.persistHistory(proxmox.Task{UPID: queued.UPID()}, coredb.JobStatusUnknown, true)); err != nil {
+	if err := jobrun.IgnoreFinalized(j.persistHistory(w.Context, proxmox.Task{UPID: queued.UPID()}, coredb.JobStatusUnknown, true)); err != nil {
 		j.logger.Error(err, "failed to assign queued task to MTF job")
 	}
 
@@ -85,20 +85,20 @@ func runMigration(w *jobs.WorkflowContext, j *mtfJob) error {
 		return j.finalizeFailed(w, startRes.UPID, err)
 	}
 
-	return w.Step("finalize", func(context.Context) error {
+	return w.Step("finalize", func(ctx context.Context) error {
 		if err := j.ensureTask(startRes.UPID, nil); err != nil {
 			return err
 		}
-		j.finalizeSuccess()
+		j.finalizeSuccess(ctx)
 		return nil
 	})
 }
 
 func (j *mtfJob) finalizeFailed(w jobrun.Workflow, upid string, runErr error) error {
 	return jobrun.FinalizeFailed(w, runErr, jobrun.Failure{
-		Finalize: func(context.Context, error) error {
+		Finalize: func(ctx context.Context, _ error) error {
 			_ = j.ensureTask(upid, nil)
-			j.finalizeFailure(runErr)
+			j.finalizeFailure(ctx, runErr)
 			return nil
 		},
 		OnError: func(err error) {
@@ -132,7 +132,7 @@ func RegisterScan(engine *jobs.Engine, app *application.Runtime) error {
 
 func runScan(w *jobs.WorkflowContext, app *application.Runtime, opts Options) error {
 	var task *ScanTask
-	queued, err := jobrun.Begin(w, "", "mtfscan", scanWID(opts), w.Execution.Trigger == "manual")
+	queued, err := jobrun.Begin(w.Context, w, "", "mtfscan", scanWID(opts), w.Execution.Trigger == "manual")
 	if err != nil {
 		return fmt.Errorf("creating queued MTF scan task: %w", err)
 	}

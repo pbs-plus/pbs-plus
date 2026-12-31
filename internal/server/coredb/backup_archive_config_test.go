@@ -11,7 +11,11 @@ func TestBackupArchiveExpansionConfigRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
+	defer func() {
+		if err := db.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
 
 	target := Target{
 		Name:   "local",

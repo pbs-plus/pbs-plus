@@ -3,6 +3,7 @@
 package mountapi
 
 import (
+	"context"
 	"encoding/base64"
 	"net/http"
 	"net/http/httptest"
@@ -18,7 +19,7 @@ func encodeDatastore(name string) string {
 }
 
 func formRequest(datastore string, values url.Values) *http.Request {
-	r := httptest.NewRequest(http.MethodPost, "/api2/extjs/config/d2d-mount/"+encodeDatastore(datastore), strings.NewReader(values.Encode()))
+	r := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/api2/extjs/config/d2d-mount/"+encodeDatastore(datastore), strings.NewReader(values.Encode()))
 	r.SetPathValue("datastore", encodeDatastore(datastore))
 	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	return r

@@ -11,152 +11,61 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/pbs-plus/pbs-plus/internal/log"
 	"github.com/pbs-plus/pbs-plus/internal/server/coredb/corequery"
+	"github.com/pbs-plus/pbs-plus/internal/sqldb"
 )
 
-func (db *Store) CreateAgentHost(tx *Transaction, host AgentHost) (err error) {
-	var commitNeeded bool = false
-	q := db.queries
-
-	if tx == nil {
-		tx, err = db.NewTransaction()
-		if err != nil {
-			return fmt.Errorf("CreateAgentHost: failed to begin transaction: %w", err)
-		}
-		defer func() {
-			if p := recover(); p != nil {
-				if err := tx.Rollback(); err != nil {
-					log.Error(err, "")
-				}
-				panic(p)
-			} else if err != nil {
-				if rbErr := tx.Rollback(); rbErr != nil && !errors.Is(rbErr, sql.ErrTxDone) {
-					log.Error(fmt.Errorf("CreateAgentHost: failed to rollback transaction: %w", rbErr), "")
-				}
-			} else if commitNeeded {
-				if cErr := tx.Commit(); cErr != nil {
-					err = fmt.Errorf("CreateAgentHost: failed to commit transaction: %w", cErr)
-					log.Error(err, "")
-				}
-			} else {
-				if rbErr := tx.Rollback(); rbErr != nil && !errors.Is(rbErr, sql.ErrTxDone) {
-					log.Error(fmt.Errorf("CreateAgentHost: failed to rollback transaction: %w", rbErr), "")
-				}
-			}
-		}()
+func agentHostFromRow(row corequery.GetAgentHostRow) AgentHost {
+	return AgentHost{
+		Name:            row.Name,
+		IP:              row.Ip,
+		Auth:            sqldb.FromNullString(row.Auth),
+		TokenUsed:       sqldb.FromNullString(row.TokenUsed),
+		OperatingSystem: row.Os,
 	}
-	q = db.queries.WithTx(tx.Tx)
-
-	err = q.CreateAgentHost(db.ctx, corequery.CreateAgentHostParams{
-		Name:      host.Name,
-		Ip:        host.IP,
-		Auth:      toNullString(host.Auth),
-		TokenUsed: toNullString(host.TokenUsed),
-		Os:        host.OperatingSystem,
-	})
-
-	if err != nil {
-		return fmt.Errorf("CreateAgentHost: error inserting agent host: %w", err)
-	}
-
-	commitNeeded = true
-	return nil
 }
 
-func (db *Store) UpdateAgentHost(tx *Transaction, host AgentHost) (err error) {
-	var commitNeeded bool = false
-	q := db.queries
-
-	if tx == nil {
-		tx, err = db.NewTransaction()
-		if err != nil {
-			return fmt.Errorf("UpdateAgentHost: failed to begin transaction: %w", err)
+func (db *Store) CreateAgentHost(tx *Transaction, host AgentHost) error {
+	return db.withTx(db.ctx, tx, func(q *corequery.Queries) error {
+		if err := q.CreateAgentHost(db.ctx, corequery.CreateAgentHostParams{
+			Name:      host.Name,
+			Ip:        host.IP,
+			Auth:      sqldb.NullString(host.Auth),
+			TokenUsed: sqldb.NullString(host.TokenUsed),
+			Os:        host.OperatingSystem,
+		}); err != nil {
+			return fmt.Errorf("CreateAgentHost: error inserting agent host: %w", err)
 		}
-		defer func() {
-			if p := recover(); p != nil {
-				if err := tx.Rollback(); err != nil {
-					log.Error(err, "")
-				}
-				panic(p)
-			} else if err != nil {
-				if rbErr := tx.Rollback(); rbErr != nil && !errors.Is(rbErr, sql.ErrTxDone) {
-					log.Error(fmt.Errorf("UpdateAgentHost: failed to rollback transaction: %w", rbErr), "")
-				}
-			} else if commitNeeded {
-				if cErr := tx.Commit(); cErr != nil {
-					err = fmt.Errorf("UpdateAgentHost: failed to commit transaction: %w", cErr)
-					log.Error(err, "")
-				}
-			} else {
-				if rbErr := tx.Rollback(); rbErr != nil && !errors.Is(rbErr, sql.ErrTxDone) {
-					log.Error(fmt.Errorf("UpdateAgentHost: failed to rollback transaction: %w", rbErr), "")
-				}
-			}
-		}()
-	}
-	q = db.queries.WithTx(tx.Tx)
-
-	err = q.UpdateAgentHost(db.ctx, corequery.UpdateAgentHostParams{
-		Ip:        host.IP,
-		Auth:      toNullString(host.Auth),
-		TokenUsed: toNullString(host.TokenUsed),
-		Os:        host.OperatingSystem,
-		Name:      host.Name,
+		return nil
 	})
-
-	if err != nil {
-		return fmt.Errorf("UpdateAgentHost: error updating agent host: %w", err)
-	}
-
-	commitNeeded = true
-	return nil
 }
 
-func (db *Store) DeleteAgentHost(tx *Transaction, name string) (err error) {
-	var commitNeeded bool = false
-	q := db.queries
-
-	if tx == nil {
-		tx, err = db.NewTransaction()
-		if err != nil {
-			return fmt.Errorf("DeleteAgentHost: failed to begin transaction: %w", err)
+func (db *Store) UpdateAgentHost(tx *Transaction, host AgentHost) error {
+	return db.withTx(db.ctx, tx, func(q *corequery.Queries) error {
+		if err := q.UpdateAgentHost(db.ctx, corequery.UpdateAgentHostParams{
+			Ip:        host.IP,
+			Auth:      sqldb.NullString(host.Auth),
+			TokenUsed: sqldb.NullString(host.TokenUsed),
+			Os:        host.OperatingSystem,
+			Name:      host.Name,
+		}); err != nil {
+			return fmt.Errorf("UpdateAgentHost: error updating agent host: %w", err)
 		}
-		defer func() {
-			if p := recover(); p != nil {
-				if err := tx.Rollback(); err != nil {
-					log.Error(err, "")
-				}
-				panic(p)
-			} else if err != nil {
-				if rbErr := tx.Rollback(); rbErr != nil && !errors.Is(rbErr, sql.ErrTxDone) {
-					log.Error(fmt.Errorf("DeleteAgentHost: failed to rollback transaction: %w", rbErr), "")
-				}
-			} else if commitNeeded {
-				if cErr := tx.Commit(); cErr != nil {
-					err = fmt.Errorf("DeleteAgentHost: failed to commit transaction: %w", cErr)
-					log.Error(err, "")
-				}
-			} else {
-				if rbErr := tx.Rollback(); rbErr != nil && !errors.Is(rbErr, sql.ErrTxDone) {
-					log.Error(fmt.Errorf("DeleteAgentHost: failed to rollback transaction: %w", rbErr), "")
-				}
-			}
-		}()
-	}
-	q = db.queries.WithTx(tx.Tx)
+		return nil
+	})
+}
 
-	rowsAffected, err := q.DeleteAgentHost(db.ctx, name)
-	if err != nil {
-		return fmt.Errorf("DeleteAgentHost: error deleting target: %w", err)
-	}
-
-	if rowsAffected == 0 {
-		return ErrTargetNotFound
-	}
-
-	commitNeeded = true
-	return nil
+func (db *Store) DeleteAgentHost(tx *Transaction, name string) error {
+	return db.withTx(db.ctx, tx, func(q *corequery.Queries) error {
+		rowsAffected, err := q.DeleteAgentHost(db.ctx, name)
+		if err != nil {
+			return fmt.Errorf("DeleteAgentHost: error deleting agent host: %w", err)
+		}
+		if rowsAffected == 0 {
+			return ErrAgentHostNotFound
+		}
+		return nil
+	})
 }
 
 func (db *Store) GetAgentHost(name string) (AgentHost, error) {
@@ -168,33 +77,7 @@ func (db *Store) GetAgentHost(name string) (AgentHost, error) {
 		return AgentHost{}, fmt.Errorf("GetAgentHost: error fetching agent host: %w", err)
 	}
 
-	return AgentHost{
-		Name:            row.Name,
-		IP:              row.Ip,
-		Auth:            fromNullString(row.Auth),
-		TokenUsed:       fromNullString(row.TokenUsed),
-		OperatingSystem: row.Os,
-	}, nil
-}
-
-func (db *Store) GetAllAgentHosts() ([]AgentHost, error) {
-	rows, err := db.readQueries.ListAllAgentHosts(db.ctx)
-	if err != nil {
-		return nil, fmt.Errorf("GetAllAgentHosts: error querying agent hosts: %w", err)
-	}
-
-	hosts := make([]AgentHost, 0, len(rows))
-	for _, row := range rows {
-		hosts = append(hosts, AgentHost{
-			Name:            row.Name,
-			IP:              row.Ip,
-			Auth:            fromNullString(row.Auth),
-			TokenUsed:       fromNullString(row.TokenUsed),
-			OperatingSystem: row.Os,
-		})
-	}
-
-	return hosts, nil
+	return agentHostFromRow(row), nil
 }
 
 func (db *Store) GetAgentHostAuth(hostname string) (string, error) {
@@ -206,7 +89,7 @@ func (db *Store) GetAgentHostAuth(hostname string) (string, error) {
 		return "", fmt.Errorf("GetAgentHostAuth: error fetching auth: %w", err)
 	}
 
-	return fromNullString(auth), nil
+	return sqldb.FromNullString(auth), nil
 }
 
 func (db *Store) GetAgentHostAuths(hostname string) (string, string, error) {
@@ -218,7 +101,7 @@ func (db *Store) GetAgentHostAuths(hostname string) (string, string, error) {
 		return "", "", fmt.Errorf("GetAgentHostAuths: error fetching auth: %w", err)
 	}
 
-	return fromNullString(row.Auth), fromNullString(row.PrevAuth), nil
+	return sqldb.FromNullString(row.Auth), sqldb.FromNullString(row.PrevAuth), nil
 }
 
 func ParseAgentAuthCert(value string) (*x509.Certificate, error) {
@@ -296,95 +179,27 @@ func (db *Store) LoadAgentHostCerts(hostname string) ([]*x509.Certificate, error
 	return certs, nil
 }
 
-func (db *Store) RotateAgentHostAuth(tx *Transaction, host AgentHost, prevAuth string) (err error) {
-	var commitNeeded bool = false
-	q := db.queries
-
-	if tx == nil {
-		tx, err = db.NewTransaction()
-		if err != nil {
-			return fmt.Errorf("RotateAgentHostAuth: failed to begin transaction: %w", err)
+func (db *Store) RotateAgentHostAuth(tx *Transaction, host AgentHost, prevAuth string) error {
+	return db.withTx(db.ctx, tx, func(q *corequery.Queries) error {
+		if err := q.RotateAgentHostAuth(db.ctx, corequery.RotateAgentHostAuthParams{
+			Ip:        host.IP,
+			Auth:      sqldb.NullString(host.Auth),
+			PrevAuth:  sqldb.NullString(prevAuth),
+			TokenUsed: sqldb.NullString(host.TokenUsed),
+			Os:        host.OperatingSystem,
+			Name:      host.Name,
+		}); err != nil {
+			return fmt.Errorf("RotateAgentHostAuth: error rotating agent host auth: %w", err)
 		}
-		defer func() {
-			if p := recover(); p != nil {
-				if err := tx.Rollback(); err != nil {
-					log.Error(err, "")
-				}
-				panic(p)
-			} else if err != nil {
-				if rbErr := tx.Rollback(); rbErr != nil && !errors.Is(rbErr, sql.ErrTxDone) {
-					log.Error(fmt.Errorf("RotateAgentHostAuth: failed to rollback transaction: %w", rbErr), "")
-				}
-			} else if commitNeeded {
-				if cErr := tx.Commit(); cErr != nil {
-					err = fmt.Errorf("RotateAgentHostAuth: failed to commit transaction: %w", cErr)
-					log.Error(err, "")
-				}
-			} else {
-				if rbErr := tx.Rollback(); rbErr != nil && !errors.Is(rbErr, sql.ErrTxDone) {
-					log.Error(fmt.Errorf("RotateAgentHostAuth: failed to rollback transaction: %w", rbErr), "")
-				}
-			}
-		}()
-	}
-	q = db.queries.WithTx(tx.Tx)
-
-	err = q.RotateAgentHostAuth(db.ctx, corequery.RotateAgentHostAuthParams{
-		Ip:        host.IP,
-		Auth:      toNullString(host.Auth),
-		PrevAuth:  toNullString(prevAuth),
-		TokenUsed: toNullString(host.TokenUsed),
-		Os:        host.OperatingSystem,
-		Name:      host.Name,
+		return nil
 	})
-
-	if err != nil {
-		return fmt.Errorf("RotateAgentHostAuth: error rotating agent host auth: %w", err)
-	}
-
-	commitNeeded = true
-	return nil
 }
 
-func (db *Store) ClearAgentHostPrevAuth(tx *Transaction, name string) (err error) {
-	var commitNeeded bool = false
-	q := db.queries
-
-	if tx == nil {
-		tx, err = db.NewTransaction()
-		if err != nil {
-			return fmt.Errorf("ClearAgentHostPrevAuth: failed to begin transaction: %w", err)
+func (db *Store) ClearAgentHostPrevAuth(tx *Transaction, name string) error {
+	return db.withTx(db.ctx, tx, func(q *corequery.Queries) error {
+		if err := q.ClearAgentHostPrevAuth(db.ctx, name); err != nil {
+			return fmt.Errorf("ClearAgentHostPrevAuth: error clearing previous agent host auth: %w", err)
 		}
-		defer func() {
-			if p := recover(); p != nil {
-				if err := tx.Rollback(); err != nil {
-					log.Error(err, "")
-				}
-				panic(p)
-			} else if err != nil {
-				if rbErr := tx.Rollback(); rbErr != nil && !errors.Is(rbErr, sql.ErrTxDone) {
-					log.Error(fmt.Errorf("ClearAgentHostPrevAuth: failed to rollback transaction: %w", rbErr), "")
-				}
-			} else if commitNeeded {
-				if cErr := tx.Commit(); cErr != nil {
-					err = fmt.Errorf("ClearAgentHostPrevAuth: failed to commit transaction: %w", cErr)
-					log.Error(err, "")
-				}
-			} else {
-				if rbErr := tx.Rollback(); rbErr != nil && !errors.Is(rbErr, sql.ErrTxDone) {
-					log.Error(fmt.Errorf("ClearAgentHostPrevAuth: failed to rollback transaction: %w", rbErr), "")
-				}
-			}
-		}()
-	}
-	q = db.queries.WithTx(tx.Tx)
-
-	err = q.ClearAgentHostPrevAuth(db.ctx, name)
-
-	if err != nil {
-		return fmt.Errorf("ClearAgentHostPrevAuth: error clearing previous agent host auth: %w", err)
-	}
-
-	commitNeeded = true
-	return nil
+		return nil
+	})
 }

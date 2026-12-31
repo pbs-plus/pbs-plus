@@ -296,11 +296,11 @@ func (h *muxHandler) FromHandle(fh []byte) (billy.Filesystem, []string, error) {
 func (h *muxHandler) InvalidateHandle(f billy.Filesystem, fh []byte) error {
 	_, idBytes, err := decodeHandle(fh)
 	if err != nil {
-		return nil
+		return err
 	}
 	id, err := uuid.FromBytes(idBytes)
 	if err != nil {
-		return nil
+		return err
 	}
 	if entry, ok := h.handles.Get(id); ok {
 		h.evictReverse(entry.share, entry.fs.Join(entry.p...), id)

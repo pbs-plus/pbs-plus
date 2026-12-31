@@ -94,6 +94,7 @@ func createZipForSource(ctx context.Context, client *Client, source string, opts
 		zc.addFile("", sourceAttr)
 	case pxar.FileTypeSymlink:
 		zc.addSymlink("", sourceAttr)
+	case pxar.FileTypeDevice, pxar.FileTypeFifo, pxar.FileTypeSocket:
 	}
 
 	if err := zipWriter.Close(); err != nil {
@@ -146,6 +147,7 @@ func (zc *zipContext) addDirectory(relPath string, dirEntry pxar.FileInfo) {
 			zc.addFile(currentPath, e)
 		case pxar.FileTypeSymlink:
 			zc.addSymlink(currentPath, e)
+		case pxar.FileTypeDevice, pxar.FileTypeFifo, pxar.FileTypeSocket:
 		}
 	}
 }

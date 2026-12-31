@@ -3,6 +3,7 @@ package agentfs
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"os"
 	"sync"
@@ -101,7 +102,7 @@ func (r *DirReader) NextBatch(ctx context.Context, blockSize uint64) ([]byte, er
 		}
 
 		entries, err := r.readdir(defaultBatchSize, blockSize)
-		if err == io.EOF {
+		if errors.Is(err, io.EOF) {
 			r.noMoreFiles = true
 			break
 		}

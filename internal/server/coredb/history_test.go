@@ -31,12 +31,12 @@ func TestGetAllUPIDs_RemovesLegacyQueueTasks(t *testing.T) {
 		{
 			name: "backup",
 			path: filepath.Join(conf.BackupLogsBasePath, "backup"),
-			list: func() []Tasks { return (&Backup{ID: "backup"}).GetAllUPIDs() },
+			list: func() []Tasks { return (&Backup{ID: "backup"}).GetAllUPIDs(t.Context()) },
 		},
 		{
 			name: "restore",
 			path: filepath.Join(conf.RestoreLogsBasePath, "restore"),
-			list: func() []Tasks { return (&Restore{ID: "restore"}).GetAllUPIDs() },
+			list: func() []Tasks { return (&Restore{ID: "restore"}).GetAllUPIDs(t.Context()) },
 		},
 	}
 

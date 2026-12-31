@@ -10,8 +10,8 @@ import (
 )
 
 const (
-	FILE_ATTRIBUTE_UNPINNED = 0x00100000
-	FILE_ATTRIBUTE_PINNED   = 0x00080000
+	fileAttributeUnpinned = 0x00100000
+	fileAttributePinned   = 0x00080000
 )
 
 const (
@@ -23,7 +23,7 @@ const (
 		windows.FILE_ATTRIBUTE_RECALL_ON_OPEN |
 		windows.FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS |
 		windows.FILE_ATTRIBUTE_ENCRYPTED |
-		FILE_ATTRIBUTE_UNPINNED | FILE_ATTRIBUTE_PINNED
+		fileAttributeUnpinned | fileAttributePinned
 )
 
 func windowsFileModeFromHandle(h windows.Handle, fileAttributes uint32) uint32 {

@@ -38,7 +38,7 @@ func D2DTargetHandler(app *application.Runtime) http.HandlerFunc {
 			return
 		}
 
-		app.Target.OverlayStatus(all)
+		app.Target.OverlayStatus(r.Context(), all)
 
 		digest, err := digest.Calculate(all)
 		if err != nil {
@@ -85,7 +85,7 @@ func D2DTargetStatusHandler(app *application.Runtime) http.HandlerFunc {
 			}
 		}
 
-		statuses := app.Target.GetStatusEntries(statusTargets)
+		statuses := app.Target.GetStatusEntries(r.Context(), statusTargets)
 
 		w.Header().Set("Content-Type", "application/json")
 		if err := json.NewEncoder(w).Encode(TargetStatusResponse{Data: statuses, Success: true}); err != nil {
@@ -112,21 +112,17 @@ func D2DTargetAgentHandler(app *application.Runtime) http.HandlerFunc {
 		var reqParsed NewAgentHostnameRequest
 		err := json.NewDecoder(r.Body).Decode(&reqParsed)
 		if err != nil {
-			w.WriteHeader(http.StatusBadRequest)
-			respond.WriteErrorResponse(w, fmt.Errorf("Failed to parse request body: %w", err))
+			respond.BadRequest(w, "Failed to parse request body: %v", err)
 			return
 		}
 
 		if authHostname != "" && authHostname != reqParsed.Hostname {
-			w.WriteHeader(http.StatusForbidden)
-			hostnameErr := fmt.Errorf("hostname mismatch: authenticated as %q but request claims %q", authHostname, reqParsed.Hostname)
-			respond.WriteErrorResponse(w, hostnameErr)
+			respond.Error(w, http.StatusForbidden, fmt.Errorf("hostname mismatch: authenticated as %q but request claims %q", authHostname, reqParsed.Hostname))
 			return
 		}
 
 		if reqParsed.Hostname == "" {
-			w.WriteHeader(http.StatusBadRequest)
-			respond.WriteErrorResponse(w, fmt.Errorf("Hostname is required in request body"))
+			respond.BadRequest(w, "Hostname is required in request body")
 			return
 		}
 
@@ -143,8 +139,7 @@ func D2DTargetAgentHandler(app *application.Runtime) http.HandlerFunc {
 
 		tx, err := app.Target.NewTransaction()
 		if err != nil {
-			w.WriteHeader(http.StatusInternalServerError)
-			respond.WriteErrorResponse(w, fmt.Errorf("Failed to start transaction: %w", err))
+			respond.WriteErrorResponse(w, fmt.Errorf("failed to start transaction: %w", err))
 			return
 		}
 		defer func() {
@@ -177,8 +172,7 @@ func D2DTargetAgentHandler(app *application.Runtime) http.HandlerFunc {
 
 			err = app.Target.UpsertTarget(tx, targetData)
 			if err != nil {
-				w.WriteHeader(http.StatusInternalServerError)
-				respond.WriteErrorResponse(w, fmt.Errorf("Failed to upsert target %s: %w", targetName, err))
+				respond.WriteErrorResponse(w, fmt.Errorf("failed to upsert target %s: %w", targetName, err))
 				return
 			}
 		}
@@ -187,8 +181,7 @@ func D2DTargetAgentHandler(app *application.Runtime) http.HandlerFunc {
 			if host, hostErr := app.AgentHost.GetAgentHost(authHostname); hostErr == nil && host.IP != clientIP {
 				host.IP = clientIP
 				if err = app.AgentHost.UpdateAgentHost(tx, host); err != nil {
-					w.WriteHeader(http.StatusInternalServerError)
-					respond.WriteErrorResponse(w, fmt.Errorf("Failed to update agent address: %w", err))
+					respond.WriteErrorResponse(w, fmt.Errorf("failed to update agent address: %w", err))
 					return
 				}
 			}
@@ -196,8 +189,7 @@ func D2DTargetAgentHandler(app *application.Runtime) http.HandlerFunc {
 
 		err = tx.Commit()
 		if err != nil {
-			w.WriteHeader(http.StatusInternalServerError)
-			respond.WriteErrorResponse(w, fmt.Errorf("Failed to commit transaction: %w", err))
+			respond.WriteErrorResponse(w, fmt.Errorf("failed to commit transaction: %w", err))
 			return
 		}
 		tx = nil
@@ -225,24 +217,24 @@ func ExtJsTargetHandler(app *application.Runtime) http.HandlerFunc {
 
 		err := r.ParseForm()
 		if err != nil {
-			respond.WriteErrorResponse(w, err)
+			respond.Error(w, http.StatusBadRequest, err)
 			return
 		}
 
 		newTarget := coredb.Target{}
 		if err := applyTargetForm(&newTarget, r, true); err != nil {
-			respond.WriteErrorResponse(w, err)
+			respond.Error(w, http.StatusBadRequest, err)
 			return
 		}
 
 		password := r.FormValue("database_password")
 		if (newTarget.IsDatabase() || newTarget.IsDovecot()) && password == "" {
-			respond.WriteErrorResponse(w, errors.New("target password is required"))
+			respond.BadRequest(w, "target password is required")
 			return
 		}
 		s3Secret := r.FormValue("s3_secret_key")
 		if newTarget.IsS3() && r.Form.Has("s3_endpoint") && s3Secret == "" {
-			respond.WriteErrorResponse(w, errors.New("S3 secret key is required"))
+			respond.BadRequest(w, "S3 secret key is required")
 			return
 		}
 
@@ -285,7 +277,7 @@ func ExtJsTargetSingleHandler(app *application.Runtime) http.HandlerFunc {
 		if r.Method == http.MethodPut {
 			err := r.ParseForm()
 			if err != nil {
-				respond.WriteErrorResponse(w, err)
+				respond.Error(w, http.StatusBadRequest, err)
 				return
 			}
 
@@ -296,7 +288,7 @@ func ExtJsTargetSingleHandler(app *application.Runtime) http.HandlerFunc {
 			}
 
 			if err := applyTargetForm(&target, r, false); err != nil {
-				respond.WriteErrorResponse(w, err)
+				respond.Error(w, http.StatusBadRequest, err)
 				return
 			}
 
@@ -419,7 +411,7 @@ func ExtJsTargetS3SecretHandler(app *application.Runtime) http.HandlerFunc {
 
 		err := r.ParseForm()
 		if err != nil {
-			respond.WriteErrorResponse(w, err)
+			respond.Error(w, http.StatusBadRequest, err)
 			return
 		}
 
@@ -430,7 +422,7 @@ func ExtJsTargetS3SecretHandler(app *application.Runtime) http.HandlerFunc {
 		}
 
 		if r.FormValue("secret") == "" {
-			respond.WriteErrorResponse(w, errors.New("invalid empty secret"))
+			respond.BadRequest(w, "invalid empty secret")
 			return
 		}
 
@@ -455,12 +447,12 @@ func ExtJsTargetDatabasePasswordHandler(app *application.Runtime) http.HandlerFu
 			return
 		}
 		if err := r.ParseForm(); err != nil {
-			respond.WriteErrorResponse(w, err)
+			respond.Error(w, http.StatusBadRequest, err)
 			return
 		}
 		password := r.FormValue("password")
 		if password == "" {
-			respond.WriteErrorResponse(w, errors.New("invalid empty password"))
+			respond.BadRequest(w, "invalid empty password")
 			return
 		}
 		targetName := validate.DecodePath(r.PathValue("target"))

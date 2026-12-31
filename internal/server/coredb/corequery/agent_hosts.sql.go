@@ -120,49 +120,6 @@ func (q *Queries) GetAgentHostAuths(ctx context.Context, name string) (GetAgentH
 	return i, err
 }
 
-const listAllAgentHosts = `-- name: ListAllAgentHosts :many
-SELECT name, ip, auth, token_used, os
-FROM agent_hosts
-ORDER BY name
-`
-
-type ListAllAgentHostsRow struct {
-	Name      string         `json:"name"`
-	Ip        string         `json:"ip"`
-	Auth      sql.NullString `json:"auth"`
-	TokenUsed sql.NullString `json:"token_used"`
-	Os        string         `json:"os"`
-}
-
-func (q *Queries) ListAllAgentHosts(ctx context.Context) ([]ListAllAgentHostsRow, error) {
-	rows, err := q.db.QueryContext(ctx, listAllAgentHosts)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []ListAllAgentHostsRow{}
-	for rows.Next() {
-		var i ListAllAgentHostsRow
-		if err := rows.Scan(
-			&i.Name,
-			&i.Ip,
-			&i.Auth,
-			&i.TokenUsed,
-			&i.Os,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const rotateAgentHostAuth = `-- name: RotateAgentHostAuth :exec
 UPDATE agent_hosts SET ip = ?, auth = ?, prev_auth = ?, token_used = ?, os = ?
 WHERE name = ?

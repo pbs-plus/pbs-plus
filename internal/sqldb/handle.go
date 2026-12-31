@@ -17,7 +17,7 @@ import (
 	"github.com/golang-migrate/migrate/v4"
 	"github.com/golang-migrate/migrate/v4/database/sqlite"
 	"github.com/golang-migrate/migrate/v4/source/iofs"
-	_ "modernc.org/sqlite"
+	_ "modernc.org/sqlite" //nolint:revive
 )
 
 // Handle is one SQLite database with a read-only pool and a single writer.
@@ -80,7 +80,7 @@ func (d *Handle) RunInTransaction(ctx context.Context, fn func(*Tx) error) error
 	if err := fn(t); err != nil {
 		panicked = false
 		if rbErr := t.Rollback(); rbErr != nil {
-			return fmt.Errorf("sqldb: rollback (%v) after error: %w", rbErr, err)
+			return fmt.Errorf("sqldb: rollback (%w) after error: %w", rbErr, err)
 		}
 		return err
 	}
@@ -143,14 +143,25 @@ func Open(path string, fs embed.FS, subdir string) (*Handle, error) {
 	if err != nil {
 		return nil, fmt.Errorf("sqldb: open reader: %w", err)
 	}
+	ok := false
+	defer func() {
+		if !ok {
+			_ = reader.Close()
+		}
+	}()
 
 	writer, err := sql.Open("sqlite", path+"?mode=rw&_txlock=immediate&_pragma=busy_timeout%3d5000")
 	if err != nil {
 		return nil, fmt.Errorf("sqldb: open writer: %w", err)
 	}
+	defer func() {
+		if !ok {
+			_ = writer.Close()
+		}
+	}()
 	writer.SetMaxOpenConns(1)
 
-	if _, err := writer.Exec("PRAGMA journal_mode=WAL;PRAGMA foreign_keys=ON;"); err != nil {
+	if _, err := writer.ExecContext(context.Background(), "PRAGMA journal_mode=WAL;PRAGMA foreign_keys=ON;"); err != nil {
 		return nil, fmt.Errorf("sqldb: pragmas: %w", err)
 	}
 
@@ -160,5 +171,6 @@ func Open(path string, fs embed.FS, subdir string) (*Handle, error) {
 	if err := db.Migrate(fs, subdir); err != nil {
 		return nil, err
 	}
+	ok = true
 	return db, nil
 }

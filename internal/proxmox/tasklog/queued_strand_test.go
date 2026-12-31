@@ -13,7 +13,7 @@ import (
 func TestQueuedTaskCloseRetiresWorkerWhenActiveRewriteFails(t *testing.T) {
 	setupTaskDirs(t)
 
-	queued, err := NewQueuedTask("backup", "store%3Ahost-strand", false)
+	queued, err := NewQueuedTask(t.Context(), "backup", "store%3Ahost-strand", false)
 	if err != nil {
 		t.Fatal(err)
 	}

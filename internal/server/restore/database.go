@@ -50,7 +50,7 @@ func (b *restoreJob) databaseExecute(ctx context.Context) error {
 	}, bundle); err != nil {
 		return err
 	}
-	b.runPostScript()
+	b.runPostScript(ctx)
 	return nil
 }
 
@@ -59,11 +59,11 @@ func (b *restoreJob) restoreArchive(ctx context.Context, pattern string) (string
 }
 
 func (b *restoreJob) restoreArchiveSources(ctx context.Context, pattern string, sources []string) (string, error) {
-	stagingDir, err := os.MkdirTemp(staging.Root(b.job.Store), pattern)
+	stagingDir, err := os.MkdirTemp(staging.Root(ctx, b.job.Store), pattern)
 	if err != nil {
 		return "", fmt.Errorf("create restore staging directory: %w", err)
 	}
-	if err := os.Chmod(stagingDir, 0o700); err != nil {
+	if err := os.Chmod(stagingDir, 0o700); err != nil { //nolint:gosec
 		_ = os.RemoveAll(stagingDir)
 		return "", fmt.Errorf("secure restore staging directory: %w", err)
 	}

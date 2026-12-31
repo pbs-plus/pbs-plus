@@ -15,61 +15,21 @@ import (
 
 	"github.com/fxamacker/cbor/v2"
 	"github.com/pbs-plus/pbs-plus/internal/agent/agentfs/fswire"
+	"github.com/pbs-plus/pbs-plus/internal/log"
 	pxar "github.com/pbs-plus/pxar"
 	"golang.org/x/sys/windows"
 )
 
-// ---------------------------------------------------------------------------
-// Mock client that provides content/xattrs for the restore pipeline.
-// ---------------------------------------------------------------------------
-
-// mockContent holds the data a mock client serves for a single entry.
-type mockContent struct {
-	name     string
-	fileType pxar.FileType
-	data     []byte            // file content
-	xattrs   map[string][]byte // metadata xattrs
-	symlink  string            // symlink target
-	children []mockContent     // directory entries
-	mode     uint64
-	mtime    int64
-	uid, gid int64
-}
-
-// mockClient implements enough of the Client interface to drive the restore
-// pipeline without a real pxar archive. It serves file content from memory
-// and returns hardcoded xattrs. All methods use a mutex so the mock is safe
-// for concurrent worker access.
 type mockClient struct {
-	mu      sync.Mutex
-	entries map[string]mockContent // path -> content
-	errCh   chan error
-	lastErr []error
+	errCh chan error
 }
 
 func newMockClient() *mockClient {
-	return &mockClient{
-		entries: make(map[string]mockContent),
-		errCh:   make(chan error, 256),
-	}
-}
-
-func (m *mockClient) addEntry(path string, c mockContent) {
-	m.mu.Lock()
-	m.entries[path] = c
-	m.mu.Unlock()
+	return &mockClient{errCh: make(chan error, 256)}
 }
 
 func (m *mockClient) asPxarClient() *Client {
 	return &Client{errCh: m.errCh, name: "mock"}
-}
-
-func (m *mockClient) lastErrors() []error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	out := make([]error, len(m.lastErr))
-	copy(out, m.lastErr)
-	return out
 }
 
 // drainErrCh consumes the error channel so it doesn't block workers.
@@ -79,10 +39,8 @@ func (m *mockClient) drainErrCh(ctx context.Context) {
 			select {
 			case <-ctx.Done():
 				return
-			case e := <-m.errCh:
-				m.mu.Lock()
-				m.lastErr = append(m.lastErr, e)
-				m.mu.Unlock()
+			case err := <-m.errCh:
+				log.Error(err, "")
 			}
 		}
 	}()
@@ -150,7 +108,7 @@ func TestIntegrationRestoreFileFullPipeline(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 
 	h := windows.Handle(f.Fd())
 	ft := unixToFiletime(1609459200)
@@ -224,7 +182,9 @@ func TestIntegrationAtomicSwapRaceCondition(t *testing.T) {
 	time.Sleep(50 * time.Millisecond)
 
 	// Close our handle so the retry can succeed.
-	f.Close()
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
 	wg.Wait()
 
 	if swapErr != nil {
@@ -354,7 +314,7 @@ func TestIntegrationConcurrentWorkers(t *testing.T) {
 
 	// Start workers.
 	var workersWg sync.WaitGroup
-	for i := 0; i < numWorkers; i++ {
+	for range numWorkers {
 		workersWg.Go(func() {
 			for job := range jobs {
 				func() {
@@ -425,7 +385,9 @@ func TestIntegrationShouldUpdateFileQuickCheck(t *testing.T) {
 	}
 
 	// Remove and re-create with different mtime.
-	os.Remove(p)
+	if err := os.Remove(p); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(p, []byte("hello"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -456,17 +418,17 @@ func TestIntegrationStreamToTemp(t *testing.T) {
 		}
 		tmp := f.Name()
 		if _, err := f.Write(content); err != nil {
-			f.Close()
-			os.Remove(tmp)
+			_ = f.Close()
+			_ = os.Remove(tmp)
 			return "", err
 		}
 		if err := f.Sync(); err != nil {
-			f.Close()
-			os.Remove(tmp)
+			_ = f.Close()
+			_ = os.Remove(tmp)
 			return "", err
 		}
 		if err := f.Close(); err != nil {
-			os.Remove(tmp)
+			_ = os.Remove(tmp)
 			return "", err
 		}
 		return tmp, nil
@@ -649,7 +611,9 @@ func TestIntegrationStreamToTempErrorCleanup(t *testing.T) {
 	tmpPath := f.Name()
 
 	// Write some data, then simulate a write error by closing and removing.
-	f.Close()
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
 
 	// The real streamToTemp defers cleanup; verify the pattern works.
 	if err := os.Remove(tmpPath); err != nil {
@@ -690,7 +654,7 @@ func TestIntegrationRunJobRecovered(t *testing.T) {
 		},
 	}
 
-	err := st.runJobRecovered(ctx, client, job)
+	err := st.runJobRecovered(ctx, job)
 	// When ContentRange is nil and RawSize is 0, streamToTemp creates an
 	// empty temp file and atomicSwap places it. Then applyMeta calls
 	// ListXAttrs on the mock client (nil pr field) → panic → caught by
@@ -713,7 +677,9 @@ func TestIntegrationSetFileAttributes(t *testing.T) {
 		t.Fatal(err)
 	}
 	name := f.Name()
-	f.Close()
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
 
 	// Re-open for attribute writes.
 	pathPtr, err := windows.UTF16PtrFromString(name)
@@ -728,10 +694,10 @@ func TestIntegrationSetFileAttributes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer windows.CloseHandle(h)
+	defer func() { _ = windows.CloseHandle(h) }()
 
 	// Set FILE_ATTRIBUTE_HIDDEN.
-	info := FILE_BASIC_INFO{
+	info := fileBasicInfo{
 		FileAttributes: windows.FILE_ATTRIBUTE_HIDDEN,
 		// Zero times = leave unchanged.
 	}
@@ -886,17 +852,17 @@ func TestIntegrationStreamToTempWithContent(t *testing.T) {
 
 	n, err := f.Write(content)
 	if err != nil || n != len(content) {
-		f.Close()
-		os.Remove(tmpPath)
+		_ = f.Close()
+		_ = os.Remove(tmpPath)
 		t.Fatalf("write temp: n=%d err=%v", n, err)
 	}
 	if err := f.Sync(); err != nil {
-		f.Close()
-		os.Remove(tmpPath)
+		_ = f.Close()
+		_ = os.Remove(tmpPath)
 		t.Fatalf("sync: %v", err)
 	}
 	if err := f.Close(); err != nil {
-		os.Remove(tmpPath)
+		_ = os.Remove(tmpPath)
 		t.Fatalf("close: %v", err)
 	}
 
@@ -944,7 +910,7 @@ func TestIntegrationApplyMetaWithWindowsXattrs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 
 	h := windows.Handle(f.Fd())
 	ft := unixToFiletime(1609459200)
@@ -953,7 +919,7 @@ func TestIntegrationApplyMetaWithWindowsXattrs(t *testing.T) {
 	}
 
 	// Apply file attributes.
-	attrInfo := FILE_BASIC_INFO{
+	attrInfo := fileBasicInfo{
 		CreationTime:   ft,
 		LastAccessTime: ft,
 		LastWriteTime:  ft,
@@ -1077,15 +1043,15 @@ func TestIntegrationRestoreFileContentWithTempSwap(t *testing.T) {
 	}
 	tmpPath := f.Name()
 	if _, err := f.Write([]byte("full pipeline content")); err != nil {
-		f.Close()
-		os.Remove(tmpPath)
+		_ = f.Close()
+		_ = os.Remove(tmpPath)
 		t.Fatal(err)
 	}
 	if err := f.Sync(); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.Close(); err != nil {
-		os.Remove(tmpPath)
+		_ = os.Remove(tmpPath)
 		t.Fatal(err)
 	}
 
@@ -1240,8 +1206,8 @@ func TestIntegrationFileContentReaderSimulated(t *testing.T) {
 	// Simulate the io.CopyBuffer pattern from streamToTemp.
 	pr, pw := io.Pipe()
 	go func() {
-		pw.Write(content)
-		pw.Close()
+		_, err := pw.Write(content)
+		_ = pw.CloseWithError(err)
 	}()
 
 	f, err := os.CreateTemp(dir, ".pxar-restore-*")
@@ -1252,17 +1218,17 @@ func TestIntegrationFileContentReaderSimulated(t *testing.T) {
 
 	buf := make([]byte, 256*1024)
 	_, err = io.CopyBuffer(f, pr, buf)
-	pr.Close()
+	_ = pr.Close()
 	if err != nil {
-		f.Close()
-		os.Remove(tmpPath)
+		_ = f.Close()
+		_ = os.Remove(tmpPath)
 		t.Fatalf("copy: %v", err)
 	}
 	if err := f.Sync(); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.Close(); err != nil {
-		os.Remove(tmpPath)
+		_ = os.Remove(tmpPath)
 		t.Fatal(err)
 	}
 

@@ -194,7 +194,7 @@ func (t *TargetTracker) reconcileKey(ctx context.Context, key string) error {
 func (t *TargetTracker) reconcilePVCKey(key string) error {
 	namespace, name, err := cache.SplitMetaNamespaceKey(key)
 	if err != nil {
-		return nil
+		return nil //nolint:nilerr
 	}
 
 	pvc, err := t.lister.PersistentVolumeClaims(namespace).Get(name)
@@ -228,7 +228,7 @@ func (t *TargetTracker) reconcileDBKey(ctx context.Context, key string) error {
 	}
 	namespace, name, err := cache.SplitMetaNamespaceKey(key)
 	if err != nil {
-		return nil
+		return nil //nolint:nilerr
 	}
 	driveKey := "db/" + namespace + "/" + name
 
@@ -477,7 +477,7 @@ func (t *TargetTracker) checkDriveStatus(drive string, restore bool) fswire.Targ
 			Message:   fmt.Sprintf("PVC has %s=false annotation", RestoreAnnotation),
 		}
 	}
-	if info.Phase != corev1.ClaimBound && !(restore && info.Phase == corev1.ClaimPending) {
+	if info.Phase != corev1.ClaimBound && (!restore || info.Phase != corev1.ClaimPending) {
 		return fswire.TargetDriveStatus{
 			Reachable: new(false),
 			Message:   fmt.Sprintf("PVC phase is %s (must be Bound)", info.Phase),

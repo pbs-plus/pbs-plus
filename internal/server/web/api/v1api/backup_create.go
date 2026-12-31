@@ -72,7 +72,7 @@ func boolOr(v *bool, fallback bool) bool {
 func (req BackupCreateRequest) toBackup() (coredb.Backup, error) {
 	id := strings.TrimSpace(req.ID)
 	if id != "" {
-		if err := validate.ValidateJobId(id); err != nil {
+		if err := validate.ValidateJobID(id); err != nil {
 			return coredb.Backup{}, err
 		}
 	}
@@ -207,6 +207,8 @@ func validateBackupTargetOptions(job coredb.Backup, target coredb.Target) error 
 		if scope == "user" && strings.TrimSpace(job.DovecotUsername) == "" {
 			return errors.New("dovecot_username is required for user scope")
 		}
+	case coredb.TargetTypeFilesystem, coredb.TargetTypeS3:
+		return nil
 	}
 	return nil
 }
@@ -316,6 +318,6 @@ func (a *API) backupCreate() http.HandlerFunc {
 			return
 		}
 		w.Header().Set("Location", "/api/v1/backups/"+created.ID)
-		writeJSON(w, http.StatusCreated, backupToView(created, "", false))
+		writeJSON(w, http.StatusCreated, backupToView(r.Context(), created, "", false))
 	}
 }

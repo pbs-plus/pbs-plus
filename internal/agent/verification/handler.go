@@ -79,7 +79,7 @@ func HashFile(filePath string) ([32]byte, int64, error) {
 	}()
 
 	h := sha256simd.New()
-	bufp := bufPool.Get().(*[]byte)
+	bufp, _ := bufPool.Get().(*[]byte)
 	size, err := io.CopyBuffer(h, f, *bufp)
 	bufPool.Put(bufp)
 	if err != nil {

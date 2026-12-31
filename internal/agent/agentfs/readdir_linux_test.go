@@ -4,6 +4,7 @@ package agentfs
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -41,12 +42,12 @@ func readdirAll(t *testing.T, dir string, batch int) []fswire.AgentFileInfo {
 	if err != nil {
 		t.Fatalf("NewDirReader: %v", err)
 	}
-	defer r.Close()
+	defer func() { _ = r.Close() }()
 
 	var all []fswire.AgentFileInfo
 	for {
 		got, err := r.readdir(batch, 4096)
-		if err == io.EOF {
+		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {
@@ -87,7 +88,7 @@ func TestParseDirentsMatchesGetdents(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer unix.Close(fd)
+	defer func() { _ = unix.Close(fd) }()
 
 	buf := make([]byte, 64*1024)
 	n, err := unix.Getdents(fd, buf)
@@ -127,7 +128,7 @@ func TestParseDirentsRespectsMax(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer unix.Close(fd)
+	defer func() { _ = unix.Close(fd) }()
 
 	buf := make([]byte, 64*1024)
 	n, err := unix.Getdents(fd, buf)
@@ -194,7 +195,7 @@ func TestReaddirMetadataMatchesLstat(t *testing.T) {
 		if !isDir && info.Size != st.Size {
 			t.Errorf("%q: Size %d, want %d", name, info.Size, st.Size)
 		}
-		if info.Mode&0o777 != uint32(st.Mode&0o777) {
+		if info.Mode&0o777 != st.Mode&0o777 {
 			t.Errorf("%q: Mode %o, want %o", name, info.Mode&0o777, st.Mode&0o777)
 		}
 		if want := st.Mtim.Sec*1e9 + st.Mtim.Nsec; info.ModTime != want {
@@ -234,7 +235,7 @@ func TestReaddirStatsInInodeOrder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer unix.Close(fd)
+	defer func() { _ = unix.Close(fd) }()
 	buf := make([]byte, 1024*1024)
 	n, err := unix.Getdents(fd, buf)
 	if err != nil {
@@ -259,7 +260,7 @@ func TestStatDirentsParallelMatchesSerial(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer unix.Close(fd)
+	defer func() { _ = unix.Close(fd) }()
 
 	buf := make([]byte, 1024*1024)
 	n, err := unix.Getdents(fd, buf)
@@ -359,7 +360,7 @@ func TestStatDirentsSkipsVanishedEntries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer unix.Close(fd)
+	defer func() { _ = unix.Close(fd) }()
 
 	ents := []dirent{{ino: 1, name: "gone"}, {ino: 2, name: "here"}}
 	for _, limit := range []int{1, 16} {
@@ -392,7 +393,7 @@ func TestStatDirentsDoesNotLeakWorkers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer unix.Close(fd)
+	defer func() { _ = unix.Close(fd) }()
 
 	ents := make([]dirent, 512)
 	for i := range ents {
@@ -443,7 +444,7 @@ func TestStatDirentsSkipsKnownExcludedTypes(t *testing.T) {
 
 func TestStatxDirentRejectsLongName(t *testing.T) {
 	var sx unix.Statx_t
-	if err := statxDirent(-1, string(make([]byte, unix.NAME_MAX+1)), &sx); err != unix.ENAMETOOLONG {
+	if err := statxDirent(-1, string(make([]byte, unix.NAME_MAX+1)), &sx); !errors.Is(err, unix.ENAMETOOLONG) {
 		t.Fatalf("got %v, want %v", err, unix.ENAMETOOLONG)
 	}
 }
@@ -492,7 +493,7 @@ func BenchmarkStatDirentsOrder(b *testing.B) {
 	if err != nil {
 		b.Fatal(err)
 	}
-	defer unix.Close(fd)
+	defer func() { _ = unix.Close(fd) }()
 
 	buf := make([]byte, 4*1024*1024)
 	n, err := unix.Getdents(fd, buf)
@@ -546,7 +547,7 @@ func BenchmarkReaddirBatchSize(b *testing.B) {
 				count := 0
 				for {
 					got, err := r.readdir(batch, 4096)
-					if err == io.EOF || len(got) == 0 {
+					if errors.Is(err, io.EOF) || len(got) == 0 {
 						break
 					}
 					if err != nil {
@@ -594,7 +595,7 @@ func BenchmarkReaddir(b *testing.B) {
 				count := 0
 				for {
 					got, err := r.readdir(defaultBatchSize, 4096)
-					if err == io.EOF || len(got) == 0 {
+					if errors.Is(err, io.EOF) || len(got) == 0 {
 						break
 					}
 					if err != nil {

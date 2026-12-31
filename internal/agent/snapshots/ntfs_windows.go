@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
@@ -87,26 +86,10 @@ func getVSSFolder() (string, error) {
 	return configBasePath, nil
 }
 
-func reregisterVSSWriters() error {
-	services := []string{
-		"Winmgmt", // Windows Management Instrumentation
-		"VSS",
-		"swprv",
-	}
-
-	for _, svc := range services {
-		if err := exec.Command("net", "stop", svc).Run(); err != nil {
-			return fmt.Errorf("failed to stop service %s: %w", svc, err)
-		}
-	}
-
-	for _, service := range slices.Backward(services) {
-		if err := exec.Command("net", "start", service).Run(); err != nil {
-			return fmt.Errorf("failed to start service %s: %w", service, err)
-		}
-	}
-
-	return nil
+func reregisterVSSWriters(ctx context.Context) error {
+	return reregisterVSSWritersWith(ctx, func(cmdCtx context.Context, action, svc string) error {
+		return exec.CommandContext(cmdCtx, "net", action, svc).Run()
+	})
 }
 
 func createSnapshotWithRetry(ctx context.Context, snapshotPath, volName string) error {
@@ -122,7 +105,7 @@ func createSnapshotWithRetry(ctx context.Context, snapshotPath, volName string) 
 				if attempts == 0 && (strings.Contains(err.Error(), "VSS") ||
 					strings.Contains(err.Error(), "shadow copy")) {
 					log.Error(err, "vss error detected, attempting to re-register")
-					if reregErr := reregisterVSSWriters(); reregErr != nil {
+					if reregErr := reregisterVSSWriters(ctx); reregErr != nil {
 						log.Error(reregErr, "failed to re-register VSS writers")
 					}
 					break

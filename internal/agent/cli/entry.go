@@ -1,14 +1,23 @@
 package cli
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/pbs-plus/pbs-plus/internal/log"
+)
+
+var (
+	runBackup  = cmdBackup
+	runRestore = cmdRestore
+	runVerify  = cmdVerify
+	runOutpost = cmdOutpost
 )
 
 func Entry() {
@@ -64,14 +73,16 @@ func Entry() {
 
 			for range maxAttempts {
 				addr := fmt.Sprintf(":%d", port)
-				listener, err := net.Listen("tcp", addr)
+				var lc net.ListenConfig
+				listener, err := lc.Listen(context.Background(), "tcp", addr)
 				if err != nil {
 					port++
 					continue
 				}
 
 				log.Info("pprof server listening", "addr", addr)
-				log.Error(http.Serve(listener, nil), "pprof server stopped")
+				pprofSrv := &http.Server{ReadHeaderTimeout: 10 * time.Second}
+				log.Error(pprofSrv.Serve(listener), "pprof server stopped")
 				return
 			}
 
@@ -79,14 +90,16 @@ func Entry() {
 		}()
 	}
 
+	var exitCode int
 	switch *cmdMode {
 	case "backup":
-		cmdBackup(sourceMode, readMode, drive, subpath, id)
+		runBackup(sourceMode, readMode, drive, subpath, id)
 	case "restore":
-		cmdRestore(id, srcPath, destPath, restoreMode)
+		runRestore(id, srcPath, destPath, restoreMode)
 	case "verify":
-		cmdVerify(id)
+		runVerify(id)
 	case "outpost":
-		cmdOutpost(id, listenAddr)
+		exitCode = runOutpost(id, listenAddr)
 	}
+	os.Exit(exitCode)
 }

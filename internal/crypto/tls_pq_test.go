@@ -103,14 +103,15 @@ type pqHandshakeResult struct {
 
 func runPQHandshake(t *testing.T, serverCfg, clientCfg *tls.Config) (serverState, clientState tls.ConnectionState) {
 	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	var lc net.ListenConfig
+	ln, err := lc.Listen(ctx, "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
-	defer ln.Close()
-
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
+	defer func() { _ = ln.Close() }()
 
 	acceptCh := make(chan net.Conn, 1)
 	acceptErr := make(chan error, 1)
@@ -123,11 +124,12 @@ func runPQHandshake(t *testing.T, serverCfg, clientCfg *tls.Config) (serverState
 		acceptCh <- conn
 	}()
 
-	clientRaw, err := net.Dial("tcp", ln.Addr().String())
+	var dialer net.Dialer
+	clientRaw, err := dialer.DialContext(ctx, "tcp", ln.Addr().String())
 	if err != nil {
 		t.Fatalf("dial: %v", err)
 	}
-	defer clientRaw.Close()
+	defer func() { _ = clientRaw.Close() }()
 
 	var serverRaw net.Conn
 	select {
@@ -137,7 +139,7 @@ func runPQHandshake(t *testing.T, serverCfg, clientCfg *tls.Config) (serverState
 	case <-ctx.Done():
 		t.Fatalf("accept timed out: %v", ctx.Err())
 	}
-	defer serverRaw.Close()
+	defer func() { _ = serverRaw.Close() }()
 
 	resCh := make(chan pqHandshakeResult, 2)
 	go func() {
@@ -152,7 +154,7 @@ func runPQHandshake(t *testing.T, serverCfg, clientCfg *tls.Config) (serverState
 	}()
 
 	var serverRes, clientRes pqHandshakeResult
-	for i := 0; i < 2; i++ {
+	for range 2 {
 		select {
 		case r := <-resCh:
 			if r.side == "server" {
@@ -320,7 +322,7 @@ func TestTLSHybridGodebugOptOut(t *testing.T) {
 
 	for _, tc := range pqGodebugCases {
 		t.Run(tc.name, func(t *testing.T) {
-			cmd := exec.Command(os.Args[0], "-test.run=^TestTLSHybridGodebugOptOut$", "-test.count=1", "-test.v")
+			cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestTLSHybridGodebugOptOut$", "-test.count=1", "-test.v")
 			godebug := tc.godebug
 			if cur := os.Getenv("GODEBUG"); cur != "" {
 				godebug = cur + "," + tc.godebug
@@ -331,7 +333,7 @@ func TestTLSHybridGodebugOptOut(t *testing.T) {
 				t.Fatalf("child case %s failed: %v\n%s", tc.name, err, out)
 			}
 			var curveLine string
-			for _, line := range strings.Split(string(out), "\n") {
+			for line := range strings.SplitSeq(string(out), "\n") {
 				if strings.Contains(line, "curve=") {
 					curveLine = strings.TrimSpace(line)
 					break

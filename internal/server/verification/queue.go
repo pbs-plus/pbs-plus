@@ -24,7 +24,7 @@ func verificationQueue(app *application.Runtime, job coredb.VerificationJob) job
 		JobID:      job.ID,
 		WorkerType: "verification",
 		WorkerID:   jobrun.StaticWorkerID(queuedWorkerID(job)),
-		Record: func(executionID string, queued *tasklog.QueuedTask, end int64) error {
+		Record: func(_ context.Context, executionID string, queued *tasklog.QueuedTask, end int64) error {
 			if end == 0 {
 				if jobs.RunFinalized(job.ID, executionID) {
 					return jobs.ErrRunFinalized
@@ -58,16 +58,12 @@ func verificationQueue(app *application.Runtime, job coredb.VerificationJob) job
 
 // PrepareQueue mints the queued task at submit time so a slot-waiting job is
 // visible (log, history, stoppable); the workflow's NewQueuedTask attaches by key.
-func PrepareQueue(app *application.Runtime, job coredb.VerificationJob, web bool) error {
-	ctx := app.Ctx
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	return verificationQueue(app, job).Prepare(ctx, web)
+func PrepareQueue(ctx context.Context, app *application.Runtime, job coredb.VerificationJob, web bool) error {
+	return verificationQueue(app, job).Prepare(context.WithoutCancel(ctx), web)
 }
 
 // CancelQueued stops a queued job: pre-claim it closes the task as canceled
 // (JobStatusCanceled, retry counter untouched); claimed ones finalize normally.
-func CancelQueued(app *application.Runtime, job coredb.VerificationJob) error {
-	return verificationQueue(app, job).Cancel(context.Background())
+func CancelQueued(ctx context.Context, app *application.Runtime, job coredb.VerificationJob) error {
+	return verificationQueue(app, job).Cancel(context.WithoutCancel(ctx))
 }

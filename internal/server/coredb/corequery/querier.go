@@ -83,7 +83,6 @@ type Querier interface {
 	GetVerificationResults(ctx context.Context, verificationJobID string) ([]VerificationResult, error)
 	ListAlertExclusions(ctx context.Context, alertType string) ([]AlertExclusion, error)
 	ListAlertSettings(ctx context.Context) ([]AlertSetting, error)
-	ListAllAgentHosts(ctx context.Context) ([]ListAllAgentHostsRow, error)
 	ListAllAlertExclusions(ctx context.Context) ([]AlertExclusion, error)
 	ListAllBackupExclusions(ctx context.Context) ([]ListAllBackupExclusionsRow, error)
 	ListAllBackups(ctx context.Context) ([]ListAllBackupsRow, error)
@@ -98,7 +97,6 @@ type Querier interface {
 	ListGlobalExclusions(ctx context.Context) ([]ListGlobalExclusionsRow, error)
 	ListNonRevokedTokens(ctx context.Context) ([]Token, error)
 	ListNotificationBatches(ctx context.Context) ([]NotificationBatch, error)
-	ListTargetsByAgentHost(ctx context.Context, agentHost sql.NullString) ([]ListTargetsByAgentHostRow, error)
 	MarkVerificationResultStatus(ctx context.Context, arg MarkVerificationResultStatusParams) error
 	RemoveJobFromAllBatches(ctx context.Context, arg RemoveJobFromAllBatchesParams) error
 	RemoveJobFromBatch(ctx context.Context, arg RemoveJobFromBatchParams) error

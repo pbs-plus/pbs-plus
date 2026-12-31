@@ -23,22 +23,22 @@ func TestAgentfsDeniesPathsOutsideAllowedRoots(t *testing.T) {
 	}
 	server := NewServer("job", "standard", snapshots.Snapshot{Path: base})
 	allowedroots.Activate(nil)
-	if _, _, denied := server.deniedOutsideRoots(filepath.Join("allowed", "file.txt")); denied {
+	if _, denied, _ := server.deniedOutsideRoots(filepath.Join("allowed", "file.txt")); denied {
 		t.Fatal("unrestricted agent denied a path")
 	}
 	allowedroots.Activate([]string{allowed})
 	t.Cleanup(func() { allowedroots.Activate(nil) })
 
-	if _, _, denied := server.deniedOutsideRoots(filepath.Join("allowed", "file.txt")); denied {
+	if _, denied, _ := server.deniedOutsideRoots(filepath.Join("allowed", "file.txt")); denied {
 		t.Fatal("path inside the allowed root denied")
 	}
-	for _, denied := range []func() (arpc.Response, error, bool){
-		func() (arpc.Response, error, bool) { return server.deniedOutsideRoots("secret.txt") },
-		func() (arpc.Response, error, bool) {
+	for _, denied := range []func() (arpc.Response, bool, error){
+		func() (arpc.Response, bool, error) { return server.deniedOutsideRoots("secret.txt") },
+		func() (arpc.Response, bool, error) {
 			return server.deniedOutsideRoots(filepath.Join("allowed", "..", "secret.txt"))
 		},
 	} {
-		resp, err, isDenied := denied()
+		resp, isDenied, err := denied()
 		if err != nil || !isDenied || resp.Status != 403 {
 			t.Fatalf("denial = %+v, %v, %v; want a 403", resp, err, isDenied)
 		}

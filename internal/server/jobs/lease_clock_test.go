@@ -1,3 +1,5 @@
+//go:build linux
+
 package jobs
 
 import (
@@ -8,7 +10,7 @@ import (
 
 func TestDatabase_ActivityFenceUsesCallerClock(t *testing.T) {
 	ctx := context.Background()
-	_, db := newTestEngine(t, ctx)
+	_, db := newTestEngine(t)
 	if _, _, err := db.Submit(ctx, testWorkflowSubmit("test.lease-clock", "lease-clock")); err != nil {
 		t.Fatal(err)
 	}

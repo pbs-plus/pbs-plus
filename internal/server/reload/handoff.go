@@ -371,7 +371,7 @@ func SpawnReplacement(
 		fmt.Sprintf("%s=%d", envReloadParentPID, os.Getpid()),
 	)
 
-	cmd := exec.Command(exePath, args...)
+	cmd := exec.CommandContext(context.WithoutCancel(ctx), exePath, args...)
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 	cmd.ExtraFiles = extraFiles
@@ -404,11 +404,11 @@ func SpawnReplacement(
 		if cmd.Process != nil {
 			_ = cmd.Process.Signal(syscall.SIGTERM)
 			select {
-			case <-waitCh:
+			case <-waitCh: //nolint:errcheck
 				return
 			case <-time.After(2 * time.Second):
 				_ = cmd.Process.Kill()
-				<-waitCh
+				<-waitCh //nolint:errcheck
 			}
 		}
 	}

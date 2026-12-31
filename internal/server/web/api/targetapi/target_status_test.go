@@ -21,7 +21,7 @@ func TestD2DTargetStatusHandlerResolvesRequestedKind(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	service := application.NewTargetService(db, arpc.NewAgentsManager())
 	if err := service.CreateTarget(nil, coredb.Target{
@@ -40,7 +40,7 @@ func TestD2DTargetStatusHandlerResolvesRequestedKind(t *testing.T) {
 	}
 
 	recorder := httptest.NewRecorder()
-	request := httptest.NewRequest("GET", "/?kind=filesystem", nil)
+	request := httptest.NewRequestWithContext(t.Context(), "GET", "/?kind=filesystem", nil)
 	D2DTargetStatusHandler(&application.Runtime{Target: service}).ServeHTTP(recorder, request)
 	if recorder.Code != 200 {
 		t.Fatalf("status code = %d, body = %s", recorder.Code, recorder.Body.String())

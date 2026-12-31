@@ -15,11 +15,6 @@ SELECT name, ip, auth, token_used, os
 FROM agent_hosts
 WHERE name = ?;
 
--- name: ListAllAgentHosts :many
-SELECT name, ip, auth, token_used, os
-FROM agent_hosts
-ORDER BY name;
-
 -- name: GetAgentHostAuth :one
 SELECT auth FROM agent_hosts WHERE name = ?;
 

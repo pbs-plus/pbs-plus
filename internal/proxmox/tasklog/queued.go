@@ -3,6 +3,7 @@
 package tasklog
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"strings"
@@ -25,7 +26,8 @@ var queuedTasks sync.Map
 // QueuedState returns the job status text for a live queued task UPID.
 func QueuedState(upid string) string {
 	if v, ok := queuedStates.Load(upid); ok {
-		return v.(string)
+		s, _ := v.(string)
+		return s
 	}
 	return ""
 }
@@ -37,11 +39,11 @@ func SourceString(web bool) string {
 	return "schedule"
 }
 
-func NewQueuedTask(workerType, wid string, web bool) (*QueuedTask, error) {
+func NewQueuedTask(ctx context.Context, workerType, wid string, web bool) (*QueuedTask, error) {
 	key := workerType + "\t" + wid
 	for {
 		if v, ok := queuedTasks.Load(key); ok {
-			if q := v.(*QueuedTask); !q.closed.Load() {
+			if q, ok := v.(*QueuedTask); ok && !q.closed.Load() {
 				return q, nil
 			}
 			queuedTasks.CompareAndDelete(key, v)
@@ -52,14 +54,14 @@ func NewQueuedTask(workerType, wid string, web bool) (*QueuedTask, error) {
 		}
 		t := &QueuedTask{WorkerTask: worker, key: key}
 		worker.LogString(fmt.Sprintf("QUEUED: job started from %s", SourceString(web)))
-		if upid, ok := previousQueuedOrphan(workerType, wid); ok {
+		if upid, ok := previousQueuedOrphan(ctx, workerType, wid); ok {
 			worker.LogString(fmt.Sprintf("RESUMED: continuing after server restart (previous queue task: %s)", upid))
 		}
 		queuedStates.Store(worker.UPID(), fmt.Sprintf("QUEUED: job started from %s", SourceString(web)))
 		if actual, loaded := queuedTasks.LoadOrStore(key, t); loaded {
-			q := actual.(*QueuedTask)
+			q, _ := actual.(*QueuedTask)
 			t.Close()
-			if q.closed.Load() {
+			if q == nil || q.closed.Load() {
 				queuedTasks.CompareAndDelete(key, actual)
 				continue
 			}
@@ -74,7 +76,7 @@ func NewQueuedTask(workerType, wid string, web bool) (*QueuedTask, error) {
 // unknown. Dead-pid UPIDs are terminal in proxmox-backup's eyes, so the
 // orphan is never resurrected: it stays archived with its log, and the
 // caller's fresh task just references it for continuity.
-func previousQueuedOrphan(workerType, wid string) (string, bool) {
+func previousQueuedOrphan(ctx context.Context, workerType, wid string) (string, bool) {
 	lists := [][]TaskListInfo{}
 	if active, err := readTaskFile(activeTasks); err == nil {
 		lists = append(lists, active)
@@ -91,7 +93,7 @@ func previousQueuedOrphan(workerType, wid string) (string, bool) {
 			if info.State != nil && info.State.Status != StatusUnknown {
 				continue
 			}
-			if active, err := workerIsActive(info.Task); err != nil || active {
+			if active, err := workerIsActive(ctx, info.Task); err != nil || active {
 				continue
 			}
 			if found.UPID == "" || info.Task.StartTime > found.StartTime {
@@ -108,8 +110,10 @@ func (t *QueuedTask) LogString(data string) {
 		return
 	}
 	t.WorkerTask.LogString(data)
-	if state, ok := queuedStates.Load(t.UPID()); ok && strings.HasPrefix(state.(string), "QUEUED:") {
-		queuedStates.CompareAndSwap(t.UPID(), state, "RUNNING: task output")
+	if state, ok := queuedStates.Load(t.UPID()); ok {
+		if s, ok := state.(string); ok && strings.HasPrefix(s, "QUEUED:") {
+			queuedStates.CompareAndSwap(t.UPID(), state, "RUNNING: task output")
+		}
 	}
 }
 
@@ -150,7 +154,7 @@ func (t *QueuedTask) Close() {
 		}
 	}
 
-	unregisterWorker(t.Task.TaskId)
+	unregisterWorker(t.Task.TaskID)
 	t.close()
 	queuedTasks.CompareAndDelete(t.key, t)
 	queuedStates.Delete(t.UPID())

@@ -42,7 +42,7 @@ func (l *LVMSnapshotHandler) CreateSnapshot(jobID string, sourcePath string) (Sn
 }
 
 func (l *LVMSnapshotHandler) DeleteSnapshot(snapshot Snapshot) error {
-	cmd := exec.Command("lvremove", "-f", snapshot.Path)
+	cmd := exec.CommandContext(context.Background(), "lvremove", "-f", snapshot.Path)
 	if output, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("failed to delete LVM snapshot: %s, %w", string(output), err)
 	}
@@ -50,7 +50,7 @@ func (l *LVMSnapshotHandler) DeleteSnapshot(snapshot Snapshot) error {
 }
 
 func (l *LVMSnapshotHandler) IsSupported(sourcePath string) bool {
-	cmd := exec.Command("lsblk", "-no", "TYPE", sourcePath)
+	cmd := exec.CommandContext(context.Background(), "lsblk", "-no", "TYPE", sourcePath)
 	output, err := cmd.Output()
 	if err != nil {
 		return false
@@ -58,7 +58,7 @@ func (l *LVMSnapshotHandler) IsSupported(sourcePath string) bool {
 	return strings.TrimSpace(string(output)) == "lvm"
 }
 func (l *LVMSnapshotHandler) getVolumeGroupAndLogicalVolume(sourcePath string) (string, string, error) {
-	cmd := exec.Command("lvs", "--noheadings", "-o", "vg_name,lv_name", sourcePath)
+	cmd := exec.CommandContext(context.Background(), "lvs", "--noheadings", "-o", "vg_name,lv_name", sourcePath)
 	output, err := cmd.Output()
 	if err != nil {
 		return "", "", fmt.Errorf("failed to get LVM details: %w", err)

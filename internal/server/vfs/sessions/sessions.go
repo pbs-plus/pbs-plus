@@ -38,7 +38,10 @@ var (
 	ErrMountStale = errors.New("mount reservation no longer owns this backup")
 )
 
-const sessionProbeInterval = 5 * time.Second
+const (
+	sessionProbeInterval = 5 * time.Second
+	teardownTimeout      = 30 * time.Second
+)
 
 // ReserveMount retains exclusive ownership through setup, remote cleanup and detach, including failed teardown attempts.
 func ReserveMount(ctx context.Context, connID, owner string) (*FSMount, error) {
@@ -171,7 +174,7 @@ func OwnsMount(connID, owner string) bool {
 
 type sessionWatch struct{ downSince time.Time }
 
-func (w *sessionWatch) observe(connected bool, now time.Time, grace time.Duration) bool {
+func (w *sessionWatch) observe(connected bool, now time.Time) bool {
 	if connected {
 		w.downSince = time.Time{}
 		return false
@@ -180,7 +183,7 @@ func (w *sessionWatch) observe(connected bool, now time.Time, grace time.Duratio
 		w.downSince = now
 		return false
 	}
-	return now.Sub(w.downSince) >= grace
+	return now.Sub(w.downSince) >= arpcfs.SessionGrace
 }
 
 func (m *FSMount) supervise() {
@@ -200,7 +203,7 @@ func (m *FSMount) supervise() {
 		case <-ticker.C:
 		}
 		if !stopping && m.arpcfs != nil {
-			stopping = watch.observe(m.arpcfs.SessionConnected(), time.Now(), arpcfs.SessionGrace)
+			stopping = watch.observe(m.arpcfs.SessionConnected(), time.Now())
 		}
 		if !stopping {
 			if err := m.publishStats(); err != nil {
@@ -208,7 +211,7 @@ func (m *FSMount) supervise() {
 			}
 			continue
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(m.ctx), teardownTimeout)
 		err := m.Disconnect(ctx)
 		cancel()
 		if err == nil {

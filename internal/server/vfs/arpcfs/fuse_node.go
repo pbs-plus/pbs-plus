@@ -65,7 +65,7 @@ type Node struct {
 }
 
 func (n *Node) getPath() string {
-	path := n.Inode.Path(nil)
+	path := n.Path(nil)
 	if path == "" {
 		return "/"
 	}
@@ -110,20 +110,20 @@ func (n *Node) Statx(ctx context.Context, f fs.FileHandle, flags uint32, mask ui
 	// Use actual STATX mask values
 	// These values come from Linux's statx flags in <linux/stat.h>
 	const (
-		STATX_TYPE  = 0x00000001
-		STATX_MODE  = 0x00000002
-		STATX_NLINK = 0x00000004
-		STATX_SIZE  = 0x00000200
-		STATX_MTIME = 0x00000020 // Want stx_mtime
+		statxType  = 0x00000001
+		statxMode  = 0x00000002
+		statxNlink = 0x00000004
+		statxSize  = 0x00000200
+		statxMtime = 0x00000020
 	)
 
-	out.Mask = STATX_TYPE | STATX_MODE | STATX_NLINK | STATX_SIZE
+	out.Mask = statxType | statxMode | statxNlink | statxSize
 	out.Mode = uint16(attrOut.Mode)
 	out.Size = attrOut.Size
 	out.Nlink = attrOut.Nlink
 
-	if mask&STATX_MTIME != 0 {
-		out.Mask |= STATX_MTIME
+	if mask&statxMtime != 0 {
+		out.Mask |= statxMtime
 		out.Mtime.Sec = attrOut.Mtime
 		out.Mtime.Nsec = attrOut.Mtimensec
 	}
@@ -208,19 +208,20 @@ func (n *Node) Getxattr(ctx context.Context, attr string, dest []byte) (uint32, 
 		}
 		data = d
 	case pxar.XAttrACLs:
-		if fi.PosixACLs != nil {
+		switch {
+		case fi.PosixACLs != nil:
 			d, err := cbor.Marshal(fi.PosixACLs)
 			if err != nil {
 				log.Error(err, "failed to encode POSIX ACLs", "path", n.getPath())
 			}
 			data = d
-		} else if fi.WinACLs != nil {
+		case fi.WinACLs != nil:
 			d, err := cbor.Marshal(fi.WinACLs)
 			if err != nil {
 				log.Error(err, "failed to encode Windows ACLs", "path", n.getPath())
 			}
 			data = d
-		} else {
+		default:
 			return 0, syscall.ENODATA
 		}
 	default:
@@ -453,7 +454,7 @@ func (n *Node) Open(ctx context.Context, flags uint32) (fs.FileHandle, uint32, s
 	}
 	if err := file.precheck(ctx); err != nil {
 		p := n.getPath()
-		if cerr := file.Close(ctx); cerr != nil {
+		if cerr := file.Close(context.WithoutCancel(ctx)); cerr != nil {
 			log.Debug("FUSE Release failed", "error", cerr, "path", p)
 		}
 		if !skippableReadErr(err) {
@@ -545,7 +546,7 @@ func (fh *FileHandle) Read(ctx context.Context, dest []byte, offset int64) (fuse
 		return fuse.ReadResultData(nil), 0
 	}
 	n, err := fh.readFile(ctx, dest, offset)
-	if err != nil && err != io.EOF {
+	if err != nil && !errors.Is(err, io.EOF) {
 		if !skippableReadErr(err) {
 			fh.fs.logOnce(fh.file.name, err, "Read")
 			return nil, errnoFor(err, syscall.EIO)
@@ -562,7 +563,7 @@ func (fh *FileHandle) Read(ctx context.Context, dest []byte, offset int64) (fuse
 
 func (fh *FileHandle) Lseek(ctx context.Context, off uint64, whence uint32) (uint64, syscall.Errno) {
 	n, err := fh.file.Lseek(ctx, int64(off), int(whence))
-	if err != nil && err != io.EOF {
+	if err != nil && !errors.Is(err, io.EOF) {
 		fh.fs.logOnce(fh.file.name, err, "Lseek")
 		return off, errnoFor(err, 0)
 	}
@@ -572,7 +573,7 @@ func (fh *FileHandle) Lseek(ctx context.Context, off uint64, whence uint32) (uin
 
 func (fh *FileHandle) Release(ctx context.Context) syscall.Errno {
 	fh.ra.close()
-	if err := fh.file.Close(ctx); err != nil {
+	if err := fh.file.Close(context.WithoutCancel(ctx)); err != nil {
 		log.Debug("FUSE Release failed", "error", err, "path", fh.file.name, "backup", fh.file.backupID)
 	}
 	return 0

@@ -64,8 +64,8 @@ func (p *progress) summary(w io.Writer) {
 	avg := float64(cur) / 1e6 / elapsed
 	tapeAvg := float64(curTape) / 1e6 / elapsed
 	physAvg := float64(curPhys) / 1e6 / elapsed
-	fmt.Fprintf(w, "\nprocessing summary: %d files, %d dirs, %.1f MB in %s\n", files, dirs, float64(cur)/1e6, time.Duration(elapsed*1e9).Round(time.Second))
-	fmt.Fprintf(w, "  average: ingest %.1f MB/s | tape %.1f MB/s | phys %.1f MB/s\n", avg, tapeAvg, physAvg)
+	_, _ = fmt.Fprintf(w, "\nprocessing summary: %d files, %d dirs, %.1f MB in %s\n", files, dirs, float64(cur)/1e6, time.Duration(elapsed*1e9).Round(time.Second))
+	_, _ = fmt.Fprintf(w, "  average: ingest %.1f MB/s | tape %.1f MB/s | phys %.1f MB/s\n", avg, tapeAvg, physAvg)
 }
 
 func (p *progress) reportWith(ctx context.Context, w io.Writer, interval time.Duration, cb func(Progress)) (stop func()) {

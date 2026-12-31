@@ -3,19 +3,15 @@
 package tokenapi
 
 import (
-	"encoding/json"
-	"errors"
 	"net/http"
 	"strings"
 	"time"
 
-	"github.com/pbs-plus/pbs-plus/internal/server/web/api/digest"
 	"github.com/pbs-plus/pbs-plus/internal/server/web/api/respond"
 
 	"github.com/pbs-plus/pbs-plus/internal/server/application"
 	"github.com/pbs-plus/pbs-plus/internal/server/coredb"
 
-	"github.com/pbs-plus/pbs-plus/internal/log"
 	"github.com/pbs-plus/pbs-plus/internal/validate"
 )
 
@@ -32,23 +28,7 @@ func D2DTokenHandler(app *application.Runtime) http.HandlerFunc {
 			return
 		}
 
-		digest, err := digest.Calculate(all)
-		if err != nil {
-			respond.WriteErrorResponse(w, err)
-			return
-		}
-
-		toReturn := TokensResponse{
-			Data:   all,
-			Digest: digest,
-		}
-
-		w.Header().Set("Content-Type", "application/json")
-		if err := json.NewEncoder(w).Encode(toReturn); err != nil {
-			log.Error(err, "")
-		}
-
-		return
+		respond.DigestEnvelope(w, all)
 	}
 }
 
@@ -60,11 +40,9 @@ func ExtJsTokenHandler(app *application.Runtime) http.HandlerFunc {
 			return
 		}
 
-		w.Header().Set("Content-Type", "application/json")
-
 		err := r.ParseForm()
 		if err != nil {
-			respond.WriteErrorResponse(w, err)
+			respond.Error(w, http.StatusBadRequest, err)
 			return
 		}
 
@@ -77,11 +55,12 @@ func ExtJsTokenHandler(app *application.Runtime) http.HandlerFunc {
 		if durationStr != "" {
 			duration, err = time.ParseDuration(durationStr)
 			if err != nil {
-				respond.WriteErrorResponse(w, err)
+				respond.Error(w, http.StatusBadRequest, err)
 				return
 			}
 			if duration < 0 {
-				respond.WriteErrorResponse(w, errors.New("duration value can only be > 0"))
+				respond.BadRequest(w, "duration value cannot be negative")
+				return
 			}
 		}
 
@@ -93,9 +72,7 @@ func ExtJsTokenHandler(app *application.Runtime) http.HandlerFunc {
 
 		response.Status = http.StatusOK
 		response.Success = true
-		if err := json.NewEncoder(w).Encode(response); err != nil {
-			log.Error(err, "")
-		}
+		respond.JSON(w, http.StatusOK, response)
 	}
 }
 
@@ -107,8 +84,6 @@ func ExtJsTokenSingleHandler(app *application.Runtime) http.HandlerFunc {
 			return
 		}
 
-		w.Header().Set("Content-Type", "application/json")
-
 		if r.Method == http.MethodGet {
 			token, err := app.Token.GetToken(validate.DecodePath(r.PathValue("token")))
 			if err != nil {
@@ -119,9 +94,7 @@ func ExtJsTokenSingleHandler(app *application.Runtime) http.HandlerFunc {
 			response.Status = http.StatusOK
 			response.Success = true
 			response.Data = token
-			if err := json.NewEncoder(w).Encode(response); err != nil {
-				log.Error(err, "")
-			}
+			respond.JSON(w, http.StatusOK, response)
 
 			return
 		}
@@ -141,17 +114,10 @@ func ExtJsTokenSingleHandler(app *application.Runtime) http.HandlerFunc {
 
 			response.Status = http.StatusOK
 			response.Success = true
-			if err := json.NewEncoder(w).Encode(response); err != nil {
-				log.Error(err, "")
-			}
+			respond.JSON(w, http.StatusOK, response)
 			return
 		}
 	}
-}
-
-type TokensResponse struct {
-	Data   []coredb.AgentToken `json:"data"`
-	Digest string              `json:"digest"`
 }
 
 type TokenConfigResponse struct {

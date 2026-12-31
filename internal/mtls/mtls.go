@@ -334,7 +334,7 @@ func ValidateExistingCert(certPEM, keyPEM, caPEM []byte, serverName string) erro
 func ValidateClientCredentials(certPEM, keyPEM []byte, caPEMs ...[]byte) error {
 	cert, err := tls.X509KeyPair(certPEM, keyPEM)
 	if err != nil {
-		return fmt.Errorf("%w: %v", ErrKeyPairMismatch, err)
+		return fmt.Errorf("%w: %w", ErrKeyPairMismatch, err)
 	}
 	if len(cert.Certificate) == 0 {
 		return errors.New("no certificate found in keypair")
@@ -465,7 +465,7 @@ func EnsureLocalCA(outDir, org, caCN string, keySize, validDays int) (caCertPath
 func ensureCrossSigned(active *x509.Certificate, activeKey *rsa.PrivateKey, crossPath, prevCertPath, prevKeyPath string) error {
 	prev, prevKey, err := loadCAPair(prevCertPath, prevKeyPath)
 	if err != nil || !time.Now().Before(prev.NotAfter) {
-		return nil
+		return nil //nolint:nilerr
 	}
 	if data, rErr := os.ReadFile(crossPath); rErr == nil {
 		if block, _ := pem.Decode(data); block != nil {
@@ -510,7 +510,10 @@ func loadCAPair(certPath, keyPath string) (*x509.Certificate, *rsa.PrivateKey, e
 func migrateMisnamedPrevCA(prevCertPath, prevKeyPath string) error {
 	data, err := os.ReadFile(prevKeyPath)
 	if err != nil {
-		return nil
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return fmt.Errorf("read prev CA key: %w", err)
 	}
 	block, _ := pem.Decode(data)
 	if block == nil || block.Type != "CERTIFICATE" {
@@ -604,8 +607,7 @@ func EnsureServerCertUsingExistingCA(outDir, org string, keySize, validDays int,
 				continue
 			}
 			for _, addr := range addrs {
-				switch v := addr.(type) {
-				case *net.IPNet:
+				if v, ok := addr.(*net.IPNet); ok {
 					if ip4 := v.IP.To4(); ip4 != nil {
 						ips = append(ips, ip4)
 					}

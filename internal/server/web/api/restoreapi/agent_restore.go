@@ -12,7 +12,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/pbs-plus/pbs-plus/internal/log"
 	"github.com/pbs-plus/pbs-plus/internal/proxmox"
 	"github.com/pbs-plus/pbs-plus/internal/proxmox/cli"
 	"github.com/pbs-plus/pbs-plus/internal/proxmox/pbsapi"
@@ -64,7 +63,7 @@ func defaultAgentPBSAuthRequest(ctx context.Context) (*http.Request, error) {
 	return req, nil
 }
 
-func agentRestoreResponseFromJob(app *application.Runtime, ctx context.Context, job coredb.Restore) AgentRestoreResponse {
+func agentRestoreResponseFromJob(ctx context.Context, app *application.Runtime, job coredb.Restore) AgentRestoreResponse {
 	active := extjs.LoadActiveJobs(ctx, app.Engine, jobs.WorkflowRestore)
 	flat := extjs.FlattenRestores([]coredb.Restore{job}, active)
 	jobStatus := ""
@@ -82,9 +81,7 @@ func agentRestoreResponseFromJob(app *application.Runtime, ctx context.Context, 
 
 func k8sVolumeNamespace(volumeID string) string {
 	v := strings.Trim(strings.TrimSpace(volumeID), "/")
-	if strings.HasPrefix(v, "db/") {
-		v = strings.TrimPrefix(v, "db/")
-	}
+	v, _ = strings.CutPrefix(v, "db/")
 	ns, _, ok := strings.Cut(v, "/")
 	if !ok {
 		return ""
@@ -153,7 +150,7 @@ func AgentRestoreCreateHandler(
 
 		req.ID = strings.TrimSpace(req.ID)
 		if req.ID != "" {
-			if err := validate.ValidateJobId(req.ID); err != nil {
+			if err := validate.ValidateJobID(req.ID); err != nil {
 				respond.Error(w, http.StatusBadRequest, err)
 				return
 			}
@@ -207,17 +204,17 @@ func AgentRestoreCreateHandler(
 					respond.Error(w, http.StatusConflict, fmt.Errorf("restore job %q already exists for another target", req.ID))
 					return
 				}
-				resp := agentRestoreResponseFromJob(app, r.Context(), existing)
+				resp := agentRestoreResponseFromJob(r.Context(), app, existing)
 				if existing.History.LastRunUpid == "" && resp.JobStatus != "running" {
-					if err := triggerAgentRestore(app, existing.ID); err != nil {
+					if err := triggerAgentRestore(r.Context(), app, existing.ID); err != nil {
 						respond.WriteErrorResponse(w, err)
 						return
 					}
 					if refreshed, rErr := app.Restore.GetRestore(existing.ID); rErr == nil {
-						resp = agentRestoreResponseFromJob(app, r.Context(), refreshed)
+						resp = agentRestoreResponseFromJob(r.Context(), app, refreshed)
 					}
 				}
-				respondJSONOK(w, resp)
+				respond.JSON(w, http.StatusOK, resp)
 				return
 			} else if !errors.Is(getErr, coredb.ErrRestoreNotFound) && !errors.Is(getErr, sql.ErrNoRows) {
 				respond.WriteErrorResponse(w, getErr)
@@ -302,17 +299,17 @@ func AgentRestoreCreateHandler(
 			respond.WriteErrorResponse(w, err)
 			return
 		}
-		if err := triggerAgentRestore(app, newRestore.ID); err != nil {
+		if err := triggerAgentRestore(r.Context(), app, newRestore.ID); err != nil {
 			respond.WriteErrorResponse(w, err)
 			return
 		}
 
 		created, gErr := app.Restore.GetRestore(newRestore.ID)
 		if gErr != nil {
-			respondJSONOK(w, AgentRestoreResponse{ID: newRestore.ID, Snapshot: resolved.Value})
+			respond.JSON(w, http.StatusOK, AgentRestoreResponse{ID: newRestore.ID, Snapshot: resolved.Value})
 			return
 		}
-		respondJSONOK(w, agentRestoreResponseFromJob(app, r.Context(), created))
+		respond.JSON(w, http.StatusOK, agentRestoreResponseFromJob(r.Context(), app, created))
 	}
 }
 
@@ -330,7 +327,7 @@ func AgentRestoreStatusHandler(app *application.Runtime) http.HandlerFunc {
 		}
 
 		restoreID := strings.TrimSpace(r.PathValue("restore"))
-		if err := validate.ValidateJobId(restoreID); err != nil {
+		if err := validate.ValidateJobID(restoreID); err != nil {
 			respond.Error(w, http.StatusBadRequest, err)
 			return
 		}
@@ -343,7 +340,7 @@ func AgentRestoreStatusHandler(app *application.Runtime) http.HandlerFunc {
 			restore, err := app.Restore.GetRestore(restoreID)
 			if err != nil {
 				if errors.Is(err, coredb.ErrRestoreNotFound) || errors.Is(err, sql.ErrNoRows) {
-					respondJSONOK(w, map[string]string{"id": restoreID})
+					respond.JSON(w, http.StatusOK, map[string]string{"id": restoreID})
 					return
 				}
 				respond.WriteErrorResponse(w, err)
@@ -353,7 +350,7 @@ func AgentRestoreStatusHandler(app *application.Runtime) http.HandlerFunc {
 				respond.Error(w, http.StatusForbidden, fmt.Errorf("restore job %q does not belong to authenticated agent %q", restoreID, authHostname))
 				return
 			}
-			resp := agentRestoreResponseFromJob(app, r.Context(), restore)
+			resp := agentRestoreResponseFromJob(r.Context(), app, restore)
 			if resp.JobStatus == "running" {
 				respond.Error(w, http.StatusConflict, fmt.Errorf("restore job %q is still running", restoreID))
 				return
@@ -362,7 +359,7 @@ func AgentRestoreStatusHandler(app *application.Runtime) http.HandlerFunc {
 				respond.WriteErrorResponse(w, err)
 				return
 			}
-			respondJSONOK(w, map[string]string{"id": restoreID})
+			respond.JSON(w, http.StatusOK, map[string]string{"id": restoreID})
 			return
 		}
 
@@ -376,13 +373,6 @@ func AgentRestoreStatusHandler(app *application.Runtime) http.HandlerFunc {
 			return
 		}
 
-		respondJSONOK(w, agentRestoreResponseFromJob(app, r.Context(), restore))
-	}
-}
-
-func respondJSONOK(w http.ResponseWriter, payload any) {
-	w.Header().Set("Content-Type", "application/json")
-	if err := json.NewEncoder(w).Encode(payload); err != nil {
-		log.Error(err, "")
+		respond.JSON(w, http.StatusOK, agentRestoreResponseFromJob(r.Context(), app, restore))
 	}
 }

@@ -77,7 +77,7 @@ func newE2ESession(t *testing.T, router arpc.Router) *e2eSession {
 		fs: &ARPCFS{
 			VFSBase:      vfs.InjectBase(vfs.VFSBase{Ctx: ctx}),
 			agentManager: agents,
-			sessionId:    "agent",
+			sessionID:    "agent",
 			Hostname:     "agent",
 		},
 		agent:    agent,
@@ -149,7 +149,7 @@ func TestReadaheadEndToEndLeaksNothing(t *testing.T) {
 	var rejected atomic.Int64
 	var afterRelease atomic.Int64
 	s.fs.remoteReadAt = func(ctx context.Context, h fswire.FileHandleID, p []byte, off int64) (int, error) {
-		pipe, ok := s.fs.agentManager.GetStreamPipe(s.fs.sessionId)
+		pipe, ok := s.fs.agentManager.GetStreamPipe(s.fs.sessionID)
 		if !ok {
 			return 0, ErrSessionLost
 		}

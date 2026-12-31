@@ -48,8 +48,8 @@ func (vs *verifyState) Close() error {
 
 // openArchive opens the pxar archive for the given snapshot, returning a
 // verifyState that can be used for both file enumeration and content extraction.
-func (v *verificationJob) openArchive(backup coredb.Backup, snap *snapshotInfo) (*verifyState, error) {
-	dsInfo, err := cli.GetDatastoreInfo(backup.Store)
+func (v *verificationJob) openArchive(ctx context.Context, backup coredb.Backup, snap *snapshotInfo) (*verifyState, error) {
+	dsInfo, err := cli.GetDatastoreInfoContext(ctx, backup.Store)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get datastore info: %w", err)
 	}
@@ -223,7 +223,11 @@ func extractFileHash(ctx context.Context, vs *verifyState, file fileEntry) ([32]
 	}()
 
 	h := sha256simd.New()
-	bufp := bufPool.Get().(*[]byte)
+	bufp, ok := bufPool.Get().(*[]byte)
+	if !ok {
+		b := make([]byte, verifyBufSize)
+		bufp = &b
+	}
 	defer bufPool.Put(bufp)
 
 	_, err = io.CopyBuffer(h, readerFunc(func(p []byte) (int, error) {

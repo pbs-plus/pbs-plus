@@ -75,8 +75,8 @@ func (s *Server) platformStat(path string) (fswire.AgentFileInfo, error) {
 	return fswire.AgentFileInfo{
 		Name:    lastPathElem(path),
 		Size:    st.Size,
-		Mode:    uint32(modeFromUnix(uint32(st.Mode))),
-		ModTime: time.Unix(int64(st.Mtim.Sec), int64(st.Mtim.Nsec)).UnixNano(),
+		Mode:    modeFromUnix(uint32(st.Mode)), //nolint:unconvert
+		ModTime: time.Unix(st.Mtim.Sec, st.Mtim.Nsec).UnixNano(),
 		IsDir:   isDir,
 		Blocks:  blocks,
 	}, nil
@@ -99,9 +99,9 @@ func (s *Server) platformXstat(path string, aclOnly bool) (fswire.AgentFileInfo,
 		}
 		info.Owner = strconv.FormatUint(uint64(st.Uid), 10)
 		info.Group = strconv.FormatUint(uint64(st.Gid), 10)
-		info.CreationTime = time.Unix(int64(st.Ctim.Sec), int64(st.Ctim.Nsec)).Unix()
-		info.LastAccessTime = time.Unix(int64(st.Atim.Sec), int64(st.Atim.Nsec)).Unix()
-		info.LastWriteTime = time.Unix(int64(st.Mtim.Sec), int64(st.Mtim.Nsec)).Unix()
+		info.CreationTime = time.Unix(st.Ctim.Sec, st.Ctim.Nsec).Unix()
+		info.LastAccessTime = time.Unix(st.Atim.Sec, st.Atim.Nsec).Unix()
+		info.LastWriteTime = time.Unix(st.Mtim.Sec, st.Mtim.Nsec).Unix()
 	}
 
 	return info, nil
@@ -150,11 +150,11 @@ func (s *Server) initializeStatFS() error {
 	}
 	s.statFs = fswire.StatFS{
 		Bsize:   uint64(st.Bsize),
-		Blocks:  uint64(st.Blocks),
-		Bfree:   uint64(st.Bfree),
-		Bavail:  uint64(st.Bavail),
-		Files:   uint64(st.Files),
-		Ffree:   uint64(st.Ffree),
+		Blocks:  st.Blocks,
+		Bfree:   st.Bfree,
+		Bavail:  uint64(st.Bavail), //nolint:unconvert
+		Files:   st.Files,
+		Ffree:   uint64(st.Ffree), //nolint:unconvert
 		NameLen: getNameLenPlatform(st),
 	}
 	return nil

@@ -41,7 +41,7 @@ func NewWorkerTask(node, workerType, wid string) (*WorkerTask, error) {
 	startControlSocket()
 
 	if err := Reconcile(task.UPID); err != nil {
-		unregisterWorker(task.TaskId)
+		unregisterWorker(task.TaskID)
 		wt.close()
 		return nil, fmt.Errorf("tasklog: register active task: %w", err)
 	}
@@ -90,7 +90,7 @@ func (w *WorkerTask) CloseWithStatus(state TaskState) {
 		slog.Error(err.Error())
 	}
 
-	unregisterWorker(w.Task.TaskId)
+	unregisterWorker(w.Task.TaskID)
 	if err := Reconcile(""); err != nil {
 		slog.Error("tasklog: reconcile after close", "error", err, "upid", w.Task.UPID)
 	}
@@ -150,7 +150,7 @@ func LookupTask(upid string) (*WorkerTask, bool) {
 	if err != nil {
 		return nil, false
 	}
-	return lookupWorker(parsed.TaskId)
+	return lookupWorker(parsed.TaskID)
 }
 
 func (w *WorkerTask) AbortRequested() bool {
@@ -177,7 +177,7 @@ func ReopenWorkerTask(upid string) (*WorkerTask, error) {
 	if err != nil {
 		return nil, fmt.Errorf("tasklog: parse upid: %w", err)
 	}
-	if existing, ok := lookupWorker(parsed.TaskId); ok && existing.UPID() == upid && !existing.closed.Load() {
+	if existing, ok := lookupWorker(parsed.TaskID); ok && existing.UPID() == upid && !existing.closed.Load() {
 		return existing, nil
 	}
 
@@ -186,11 +186,11 @@ func ReopenWorkerTask(upid string) (*WorkerTask, error) {
 		return nil, err
 	}
 
-	if err := os.MkdirAll(dirName(path), 0755); err != nil {
+	if err := os.MkdirAll(dirName(path), 0o755); err != nil {
 		return nil, fmt.Errorf("tasklog: ensure log dir: %w", err)
 	}
 
-	file, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
+	file, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 	if err != nil {
 		return nil, fmt.Errorf("tasklog: open log file: %w", err)
 	}
@@ -200,7 +200,7 @@ func ReopenWorkerTask(upid string) (*WorkerTask, error) {
 	startControlSocket()
 
 	if err := Reconcile(upid); err != nil {
-		unregisterWorker(parsed.TaskId)
+		unregisterWorker(parsed.TaskID)
 		wt.close()
 		return nil, fmt.Errorf("tasklog: register active task: %w", err)
 	}

@@ -219,20 +219,5 @@ GROUP BY t.name, t.target_type, t.mount_script, f.access, f.path, s.url,
          ah.name, ah.ip, ah.auth, ah.token_used, ah.os
 ORDER BY t.name;
 
--- name: ListTargetsByAgentHost :many
-SELECT
-    t.name, t.target_type, t.mount_script,
-    f.access AS filesystem_access, f.path, f.agent_host, f.volume_id,
-    f.volume_type, f.volume_name, f.volume_fs, f.volume_total_bytes,
-    f.volume_used_bytes, f.volume_free_bytes, f.volume_total, f.volume_used,
-    f.volume_free,
-    ah.name AS agent_name, ah.ip AS agent_ip, ah.auth AS agent_auth,
-    ah.token_used AS agent_token_used, ah.os AS agent_os
-FROM targets t
-JOIN target_filesystems f ON f.target_name = t.name
-LEFT JOIN agent_hosts ah ON f.agent_host = ah.name
-WHERE f.agent_host = ?
-ORDER BY t.name;
-
 -- name: TargetExists :one
 SELECT 1 FROM targets WHERE name = ? LIMIT 1;

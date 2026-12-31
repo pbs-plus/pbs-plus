@@ -23,9 +23,9 @@ import (
 )
 
 const (
-	ACL_EA_VERSION         = 0x0002
-	XATTR_NAME_ACL_ACCESS  = "system.posix_acl_access"
-	XATTR_NAME_ACL_DEFAULT = "system.posix_acl_default"
+	aclEAVersion        = 0x0002
+	xattrNameACLAccess  = "system.posix_acl_access"
+	xattrNameACLDefault = "system.posix_acl_default"
 )
 
 // reported immediately via reportErr; the function always returns nil since
@@ -142,16 +142,16 @@ func applyUnixACLsFd(ctx context.Context, st *restoreState, fd int, path string,
 		}
 	}
 	if len(acc) > 0 {
-		st.reportErr(ctx, "set acl access", path, unix.Fsetxattr(fd, XATTR_NAME_ACL_ACCESS, packACL(acc), 0))
+		st.reportErr(ctx, "set acl access", path, unix.Fsetxattr(fd, xattrNameACLAccess, packACL(acc), 0))
 	}
 	if len(def) > 0 {
-		st.reportErr(ctx, "set acl default", path, unix.Fsetxattr(fd, XATTR_NAME_ACL_DEFAULT, packACL(def), 0))
+		st.reportErr(ctx, "set acl default", path, unix.Fsetxattr(fd, xattrNameACLDefault, packACL(def), 0))
 	}
 }
 
 func packACL(entries []fswire.PosixACL) []byte {
 	buf := make([]byte, 4+(8*len(entries)))
-	binary.LittleEndian.PutUint32(buf[0:4], uint32(ACL_EA_VERSION))
+	binary.LittleEndian.PutUint32(buf[0:4], uint32(aclEAVersion))
 	tags := map[string]uint16{
 		"user_obj": 0x01, "user": 0x02, "group_obj": 0x04,
 		"group": 0x08, "mask": 0x10, "other": 0x20,
@@ -228,6 +228,7 @@ func restoreDir(ctx context.Context, st *restoreState, job restoreJob) error {
 		childSrc := path.Join(job.srcPath, e.Name())
 
 		switch e.FileType {
+		case pxar.FileTypeDevice:
 		case pxar.FileTypeDirectory, pxar.FileTypeFile, pxar.FileTypeSymlink, pxar.FileTypeHardlink:
 			st.wg.Add(1)
 			go func(t, s string, info pxar.FileInfo) {

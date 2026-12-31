@@ -39,11 +39,11 @@ const (
 	WorkerMountPath           = "/backup"
 	WorkerStagingPath         = "/staging"
 	WorkerTmpPath             = "/tmp"
-	WorkerDBSecretDir         = "/run/pbs-plus/db-secret"
+	WorkerDBSecretDir         = "/run/pbs-plus/db-secret" //nolint:gosec
 	WorkerDBCADir             = "/run/pbs-plus/db-ca"
 	WorkerBinDir              = "/pbs-bin"
 	WorkerTerminationLog      = "/dev/termination-log"
-	WorkerTokenDir            = "/var/run/secrets/pbs-plus"
+	WorkerTokenDir            = "/var/run/secrets/pbs-plus" //nolint:gosec
 	WorkerTokenFile           = WorkerTokenDir + "/token"
 	WorkerContainerName       = "pbs-plus-worker"
 	defaultWorkerDeadlineSec  = 12 * 3600
@@ -388,7 +388,7 @@ func workerRelayTLSConfig(expectedFingerprint string) (*tls.Config, error) {
 		return nil, errors.New("--relay-ca-fingerprint is required")
 	}
 	cfg := crypto.FIPSClientTLSConfig(tls.VersionTLS13)
-	cfg.InsecureSkipVerify = true
+	cfg.InsecureSkipVerify = true //nolint:gosec
 	cfg.VerifyConnection = func(cs tls.ConnectionState) error {
 		for _, cert := range cs.PeerCertificates {
 			sum := sha256.Sum256(cert.Raw)
@@ -940,7 +940,7 @@ func CopyBinary(dst string) error {
 	defer func() { _ = in.Close() }()
 
 	tmp := dst + ".tmp"
-	out, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
+	out, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755) //nolint:gosec
 	if err != nil {
 		return fmt.Errorf("create temporary binary %s: %w", tmp, err)
 	}
@@ -1267,7 +1267,7 @@ func RunDatabaseRestoreWorker(ctx context.Context, cfg DatabaseRestoreWorkerRunt
 				log.Error(rErr, "failed removing database restore staging directory", "restoreID", cfg.RestoreID)
 			}
 		}()
-		if cErr := os.Chmod(archiveDir, 0o700); cErr != nil {
+		if cErr := os.Chmod(archiveDir, 0o700); cErr != nil { //nolint:gosec
 			return fmt.Errorf("secure database restore staging directory: %w", cErr)
 		}
 

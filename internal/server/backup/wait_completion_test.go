@@ -14,7 +14,7 @@ import (
 )
 
 func TestWaitForCompletionReturnsWhenClientExits(t *testing.T) {
-	cmd := exec.Command("true")
+	cmd := exec.CommandContext(t.Context(), "true")
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -54,13 +54,13 @@ func TestWaitForCompletionKillsClientWhenTaskStops(t *testing.T) {
 	restoreTask := tasklog.UseTaskDir(t.TempDir())
 	defer restoreTask()
 
-	queued, err := tasklog.NewQueuedTask("backup", "host/test/StoppedTask", false)
+	queued, err := tasklog.NewQueuedTask(t.Context(), "backup", "host/test/StoppedTask", false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	queued.Close()
 
-	cmd := exec.Command("sleep", "30")
+	cmd := exec.CommandContext(t.Context(), "sleep", "30")
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}

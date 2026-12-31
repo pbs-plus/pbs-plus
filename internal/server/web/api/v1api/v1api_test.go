@@ -33,7 +33,12 @@ type testEnv struct {
 	backupGateMu   sync.Mutex
 	backupGate     chan struct{}
 	backupStarted  chan string
+	restoreGateMu  sync.Mutex
+	restoreGate    chan struct{}
 	restoreStarted chan string
+	mtfGateMu      sync.Mutex
+	mtfGate        chan struct{}
+	mtfStarted     chan string
 }
 
 func newTestEnv(t *testing.T, registerAll bool) *testEnv {
@@ -77,6 +82,7 @@ func newTestEnv(t *testing.T, registerAll bool) *testEnv {
 	env := &testEnv{
 		backupStarted:  make(chan string, 16),
 		restoreStarted: make(chan string, 16),
+		mtfStarted:     make(chan string, 16),
 	}
 
 	if registerAll {
@@ -127,6 +133,16 @@ func newTestEnv(t *testing.T, registerAll bool) *testEnv {
 			case env.restoreStarted <- w.Execution.ID:
 			default:
 			}
+			env.restoreGateMu.Lock()
+			gate := env.restoreGate
+			env.restoreGateMu.Unlock()
+			if gate != nil {
+				select {
+				case <-gate:
+				case <-w.Context.Done():
+					return w.Context.Err()
+				}
+			}
 			return err
 		}); err != nil {
 			t.Fatal(err)
@@ -139,7 +155,24 @@ func newTestEnv(t *testing.T, registerAll bool) *testEnv {
 		}
 
 		if err := engine.Register(jobs.WorkflowMtfMigration, func(w *jobs.WorkflowContext) error {
-			return w.Step("migrate", func(context.Context) error { return nil })
+			if err := w.Step("migrate", func(context.Context) error { return nil }); err != nil {
+				return err
+			}
+			select {
+			case env.mtfStarted <- w.Execution.ID:
+			default:
+			}
+			env.mtfGateMu.Lock()
+			gate := env.mtfGate
+			env.mtfGateMu.Unlock()
+			if gate != nil {
+				select {
+				case <-gate:
+				case <-w.Context.Done():
+					return w.Context.Err()
+				}
+			}
+			return nil
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -318,6 +351,35 @@ func (e *testEnv) setBackupGate(ch chan struct{}) {
 	e.backupGateMu.Unlock()
 }
 
+func (e *testEnv) setRestoreGate(ch chan struct{}) {
+	e.restoreGateMu.Lock()
+	e.restoreGate = ch
+	e.restoreGateMu.Unlock()
+}
+
+func (e *testEnv) setMtfGate(ch chan struct{}) {
+	e.mtfGateMu.Lock()
+	e.mtfGate = ch
+	e.mtfGateMu.Unlock()
+}
+
+func waitForExecutionState(t *testing.T, env *testEnv, executionID string, want string) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	var lastState string
+	for time.Now().Before(deadline) {
+		ex, err := env.app.Engine.Get(context.Background(), executionID)
+		if err == nil {
+			lastState = ex.State
+			if ex.State == want {
+				return
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("execution %s state = %q, want %q", executionID, lastState, want)
+}
+
 func adminCaller() Caller {
 	return Caller{Identity: "localhost", Admin: true}
 }
@@ -334,7 +396,7 @@ func doReq(t *testing.T, mux *http.ServeMux, caller Caller, method, targetPath s
 	} else {
 		reader = bytes.NewReader(nil)
 	}
-	req := httptest.NewRequest(method, targetPath, reader)
+	req := httptest.NewRequestWithContext(t.Context(), method, targetPath, reader)
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
@@ -598,6 +660,98 @@ func TestV1RestoreTriggerRollback(t *testing.T) {
 	if _, getErr := unregEnv.app.Restore.GetRestore("rollback-restore-id"); !errors.Is(getErr, coredb.ErrRestoreNotFound) {
 		t.Fatalf("expected rollback delete of restore, got err = %v", getErr)
 	}
+}
+
+func TestV1RestoreAndMtfStop(t *testing.T) {
+	env := newTestEnv(t, true)
+
+	rec := doReq(t, env.mux, adminCaller(), http.MethodPost, "/api/v1/restores/rst-a/stop", nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("stop idle restore = %d (%s)", rec.Code, rec.Body.String())
+	}
+	var restoreIdleStop StopResponse
+	decodeData(t, rec, &restoreIdleStop)
+	if restoreIdleStop.Stopped || restoreIdleStop.JobID != "rst-a" {
+		t.Fatalf("idle restore stop = %+v, want stopped=false job_id=rst-a", restoreIdleStop)
+	}
+
+	restoreGate := make(chan struct{})
+	env.setRestoreGate(restoreGate)
+	t.Cleanup(func() {
+		select {
+		case <-restoreGate:
+		default:
+			close(restoreGate)
+		}
+	})
+
+	rec = doReq(t, env.mux, adminCaller(), http.MethodPost, "/api/v1/restores/rst-a/run", nil, nil)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("run restore = %d, want 202 (%s)", rec.Code, rec.Body.String())
+	}
+	var restoreTrig TriggerResponse
+	decodeData(t, rec, &restoreTrig)
+
+	select {
+	case <-env.restoreStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for restore execution to start")
+	}
+
+	rec = doReq(t, env.mux, adminCaller(), http.MethodPost, "/api/v1/restores/rst-a/stop", nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("stop active restore = %d (%s)", rec.Code, rec.Body.String())
+	}
+	var restoreStop StopResponse
+	decodeData(t, rec, &restoreStop)
+	if !restoreStop.Stopped || restoreStop.JobID != "rst-a" || restoreStop.ExecutionID != restoreTrig.Execution.ID {
+		t.Fatalf("restore stop = %+v, want stopped=true job_id=rst-a execution_id=%s", restoreStop, restoreTrig.Execution.ID)
+	}
+	waitForExecutionState(t, env, restoreTrig.Execution.ID, jobdb.StateCanceled)
+
+	rec = doReq(t, env.mux, adminCaller(), http.MethodPost, "/api/v1/mtf-jobs/mtf-a/stop", nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("stop idle mtf = %d (%s)", rec.Code, rec.Body.String())
+	}
+	var mtfIdleStop StopResponse
+	decodeData(t, rec, &mtfIdleStop)
+	if mtfIdleStop.Stopped || mtfIdleStop.JobID != "mtf-a" {
+		t.Fatalf("idle mtf stop = %+v, want stopped=false job_id=mtf-a", mtfIdleStop)
+	}
+
+	mtfGate := make(chan struct{})
+	env.setMtfGate(mtfGate)
+	t.Cleanup(func() {
+		select {
+		case <-mtfGate:
+		default:
+			close(mtfGate)
+		}
+	})
+
+	rec = doReq(t, env.mux, adminCaller(), http.MethodPost, "/api/v1/mtf-jobs/mtf-a/run", nil, nil)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("run mtf = %d, want 202 (%s)", rec.Code, rec.Body.String())
+	}
+	var mtfTrig TriggerResponse
+	decodeData(t, rec, &mtfTrig)
+
+	select {
+	case <-env.mtfStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for mtf execution to start")
+	}
+
+	rec = doReq(t, env.mux, adminCaller(), http.MethodPost, "/api/v1/mtf-jobs/mtf-a/stop", nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("stop active mtf = %d (%s)", rec.Code, rec.Body.String())
+	}
+	var mtfStop StopResponse
+	decodeData(t, rec, &mtfStop)
+	if !mtfStop.Stopped || mtfStop.JobID != "mtf-a" || mtfStop.ExecutionID != mtfTrig.Execution.ID {
+		t.Fatalf("mtf stop = %+v, want stopped=true job_id=mtf-a execution_id=%s", mtfStop, mtfTrig.Execution.ID)
+	}
+	waitForExecutionState(t, env, mtfTrig.Execution.ID, jobdb.StateCanceled)
 }
 
 func TestV1VerificationsMtfExecutionsTasksTargetsSnapshots(t *testing.T) {

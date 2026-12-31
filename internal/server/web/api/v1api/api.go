@@ -23,6 +23,7 @@ import (
 	"github.com/pbs-plus/pbs-plus/internal/server/jobs"
 	"github.com/pbs-plus/pbs-plus/internal/server/jobs/jobdb"
 	"github.com/pbs-plus/pbs-plus/internal/server/web/api/respond"
+	"github.com/pbs-plus/pbs-plus/internal/validate"
 )
 
 const (
@@ -113,28 +114,20 @@ type StopResponse struct {
 }
 
 func writeJSON(w http.ResponseWriter, status int, data any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	if err := json.NewEncoder(w).Encode(Response{
+	respond.JSON(w, status, Response{
 		Success: true,
 		Status:  status,
 		Data:    data,
-	}); err != nil {
-		log.Error(err, "failed to encode v1 JSON response")
-	}
+	})
 }
 
 func writeList(w http.ResponseWriter, data any, meta *PageMeta) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusOK)
-	if err := json.NewEncoder(w).Encode(Response{
+	respond.JSON(w, http.StatusOK, Response{
 		Success: true,
 		Status:  http.StatusOK,
 		Data:    data,
 		Meta:    meta,
-	}); err != nil {
-		log.Error(err, "failed to encode v1 JSON list response")
-	}
+	})
 }
 
 func decodeJSONBody(w http.ResponseWriter, r *http.Request, into any, required bool) bool {
@@ -335,4 +328,234 @@ func writeDomainError(w http.ResponseWriter, err error) {
 	default:
 		respond.WriteErrorResponse(w, err)
 	}
+}
+
+func (a *API) guardRequest(w http.ResponseWriter, r *http.Request, method string, needEngine bool) (Caller, bool) {
+	if r.Method != method {
+		respond.MethodNotAllowed(w, r)
+		return Caller{}, false
+	}
+	caller, ok := callerOrForbid(w, r)
+	if !ok {
+		return Caller{}, false
+	}
+	if needEngine && !requireEngine(w, a.app) {
+		return Caller{}, false
+	}
+	return caller, true
+}
+
+func (a *API) guardJobRequest(w http.ResponseWriter, r *http.Request, method string, needEngine bool) (Caller, string, bool) {
+	caller, ok := a.guardRequest(w, r, method, needEngine)
+	if !ok {
+		return Caller{}, "", false
+	}
+	id := strings.TrimSpace(r.PathValue("id"))
+	if err := validate.ValidateJobID(id); err != nil {
+		respond.BadRequest(w, "%v", err)
+		return Caller{}, "", false
+	}
+	return caller, id, true
+}
+
+func requireScope(w http.ResponseWriter, allowed bool, msg string) bool {
+	if !allowed {
+		respond.Error(w, http.StatusForbidden, errors.New(msg))
+		return false
+	}
+	return true
+}
+
+func (a *API) tryReplayExecution(
+	w http.ResponseWriter,
+	r *http.Request,
+	dedupeKey string,
+	wait bool,
+	waitTimeoutSeconds int,
+	buildResp func(jobdb.Execution) TriggerResponse,
+) bool {
+	existing, getErr := a.app.Engine.GetByDedupeKey(r.Context(), dedupeKey)
+	if getErr != nil {
+		if !errors.Is(getErr, jobdb.ErrNotFound) {
+			writeDomainError(w, getErr)
+			return true
+		}
+		return false
+	}
+	timedOut := false
+	if wait && !isTerminalExecutionState(existing.State) {
+		var waitErr error
+		existing, timedOut, waitErr = waitForExecution(w, r, a.app.Engine, existing.ID, waitTimeoutSeconds)
+		if waitErr != nil && r.Context().Err() != nil {
+			return true
+		}
+	}
+	resp := buildResp(existing)
+	resp.Replayed = true
+	resp.TimedOut = timedOut
+	resp.Execution = a.executionToView(r.Context(), existing, false)
+	writeTriggerResult(w, http.StatusOK, resp)
+	return true
+}
+
+func (a *API) finishTriggerExecution(
+	w http.ResponseWriter,
+	r *http.Request,
+	execution jobdb.Execution,
+	created bool,
+	wait bool,
+	waitTimeoutSeconds int,
+	resp TriggerResponse,
+) {
+	timedOut := false
+	status := http.StatusAccepted
+	if !created {
+		status = http.StatusOK
+	}
+	if wait {
+		waited, tOut, waitErr := waitForExecution(w, r, a.app.Engine, execution.ID, waitTimeoutSeconds)
+		if waitErr != nil && r.Context().Err() != nil {
+			return
+		}
+		if waitErr == nil {
+			execution = waited
+		}
+		timedOut = tOut
+		if !timedOut {
+			status = http.StatusOK
+		}
+	}
+	resp.Replayed = !created
+	resp.TimedOut = timedOut
+	resp.Execution = a.executionToView(r.Context(), execution, false)
+	writeTriggerResult(w, status, resp)
+}
+
+type jobTriggerSpec struct {
+	workflowKind       string
+	jobKindLabel       string
+	jobID              string
+	restoreID          string
+	snapshot           string
+	idempotencyKey     string
+	wait               bool
+	waitTimeoutSeconds int
+	input              any
+	locks              []string
+	maxAttempts        int
+	retryInterval      time.Duration
+	onCreated          func(context.Context)
+}
+
+func (a *API) triggerJobExecution(w http.ResponseWriter, r *http.Request, spec jobTriggerSpec) {
+	idemKey, err := idempotencyKeyFromRequest(r, spec.idempotencyKey)
+	if err != nil {
+		respond.BadRequest(w, "%v", err)
+		return
+	}
+	dedupeKey := ""
+	if idemKey != "" {
+		dedupeKey = "api:" + spec.jobKindLabel + ":" + spec.jobID + ":" + idemKey
+		if a.tryReplayExecution(w, r, dedupeKey, spec.wait, spec.waitTimeoutSeconds, func(jobdb.Execution) TriggerResponse {
+			return TriggerResponse{
+				JobID:     spec.jobID,
+				RestoreID: spec.restoreID,
+				Snapshot:  spec.snapshot,
+			}
+		}) {
+			return
+		}
+	}
+
+	if active, err := a.app.Engine.ActiveExecution(r.Context(), spec.workflowKind, spec.jobID); err == nil {
+		writeActiveConflict(w, spec.jobKindLabel, spec.jobID, active.ID)
+		return
+	} else if !errors.Is(err, jobdb.ErrNotFound) {
+		writeDomainError(w, err)
+		return
+	}
+
+	submitReq, err := jobs.NewWorkflowSubmit(
+		spec.workflowKind,
+		spec.jobID,
+		"api",
+		dedupeKey,
+		spec.input,
+		spec.locks,
+		spec.maxAttempts,
+		spec.retryInterval,
+	)
+	if err != nil {
+		writeDomainError(w, err)
+		return
+	}
+
+	execution, created, err := a.app.Engine.Submit(r.Context(), submitReq)
+	if err != nil {
+		writeDomainError(w, err)
+		return
+	}
+	if created && spec.onCreated != nil {
+		spec.onCreated(r.Context())
+	}
+
+	a.finishTriggerExecution(w, r, execution, created, spec.wait, spec.waitTimeoutSeconds, TriggerResponse{
+		JobID:     spec.jobID,
+		RestoreID: spec.restoreID,
+		Snapshot:  spec.snapshot,
+	})
+}
+
+func (a *API) stopJobExecution(w http.ResponseWriter, r *http.Request, workflowKind, jobID string, cancel func(context.Context) error) {
+	active, err := a.app.Engine.ActiveExecution(r.Context(), workflowKind, jobID)
+	if errors.Is(err, jobdb.ErrNotFound) {
+		writeJSON(w, http.StatusOK, StopResponse{JobID: jobID, Stopped: false})
+		return
+	}
+	if err != nil {
+		writeDomainError(w, err)
+		return
+	}
+
+	if err := cancel(r.Context()); err != nil {
+		writeDomainError(w, err)
+		return
+	}
+
+	state := active.State
+	if updated, getErr := a.app.Engine.Get(r.Context(), active.ID); getErr == nil {
+		state = updated.State
+	}
+	writeJSON(w, http.StatusOK, StopResponse{
+		JobID:       jobID,
+		ExecutionID: active.ID,
+		Stopped:     true,
+		State:       state,
+	})
+}
+
+func (a *API) activeExecutionID(ctx context.Context, workflowKind, jobID string) string {
+	if a.app.Engine == nil {
+		return ""
+	}
+	exec, err := a.app.Engine.ActiveExecution(ctx, workflowKind, jobID)
+	if err != nil {
+		return ""
+	}
+	return exec.ID
+}
+
+func (a *API) listJobExecutions(ctx context.Context, workflowKind, jobID string) ([]ExecutionView, error) {
+	if a.app.Engine == nil {
+		return []ExecutionView{}, nil
+	}
+	execs, err := a.app.Engine.ListExecutions(ctx, jobdb.ListExecutionsFilter{
+		Kind:         workflowKind,
+		DefinitionID: jobID,
+		Limit:        20,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return a.executionsToViews(ctx, execs), nil
 }

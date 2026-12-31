@@ -23,18 +23,18 @@ func SecureRandomString(n int) (string, error) {
 	return base64.URLEncoding.EncodeToString(b), nil
 }
 
-func SecureRandomInt(max int64) (int64, error) {
-	if max <= 0 {
+func SecureRandomInt(maxVal int64) (int64, error) {
+	if maxVal <= 0 {
 		return 0, fmt.Errorf("crypto: SecureRandomInt: max must be positive")
 	}
-	n := (max-1)/256 + 1
+	n := (maxVal-1)/256 + 1
 	b := make([]byte, n)
 	if _, err := io.ReadFull(rand.Reader, b); err != nil {
 		return 0, fmt.Errorf("crypto: SecureRandomInt: %w", err)
 	}
 	var result int64
 	for _, by := range b {
-		result = (result*256 + int64(by)) % max
+		result = (result*256 + int64(by)) % maxVal
 	}
 	return result, nil
 }

@@ -563,14 +563,14 @@ func (f *Feeder) LoadBarcodeWait(barcode string) error {
 		}
 		first = false
 
-		if err := f.LoadBarcode(barcode); err == nil {
+		err := f.LoadBarcode(barcode)
+		if err == nil {
 			return nil
-		} else {
-			reason := err.Error()
-			if reason != lastReason {
-				f.log(fmt.Sprintf("Please insert media '%s': %s", barcode, reason))
-				lastReason = reason
-			}
+		}
+		reason := err.Error()
+		if reason != lastReason {
+			f.log(fmt.Sprintf("Please insert media '%s': %s", barcode, reason))
+			lastReason = reason
 		}
 	}
 }

@@ -209,7 +209,7 @@ func newTestPath(t *testing.T) string {
 		t.Fatal(err)
 	}
 	name := f.Name()
-	f.Close()
+	_ = f.Close()
 	return name
 }
 
@@ -319,7 +319,7 @@ func TestWriteAlternateDataStreamsRealWrite(t *testing.T) {
 	}
 	xattrs := map[string][]byte{
 		"user.myattr":   []byte("hello-world"),
-		"user.pbs.flag": []byte{0x01, 0x02, 0x03},
+		"user.pbs.flag": {0x01, 0x02, 0x03},
 	}
 	writeAlternateDataStreams(context.Background(), st, f, xattrs)
 
@@ -489,7 +489,7 @@ func TestOpenReparsePointLongPath(t *testing.T) {
 		t.Logf("openReparsePoint on long path returned expected error: %v", err)
 		return
 	}
-	defer windows.CloseHandle(h)
+	defer func() { _ = windows.CloseHandle(h) }()
 }
 
 // TestOpenReparsePointNonexistent verifies a non-existent path returns an
@@ -525,7 +525,9 @@ func TestApplyMetaNilXattrs(t *testing.T) {
 	// We will close f inside applyMeta via defer file.Close(), so use a
 	// fresh handle.
 	name := f.Name()
-	f.Close()
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
 
 	f2, err := os.OpenFile(name, os.O_RDWR, 0o644)
 	if err != nil {
@@ -675,7 +677,7 @@ func TestSetFileTimeInsufficientAccess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 
 	h := windows.Handle(f.Fd())
 	// SetFileTime requires FILE_WRITE_ATTRIBUTES; a handle from os.CreateTemp
@@ -697,7 +699,7 @@ func TestSetFileTimeInsufficientAccess(t *testing.T) {
 // FILE_WRITE_ATTRIBUTES, the error path is identical (system call returns
 // non-zero, Go surface returns an error).
 func TestSetBasicInfoInsufficientAccess(t *testing.T) {
-	var info FILE_BASIC_INFO
+	var info fileBasicInfo
 	info.FileAttributes = windows.FILE_ATTRIBUTE_READONLY
 	// handle 0 → ERROR_INVALID_HANDLE, same error surface as ACCESS_DENIED.
 	err := setBasicInfo(0, &info)
@@ -728,7 +730,7 @@ func TestWriteADSReadOnlyFile(t *testing.T) {
 	if err := windows.SetFileAttributes(namePtr, attrs|windows.FILE_ATTRIBUTE_READONLY); err != nil {
 		t.Fatal(err)
 	}
-	defer windows.SetFileAttributes(namePtr, attrs) // restore
+	defer func() { _ = windows.SetFileAttributes(namePtr, attrs) }() // restore
 
 	st := newTestState(filesystemCapabilities{supportsXAttrs: true})
 	// Writing ADS to a read-only file should fail. reportErr is called
@@ -761,7 +763,7 @@ func TestApplyMetaPreservesContentOnMetadataFailure(t *testing.T) {
 	namePtr, _ := windows.UTF16PtrFromString(f)
 	attrs, _ := windows.GetFileAttributes(namePtr)
 	_ = windows.SetFileAttributes(namePtr, attrs|windows.FILE_ATTRIBUTE_READONLY)
-	defer windows.SetFileAttributes(namePtr, attrs)
+	defer func() { _ = windows.SetFileAttributes(namePtr, attrs) }()
 
 	// Open the file for reading only (no write attributes). applyMeta needs
 	// FILE_WRITE_ATTRIBUTES for SetFileTime/SetFileInformationByHandle.
@@ -816,7 +818,7 @@ func TestApplyMetaReadOnlyFileNoPanic(t *testing.T) {
 	namePtr, _ := windows.UTF16PtrFromString(f)
 	attrs, _ := windows.GetFileAttributes(namePtr)
 	_ = windows.SetFileAttributes(namePtr, attrs|windows.FILE_ATTRIBUTE_READONLY)
-	defer windows.SetFileAttributes(namePtr, attrs)
+	defer func() { _ = windows.SetFileAttributes(namePtr, attrs) }()
 
 	// On Windows, os.OpenFile(f, os.O_RDWR, 0) fails with ACCESS_DENIED on a
 	// read-only file. Use CreateFile with FILE_GENERIC_WRITE which respects
@@ -835,7 +837,7 @@ func TestApplyMetaReadOnlyFileNoPanic(t *testing.T) {
 		// Skip the test on this configuration.
 		t.Skipf("cannot open read-only file with write access: %v", err)
 	}
-	defer windows.CloseHandle(h)
+	defer func() { _ = windows.CloseHandle(h) }()
 	file := os.NewFile(uintptr(h), f)
 
 	// Build xattrs for the ACL+ADS paths (not used directly  -  applyMeta
@@ -913,7 +915,9 @@ func TestApplyMetaFullMetadata(t *testing.T) {
 		t.Fatal(err)
 	}
 	name := f.Name()
-	f.Close()
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
 
 	// Build a valid Windows ACL payload.
 	winACLs, err := cbor.Marshal([]fswire.WinACL{
@@ -982,7 +986,7 @@ func TestPrepareRestoreProcessIdempotent(t *testing.T) {
 func TestSetBasicInfoZeroStruct(t *testing.T) {
 	// setBasicInfo is called with &info which is always non-nil in the
 	// current code. Verify a zero-value struct passes without obvious issues.
-	var info FILE_BASIC_INFO
+	var info fileBasicInfo
 	// We pass 0 (INVALID_HANDLE_VALUE) which SetFileInformationByHandle
 	// will reject with ERROR_INVALID_HANDLE. The error is returned, no panic.
 	err := setBasicInfo(0, &info)

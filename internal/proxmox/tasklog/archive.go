@@ -5,6 +5,7 @@ package tasklog
 import (
 	"bufio"
 	"compress/gzip"
+	"context"
 	"fmt"
 	"io"
 	"os"
@@ -82,7 +83,7 @@ func cacheFinishedTask(task proxmox.Task) {
 	finishedTaskCache[task.UPID] = task
 }
 
-func GetTaskByUPID(upid string) (proxmox.Task, error) {
+func GetTaskByUPID(ctx context.Context, upid string) (proxmox.Task, error) {
 	if task, ok := cachedFinishedTask(upid); ok {
 		return task, nil
 	}
@@ -92,7 +93,7 @@ func GetTaskByUPID(upid string) (proxmox.Task, error) {
 		return proxmox.Task{}, fmt.Errorf("tasklog: parse upid: %w", err)
 	}
 
-	active, err := workerIsActive(parsed)
+	active, err := workerIsActive(ctx, parsed)
 	if err != nil {
 		return proxmox.Task{}, err
 	}

@@ -72,15 +72,12 @@ func ParseS3Url(raw string) (*S3Url, error) {
 			isVirtualHost = true
 			bucketFromHost = potentialBucket
 			s3.Endpoint = remainingHost
-		} else {
-
-			if strings.Contains(remainingHost, "amazonaws.com") ||
-				strings.Contains(remainingHost, "s3.") ||
-				strings.HasPrefix(remainingHost, "s3-") {
-				isVirtualHost = true
-				bucketFromHost = potentialBucket
-				s3.Endpoint = remainingHost
-			}
+		} else if strings.Contains(remainingHost, "amazonaws.com") ||
+			strings.Contains(remainingHost, "s3.") ||
+			strings.HasPrefix(remainingHost, "s3-") {
+			isVirtualHost = true
+			bucketFromHost = potentialBucket
+			s3.Endpoint = remainingHost
 		}
 	}
 

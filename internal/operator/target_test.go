@@ -22,13 +22,11 @@ func TestTargetTrackerReconcilesPVCsAndChecksStatus(t *testing.T) {
 
 	cs := fake.NewSimpleClientset(
 		&corev1.PersistentVolumeClaim{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      "pg-data",
-				Namespace: "prod",
-				Annotations: map[string]string{
-					BackupAnnotation:              "true",
-					VolumeSnapshotClassAnnotation: "csi-ebs",
-				},
+			Name:      "pg-data",
+			Namespace: "prod",
+			Annotations: map[string]string{
+				BackupAnnotation:              "true",
+				VolumeSnapshotClassAnnotation: "csi-ebs",
 			},
 			Spec: corev1.PersistentVolumeClaimSpec{
 				AccessModes:      []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
@@ -44,33 +42,27 @@ func TestTargetTrackerReconcilesPVCsAndChecksStatus(t *testing.T) {
 			},
 		},
 		&corev1.PersistentVolumeClaim{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:        "rwop-data",
-				Namespace:   "prod",
-				Annotations: map[string]string{BackupAnnotation: "true"},
-			},
+			Name:        "rwop-data",
+			Namespace:   "prod",
+			Annotations: map[string]string{BackupAnnotation: "true"},
 			Spec: corev1.PersistentVolumeClaimSpec{
 				AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOncePod},
 			},
 			Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound},
 		},
 		&corev1.PersistentVolumeClaim{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:        "shared-rwx",
-				Namespace:   "media",
-				Annotations: map[string]string{BackupAnnotation: "true"},
-			},
+			Name:        "shared-rwx",
+			Namespace:   "media",
+			Annotations: map[string]string{BackupAnnotation: "true"},
 			Spec: corev1.PersistentVolumeClaimSpec{
 				AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteMany},
 			},
 			Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound},
 		},
 		&corev1.PersistentVolumeClaim{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:        "raw-block",
-				Namespace:   "prod",
-				Annotations: map[string]string{BackupAnnotation: "true"},
-			},
+			Name:        "raw-block",
+			Namespace:   "prod",
+			Annotations: map[string]string{BackupAnnotation: "true"},
 			Spec: corev1.PersistentVolumeClaimSpec{
 				AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
 				VolumeMode:  &blockMode,
@@ -78,24 +70,20 @@ func TestTargetTrackerReconcilesPVCsAndChecksStatus(t *testing.T) {
 			Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound},
 		},
 		&corev1.PersistentVolumeClaim{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:        "pending-pvc",
-				Namespace:   "prod",
-				Annotations: map[string]string{BackupAnnotation: "true"},
-			},
+			Name:        "pending-pvc",
+			Namespace:   "prod",
+			Annotations: map[string]string{BackupAnnotation: "true"},
 			Spec: corev1.PersistentVolumeClaimSpec{
 				AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
 			},
 			Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimPending},
 		},
 		&corev1.PersistentVolumeClaim{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:        "pbs-pvc-temp",
-				Namespace:   "prod",
-				Labels:      map[string]string{ManagedByLabel: ManagedByValue},
-				Annotations: map[string]string{BackupAnnotation: "true"},
-			},
-			Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound},
+			Name:        "pbs-pvc-temp",
+			Namespace:   "prod",
+			Labels:      map[string]string{ManagedByLabel: ManagedByValue},
+			Annotations: map[string]string{BackupAnnotation: "true"},
+			Status:      corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound},
 		},
 	)
 
@@ -180,7 +168,7 @@ func TestTargetTrackerReconcilesPVCsAndChecksStatus(t *testing.T) {
 	}
 	tracker.enqueueObj(cache.DeletedFinalStateUnknown{
 		Key: "media/shared-rwx",
-		Obj: &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Namespace: "media", Name: "shared-rwx"}},
+		Obj: &corev1.PersistentVolumeClaim{Namespace: "media", Name: "shared-rwx"},
 	})
 
 	deadline = time.Now().Add(3 * time.Second)

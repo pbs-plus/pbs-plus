@@ -25,7 +25,12 @@ import (
 	"github.com/pbs-plus/pbs-plus/internal/validate"
 )
 
-const mountSettleAttempts = 30
+const (
+	mountSettleAttempts  = 30
+	journalOutputTimeout = 5 * time.Second
+	controlDialTimeout   = 10 * time.Second
+	monitorDialTimeout   = 5 * time.Second
+)
 
 func openTask(ctx context.Context, upid, workerType, wid string) (*tasklog.WorkerTask, error) {
 	var (
@@ -155,7 +160,7 @@ func initSession(ctx context.Context, task *tasklog.WorkerTask, in jobs.Snapshot
 		return Session{}, fmt.Errorf("group %s/%s already has an active init mount at %s", in.BackupType, in.BackupID, existing.MountPoint)
 	}
 
-	dsInfo, err := cli.GetDatastoreInfo(in.Datastore)
+	dsInfo, err := cli.GetDatastoreInfoContext(ctx, in.Datastore)
 	if err != nil {
 		return Session{}, err
 	}
@@ -278,7 +283,7 @@ func mountSession(ctx context.Context, task *tasklog.WorkerTask, in jobs.Snapsho
 		return Session{}, err
 	}
 
-	dsInfo, err := cli.GetDatastoreInfo(in.Datastore)
+	dsInfo, err := cli.GetDatastoreInfoContext(ctx, in.Datastore)
 	if err != nil {
 		return Session{}, err
 	}
@@ -384,12 +389,12 @@ func startSession(ctx context.Context, session Session, mountPoint string, manag
 		log.Error(err, "")
 	}
 	if IsMounted(mountPoint) {
-		if err := UnmountPath(mountPoint); err != nil {
+		if err := UnmountPath(ctx, mountPoint); err != nil {
 			log.Error(err, "")
 		}
 	}
-	if err := os.RemoveAll(mountPoint); err != nil && !os.IsNotExist(err) {
-		log.Error(err, "")
+	if err := RemoveUnmounted(mountPoint); err != nil && !os.IsNotExist(err) {
+		return Session{}, fmt.Errorf("remove mount-point %s: %w", mountPoint, err)
 	}
 	if err := os.MkdirAll(mountPoint, 0o755); err != nil {
 		return Session{}, fmt.Errorf("failed to create mount-point: %w", err)
@@ -417,14 +422,16 @@ func startSession(ctx context.Context, session Session, mountPoint string, manag
 	}
 
 	_ = systemd.StopMountService(context.WithoutCancel(ctx), serviceName)
-	logMountServiceOutput(serviceName)
+	logMountServiceOutput(ctx, serviceName)
 	cleanupMountPoint(mountPoint, managed)
 	return Session{}, errors.New("mount failed")
 }
 
 // logMountServiceOutput surfaces why a mount service or process failed.
-func logMountServiceOutput(serviceName string) {
-	if out, err := exec.Command("journalctl", "-u", serviceName, "--no-pager", "-n", "60").CombinedOutput(); err == nil && strings.Contains(string(out), serviceName) {
+func logMountServiceOutput(ctx context.Context, serviceName string) {
+	jctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), journalOutputTimeout)
+	defer cancel()
+	if out, err := exec.CommandContext(jctx, "journalctl", "-u", serviceName, "--no-pager", "-n", "60").CombinedOutput(); err == nil && strings.Contains(string(out), serviceName) {
 		log.Error(errors.New(string(out)), "mount service journal for "+serviceName)
 		return
 	}
@@ -443,7 +450,7 @@ func validatePath(mountPoint, base string) error {
 
 func cleanupMountPoint(mountPoint string, managed bool) {
 	if managed {
-		if err := os.RemoveAll(mountPoint); err != nil && !os.IsNotExist(err) {
+		if err := RemoveUnmounted(mountPoint); err != nil && !os.IsNotExist(err) {
 			log.Error(err, "")
 		}
 	}
@@ -462,7 +469,9 @@ func runUnmount(ctx context.Context, in jobs.SnapshotUnmountInput) error {
 
 	runErr := unmountSession(ctx, task, session, in)
 	if session.Outpost != "" {
-		runErr = unmountOutpostSession(ctx, task, session, in)
+		if err := unmountOutpostSession(ctx, task, session, in); err != nil && runErr == nil {
+			runErr = err
+		}
 	}
 	if runErr != nil {
 		task.CloseErr(runErr)
@@ -517,9 +526,11 @@ func resolveSession(in jobs.SnapshotUnmountInput) (Session, string, error) {
 
 func unmountSession(ctx context.Context, task *tasklog.WorkerTask, session Session, in jobs.SnapshotUnmountInput) error {
 	if session.Profile != "" && in.Reason == "" {
-		RecordProfileSkip(session)
+		RecordProfileSkip(context.WithoutCancel(ctx), session)
 	}
-	task.LogString("unmounting " + session.MountPoint)
+	if task != nil {
+		task.LogString("unmounting " + session.MountPoint)
+	}
 
 	if session.Outpost != "" && session.ShareName != "" {
 		detachSessionPaths(session)
@@ -532,12 +543,12 @@ func unmountSession(ctx context.Context, task *tasklog.WorkerTask, session Sessi
 		}
 	}
 	if IsMounted(session.MountPoint) {
-		if err := UnmountPath(session.MountPoint); err != nil {
+		if err := UnmountPath(ctx, session.MountPoint); err != nil {
 			log.Error(err, "")
 		}
 	}
-	if err := os.RemoveAll(session.MountPoint); err != nil && !os.IsNotExist(err) {
-		log.Error(err, "")
+	if err := RemoveUnmounted(session.MountPoint); err != nil && !os.IsNotExist(err) {
+		return err
 	}
 	RemoveEmptyDirsToBase(filepath.Dir(session.MountPoint), filepath.Join(conf.RestoreMountBasePath, session.Datastore))
 	if session.ServiceKey == "" {
@@ -545,8 +556,10 @@ func unmountSession(ctx context.Context, task *tasklog.WorkerTask, session Sessi
 	}
 	if session.Mode == ModeRW && !in.Force {
 		removeSessionSockets(session)
-		task.LogString("uncommitted changes preserved in " + session.OverlayDir)
-		task.LogString("remount read-write to restore them, or unmount with force to discard")
+		if task != nil {
+			task.LogString("uncommitted changes preserved in " + session.OverlayDir)
+			task.LogString("remount read-write to restore them, or unmount with force to discard")
+		}
 		return nil
 	}
 	cleanupSessionFiles(session)
@@ -599,7 +612,8 @@ func resolveCommitSession(in jobs.SnapshotCommitInput) (Session, error) {
 }
 
 func commitSession(ctx context.Context, task *tasklog.WorkerTask, session Session) error {
-	conn, err := net.DialTimeout("unix", session.SocketPath, 10*time.Second)
+	dialer := &net.Dialer{Timeout: controlDialTimeout}
+	conn, err := dialer.DialContext(ctx, "unix", session.SocketPath)
 	if err != nil {
 		return fmt.Errorf("connect mount control socket: %w", err)
 	}
@@ -646,7 +660,7 @@ func streamCommitProgress(ctx context.Context, task *tasklog.WorkerTask, session
 
 	watcherDone := make(chan error, 1)
 	go func() {
-		watcherDone <- watchMonitor(monitorPath, task)
+		watcherDone <- watchMonitor(ctx, monitorPath, task)
 	}()
 
 	select {
@@ -657,9 +671,10 @@ func streamCommitProgress(ctx context.Context, task *tasklog.WorkerTask, session
 	}
 }
 
-func watchMonitor(monitorPath string, task *tasklog.WorkerTask) error {
+func watchMonitor(ctx context.Context, monitorPath string, task *tasklog.WorkerTask) error {
+	dialer := &net.Dialer{Timeout: monitorDialTimeout}
 	for range 5 {
-		conn, err := net.DialTimeout("unix", monitorPath, 5*time.Second)
+		conn, err := dialer.DialContext(ctx, "unix", monitorPath)
 		if err != nil {
 			time.Sleep(500 * time.Millisecond)
 			continue
@@ -668,7 +683,7 @@ func watchMonitor(monitorPath string, task *tasklog.WorkerTask) error {
 		if err := conn.Close(); err != nil {
 			log.Error(err, "")
 		}
-		if result != errMonitorIdle {
+		if !errors.Is(result, errMonitorIdle) {
 			return result
 		}
 		time.Sleep(500 * time.Millisecond)

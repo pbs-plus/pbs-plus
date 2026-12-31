@@ -49,7 +49,7 @@ func TestZipChildlessVirtualDirReaddir(t *testing.T) {
 	if fs.zipIsVirtualDir("/data") {
 		t.Fatal("zipIsVirtualDir(/data) = true, want false")
 	}
-	if _, err, virt := fs.zipAttr("/data/empty"); !virt || err != nil {
+	if _, virt, err := fs.zipAttr("/data/empty"); !virt || err != nil {
 		t.Fatalf("zipAttr(/data/empty) = err=%v virt=%v; want virtual dir", err, virt)
 	}
 

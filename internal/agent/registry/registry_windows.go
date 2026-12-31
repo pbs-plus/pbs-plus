@@ -5,6 +5,7 @@ package registry
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -41,19 +42,19 @@ func ensureInitialized() error {
 		legacySecretFilePath = filepath.Join(serviceDataDir, "secrets.json")
 		legacyKeyFilePath = filepath.Join(serviceDataDir, "master.key")
 
-		_ = migrateFromFileSecretsToRegistry()
+		migrateFromFileSecretsToRegistry()
 	})
 	return initErr
 }
 
-func migrateFromFileSecretsToRegistry() error {
+func migrateFromFileSecretsToRegistry() {
 	data, err := os.ReadFile(legacySecretFilePath)
 	if err != nil {
-		return nil
+		return
 	}
 	var legacySecrets map[string]string
 	if err := json.Unmarshal(data, &legacySecrets); err != nil {
-		return nil
+		return
 	}
 
 	failed := 0
@@ -90,7 +91,6 @@ func migrateFromFileSecretsToRegistry() error {
 	} else {
 		log.Error(fmt.Errorf("migration: %d entries failed to migrate", failed), "legacy secrets not removed")
 	}
-	return nil
 }
 
 func writeSecretDPAPIToRegistry(path, key, plaintext string) error {
@@ -103,7 +103,7 @@ func writeSecretDPAPIToRegistry(path, key, plaintext string) error {
 	if err != nil {
 		return fmt.Errorf("failed opening registry key: %w", err)
 	}
-	defer baseKey.Close()
+	defer func() { _ = baseKey.Close() }()
 
 	return baseKey.SetStringValue(key, enc)
 }
@@ -115,13 +115,19 @@ func GetEntry(path string, key string, isSecret bool) (*RegistryEntry, error) {
 
 	baseKey, err := registry.OpenKey(registry.LOCAL_MACHINE, path, registry.QUERY_VALUE)
 	if err != nil {
+		if errors.Is(err, registry.ErrNotExist) {
+			return nil, fmt.Errorf("GetEntry error: path %w: %w", ErrNotFound, err)
+		}
 		return nil, fmt.Errorf("GetEntry error: %w", err)
 	}
-	defer baseKey.Close()
+	defer func() { _ = baseKey.Close() }()
 
 	val, valType, err := baseKey.GetStringValue(key)
 	if err != nil {
-		return nil, fmt.Errorf("GetEntry error: key not found")
+		if errors.Is(err, registry.ErrNotExist) {
+			return nil, fmt.Errorf("GetEntry error: key %w: %w", ErrNotFound, err)
+		}
+		return nil, fmt.Errorf("GetEntry error: %w", err)
 	}
 
 	if isSecret {
@@ -185,7 +191,7 @@ func CreateEntry(entry *RegistryEntry) error {
 	if err != nil {
 		return fmt.Errorf("CreateEntry error: %w", err)
 	}
-	defer baseKey.Close()
+	defer func() { _ = baseKey.Close() }()
 
 	return baseKey.SetStringValue(entry.Key, value)
 }
@@ -205,7 +211,7 @@ func UpsertEntry(entry *RegistryEntry) error {
 	if err != nil {
 		return fmt.Errorf("UpsertEntry error: %w", err)
 	}
-	defer baseKey.Close()
+	defer func() { _ = baseKey.Close() }()
 
 	return baseKey.SetStringValue(entry.Key, value)
 }
@@ -219,7 +225,7 @@ func DeleteEntry(path string, key string) error {
 	if err != nil {
 		return nil
 	}
-	defer baseKey.Close()
+	defer func() { _ = baseKey.Close() }()
 
 	return baseKey.DeleteValue(key)
 }

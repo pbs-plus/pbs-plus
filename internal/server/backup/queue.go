@@ -20,24 +20,20 @@ func backupQueue(app *application.Runtime, job coredb.Backup) jobrun.Queue {
 		JobID:      job.ID,
 		WorkerType: "backup",
 		WorkerID:   func() (string, error) { return backupWorkerID(job) },
-		Record: func(executionID string, queued *tasklog.QueuedTask, end int64) error {
-			return updateBackupStatus(false, 0, job, proxmox.Task{UPID: queued.UPID()}, executionID, queued.Task.StartTime, end, app)
+		Record: func(ctx context.Context, executionID string, queued *tasklog.QueuedTask, end int64) error {
+			return updateBackupStatus(ctx, false, 0, job, proxmox.Task{UPID: queued.UPID()}, executionID, queued.Task.StartTime, end, app)
 		},
 	}
 }
 
 // PrepareQueue mints the queued task at submit time so a slot-waiting job is
 // visible (log, history, stoppable); the workflow's NewQueuedTask attaches by key.
-func PrepareQueue(app *application.Runtime, job coredb.Backup, web bool) error {
-	ctx := app.Ctx
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	return backupQueue(app, job).Prepare(ctx, web)
+func PrepareQueue(ctx context.Context, app *application.Runtime, job coredb.Backup, web bool) error {
+	return backupQueue(app, job).Prepare(context.WithoutCancel(ctx), web)
 }
 
 // CancelQueued stops a queued job: pre-claim it closes the task as canceled
 // (JobStatusCanceled, retry counter untouched); claimed ones finalize normally.
-func CancelQueued(app *application.Runtime, job coredb.Backup) error {
-	return backupQueue(app, job).Cancel(context.Background())
+func CancelQueued(ctx context.Context, app *application.Runtime, job coredb.Backup) error {
+	return backupQueue(app, job).Cancel(context.WithoutCancel(ctx))
 }

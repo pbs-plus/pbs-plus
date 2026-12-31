@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -96,7 +97,7 @@ func decodeComposePaths(values []string) ([]string, error) {
 	seen := make(map[string]struct{}, len(values))
 	var paths []string
 	for _, joined := range values {
-		for _, raw := range strings.Split(joined, ",") {
+		for raw := range strings.SplitSeq(joined, ",") {
 			raw = strings.TrimSpace(raw)
 			if raw == "" {
 				continue
@@ -112,10 +113,8 @@ func decodeComposePaths(values []string) ([]string, error) {
 			if len(p) > maxComposePathBytes {
 				return nil, fmt.Errorf("selected path is too long")
 			}
-			for _, seg := range strings.Split(p, "/") {
-				if seg == ".." {
-					return nil, fmt.Errorf("parent traversal is not allowed")
-				}
+			if slices.Contains(strings.Split(p, "/"), "..") {
+				return nil, fmt.Errorf("parent traversal is not allowed")
 			}
 			if _, dup := seen[p]; dup {
 				continue

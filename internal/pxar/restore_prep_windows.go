@@ -26,7 +26,11 @@ func prepareRestoreProcess() {
 
 			return
 		}
-		defer token.Close()
+		defer func() {
+			if err := token.Close(); err != nil {
+				log.Error(err, "")
+			}
+		}()
 
 		var missing []string
 		for _, name := range []string{

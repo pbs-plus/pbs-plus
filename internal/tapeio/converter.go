@@ -12,7 +12,7 @@ import (
 	"github.com/pbs-plus/pxar/transfer"
 
 	mtf "github.com/pbs-plus/go-mtf"
-	_ "github.com/pbs-plus/go-mtf/besetmap"
+	_ "github.com/pbs-plus/go-mtf/besetmap" //nolint:revive
 )
 
 var errSnapshotDone = errors.New("selected snapshot processed")

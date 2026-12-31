@@ -56,13 +56,13 @@ func runWorkflow(w *jobs.WorkflowContext, app *application.Runtime, job coredb.R
 		logger:        log.WithScope(log.Scope{JobID: job.ID}),
 		executionID:   w.Execution.ID,
 	}
-	defer b.cleanup()
-	queued, err := jobrun.Begin(w, job.ID, "reader", restoreWorkerID(job), input.Web)
+	defer b.cleanup(w.Context)
+	queued, err := jobrun.Begin(w.Context, w, job.ID, "reader", restoreWorkerID(job), input.Web)
 	if err != nil {
 		return fmt.Errorf("creating queued restore task: %w", err)
 	}
 
-	if err := jobrun.IgnoreFinalized(updateRestoreStatus(false, 0, job, proxmox.Task{UPID: queued.UPID()}, b.executionID, app)); err != nil {
+	if err := jobrun.IgnoreFinalized(updateRestoreStatus(w.Context, false, 0, job, proxmox.Task{UPID: queued.UPID()}, b.executionID, app)); err != nil {
 		b.logger.Error(err, "failed to assign queued task to restore job")
 	}
 
@@ -90,7 +90,7 @@ func runWorkflow(w *jobs.WorkflowContext, app *application.Runtime, job coredb.R
 	}
 	b.upid = startRes.UPID
 	queued.Close()
-	if err := updateRestoreStatus(false, 0, job, proxmox.Task{UPID: startRes.UPID}, b.executionID, app); err != nil {
+	if err := updateRestoreStatus(w.Context, false, 0, job, proxmox.Task{UPID: startRes.UPID}, b.executionID, app); err != nil {
 		b.logger.Error(err, "failed to assign restore task to job", "upid", startRes.UPID)
 	}
 
@@ -112,9 +112,9 @@ func runWorkflow(w *jobs.WorkflowContext, app *application.Runtime, job coredb.R
 	}
 	b.errCount.Store(runRes.ErrCount)
 
-	return w.Step("finalize", func(context.Context) error {
+	return w.Step("finalize", func(ctx context.Context) error {
 		_ = b.ensureTask(nil)
-		b.finalizeSuccess()
+		b.finalizeSuccess(ctx)
 		return nil
 	})
 }
@@ -134,9 +134,9 @@ func (b *restoreJob) ensureTask(bind func(*RestoreTask)) error {
 
 func (b *restoreJob) finalizeFailed(w jobrun.Workflow, runErr error) error {
 	return jobrun.FinalizeFailed(w, runErr, jobrun.Failure{
-		Finalize: func(context.Context, error) error {
+		Finalize: func(ctx context.Context, _ error) error {
 			_ = b.ensureTask(nil)
-			b.finalizeFailure(runErr)
+			b.finalizeFailure(ctx, runErr)
 			return nil
 		},
 		Skipped: b.createOK,

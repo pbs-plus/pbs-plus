@@ -22,10 +22,10 @@ import (
 )
 
 // TokenAuthIDHeader carries the verified PBS API token identity to provisioning handlers.
-const TokenAuthIDHeader = "X-PBS-Authenticated-Token"
+const TokenAuthIDHeader = "X-PBS-Authenticated-Token" //nolint:gosec
 
 // TokenUserHeader carries the PBS ticket userid to provisioning handlers authenticated by cookie.
-const TokenUserHeader = "X-PBS-Authenticated-User"
+const TokenUserHeader = "X-PBS-Authenticated-User" //nolint:gosec
 
 const tokenVerifyTTL = time.Minute
 
@@ -231,7 +231,7 @@ func ticketUser(r *http.Request) string {
 	if !ok {
 		return ""
 	}
-	left, _, _, err := splitPBS(value)
+	left, _, err := splitPBS(value)
 	if err != nil {
 		return ""
 	}

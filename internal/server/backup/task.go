@@ -15,7 +15,7 @@ import (
 )
 
 func backupWorkerID(job coredb.Backup) (string, error) {
-	backupID, err := getBackupId(job)
+	backupID, err := getBackupID(job)
 	if err != nil {
 		return "", err
 	}

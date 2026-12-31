@@ -1,6 +1,6 @@
 //go:build !windows
 
-package sync
+package jobsync
 
 import (
 	"bufio"
@@ -46,7 +46,7 @@ func driveRoot(drive string) string {
 func CheckDriveStatus(drive string, subpath string) (TargetStatus, error) {
 	fullPath := filepath.Join(driveRoot(drive), subpath)
 	if err := allowedroots.Check(fullPath); err != nil {
-		return TargetStatus{IsReachable: false, Message: err.Error()}, nil
+		return TargetStatus{IsReachable: false, Message: err.Error()}, nil //nolint:nilerr
 	}
 
 	locked, err := isVolumeLocked(fullPath)

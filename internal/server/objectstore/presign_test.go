@@ -30,7 +30,7 @@ func TestPresignedURLRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	response := serve(t, handler, httptest.NewRequest(http.MethodGet, signed, nil))
+	response := serve(t, handler, httptest.NewRequestWithContext(t.Context(), http.MethodGet, signed, nil))
 	mustStatus(t, response, http.StatusOK)
 	body, _ := io.ReadAll(response.Body)
 	if string(body) != "orders-dump" {
@@ -41,7 +41,7 @@ func TestPresignedURLRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mustStatus(t, serve(t, handler, httptest.NewRequest(http.MethodHead, head, nil)), http.StatusOK)
+	mustStatus(t, serve(t, handler, httptest.NewRequestWithContext(t.Context(), http.MethodHead, head, nil)), http.StatusOK)
 
 	if strings.Contains(signed, secret) {
 		t.Fatal("presigned URL leaks the presign secret")
@@ -86,7 +86,7 @@ func TestPresignedURLRejectsMisuse(t *testing.T) {
 				handler.now = test.now
 			}
 			t.Cleanup(func() { handler.now = previous })
-			mustStatus(t, serve(t, handler, httptest.NewRequest(test.method, test.target, nil)), test.want)
+			mustStatus(t, serve(t, handler, httptest.NewRequestWithContext(t.Context(), test.method, test.target, nil)), test.want)
 		})
 	}
 
@@ -95,14 +95,14 @@ func TestPresignedURLRejectsMisuse(t *testing.T) {
 		t.Fatal(err)
 	}
 	swapped := strings.Replace(other, "dumps/other.sql.gz", "dumps/orders.sql.gz", 1)
-	mustStatus(t, serve(t, handler, httptest.NewRequest(http.MethodGet, swapped, nil)), http.StatusForbidden)
+	mustStatus(t, serve(t, handler, httptest.NewRequestWithContext(t.Context(), http.MethodGet, swapped, nil)), http.StatusForbidden)
 
 	rotated := handler.Config()
 	rotated.PresignSecret = strings.Repeat("q", minimumPresignSecretLength)
 	if err := handler.Reload(rotated); err != nil {
 		t.Fatal(err)
 	}
-	mustStatus(t, serve(t, handler, httptest.NewRequest(http.MethodGet, signed, nil)), http.StatusForbidden)
+	mustStatus(t, serve(t, handler, httptest.NewRequestWithContext(t.Context(), http.MethodGet, signed, nil)), http.StatusForbidden)
 }
 
 func TestPresignURLRejectsInvalidRequests(t *testing.T) {

@@ -1,7 +1,6 @@
 package outpost
 
 import (
-	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -45,7 +44,7 @@ func (s *simFileInfo) Sys() any {
 	} else {
 		st.Mode = syscall.S_IFREG | 0o644
 	}
-	st.Size = s.FileInfo.Size()
+	st.Size = s.Size()
 	st.Ino = s.ino
 	return st
 }
@@ -136,10 +135,14 @@ func mountLookup(t *testing.T, inst *nfsInstance, share string) *nfsc.Fattr {
 
 func startTestNFSInstance(t *testing.T) *nfsInstance {
 	t.Helper()
-	inst, err := nfsDriver{}.Start(context.Background(), Outpost{Name: "coll", Type: TypeNFS, ListenAddr: "127.0.0.1:0"})
+	inst, err := nfsDriver{}.Start(t.Context(), Outpost{Name: "coll", Type: TypeNFS, ListenAddr: "127.0.0.1:0"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = inst.Stop() })
-	return inst.(*nfsInstance)
+	ninst, ok := inst.(*nfsInstance)
+	if !ok {
+		t.Fatalf("unexpected instance type %T", inst)
+	}
+	return ninst
 }

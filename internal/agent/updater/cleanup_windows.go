@@ -19,7 +19,7 @@ func cleanUp() error {
 		log.Error(err, "failed to connect to Windows SCM")
 		return nil
 	}
-	defer m.Disconnect()
+	defer func() { _ = m.Disconnect() }()
 
 	s, err := m.OpenService(svcName)
 	if err == nil {
@@ -55,8 +55,8 @@ func cleanUp() error {
 				if c == "" {
 					continue
 				}
-				if fi, err := os.Stat(c); err == nil && !fi.IsDir() {
-					_ = os.Remove(c)
+				if fi, err := os.Stat(c); err == nil && !fi.IsDir() { //nolint:gosec
+					_ = os.Remove(c) //nolint:gosec
 				}
 			}
 		}

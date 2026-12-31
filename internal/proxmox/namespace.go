@@ -7,6 +7,8 @@ import (
 	"strings"
 )
 
+var chownBackupUser = ChownBackupUser
+
 func EnsureNamespacePath(datastorePath, namespace string) error {
 	if namespace == "" {
 		return nil
@@ -16,11 +18,21 @@ func EnsureNamespacePath(datastorePath, namespace string) error {
 	fullPath := datastorePath
 
 	for _, ns := range parts {
-		fullPath = filepath.Join(fullPath, "ns", ns)
+		if ns == "" {
+			continue
+		}
+		nsDir := filepath.Join(fullPath, "ns")
+		if err := os.MkdirAll(nsDir, 0o755); err != nil {
+			return fmt.Errorf("create namespace dir %q: %w", nsDir, err)
+		}
+		if err := chownBackupUser(nsDir); err != nil {
+			return fmt.Errorf("chown namespace dir %q: %w", nsDir, err)
+		}
+		fullPath = filepath.Join(nsDir, ns)
 		if err := os.MkdirAll(fullPath, 0o755); err != nil {
 			return fmt.Errorf("create namespace dir %q: %w", fullPath, err)
 		}
-		if err := ChownBackupUser(fullPath); err != nil {
+		if err := chownBackupUser(fullPath); err != nil {
 			return fmt.Errorf("chown namespace dir %q: %w", fullPath, err)
 		}
 	}
@@ -62,7 +74,7 @@ func EnsureGroupPath(datastorePath, namespace, backupType, backupID string) erro
 		if err := os.MkdirAll(cur, 0o755); err != nil {
 			return fmt.Errorf("create backup dir %q: %w", cur, err)
 		}
-		if err := ChownBackupUser(cur); err != nil {
+		if err := chownBackupUser(cur); err != nil {
 			return fmt.Errorf("chown backup dir %q: %w", cur, err)
 		}
 	}

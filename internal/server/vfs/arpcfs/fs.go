@@ -122,7 +122,7 @@ func isIgnoredPath(p string) bool {
 	return false
 }
 
-func NewARPCFS(ctx context.Context, agentManager *arpc.AgentsManager, sessionId string, hostname string, backup coredb.Backup, backupMode string) *ARPCFS {
+func NewARPCFS(ctx context.Context, agentManager *arpc.AgentsManager, sessionID string, hostname string, backup coredb.Backup, backupMode string) *ARPCFS {
 	log.Debug("newARPCFS called",
 
 		"backupMode", backupMode, "backupID", backup.ID, "hostname", hostname)
@@ -162,7 +162,7 @@ func NewARPCFS(ctx context.Context, agentManager *arpc.AgentsManager, sessionId 
 		expandMaxDepth:   backup.ExpandMaxDepth,
 		expandMaxEntries: backup.ExpandMaxEntries,
 		agentManager:     agentManager,
-		sessionId:        sessionId,
+		sessionID:        sessionID,
 		jobLog:           log.WithScope(log.Scope{JobID: backup.ID}),
 	}
 	log.Debug("aRPCFS initialized",
@@ -203,7 +203,7 @@ const SessionGrace = 2 * time.Minute
 
 // SessionConnected reports whether the mount's agent transport is live.
 func (fs *ARPCFS) SessionConnected() bool {
-	_, exists := fs.agentManager.GetStreamPipe(fs.sessionId)
+	_, exists := fs.agentManager.GetStreamPipe(fs.sessionID)
 	return exists
 }
 
@@ -227,7 +227,7 @@ func (fs *ARPCFS) getPipe(ctx context.Context) (*arpc.StreamPipe, error) {
 	primaryUpCount := 0
 
 	for {
-		session, exists := fs.agentManager.GetStreamPipe(fs.sessionId)
+		session, exists := fs.agentManager.GetStreamPipe(fs.sessionID)
 		if exists {
 			fs.sessionRestored()
 			return session, nil
@@ -269,7 +269,7 @@ func (fs *ARPCFS) Open(ctx context.Context, filename string) (*ARPCFile, error) 
 
 func (fs *ARPCFS) OpenFile(ctx context.Context, filename string, flag int, perm os.FileMode) (*ARPCFile, error) {
 	if fs.expandArchives {
-		if f, ok := fs.zipOpen(ctx, filename); ok {
+		if f, ok := fs.zipOpen(filename); ok {
 			return f, nil
 		}
 	}
@@ -325,7 +325,7 @@ func (fs *ARPCFS) Attr(ctx context.Context, filename string, isLookup bool) (fsw
 	pipe, err := fs.getPipe(ctx)
 	if err != nil {
 		if fs.expandArchives {
-			if fi, errno, ok := fs.zipAttr(filename); ok {
+			if fi, ok, errno := fs.zipAttr(filename); ok {
 				return fi, errno
 			}
 		}
@@ -356,7 +356,7 @@ func (fs *ARPCFS) Attr(ctx context.Context, filename string, isLookup bool) (fsw
 		raw, err = pipe.CallData(ctxN, "Attr", &req)
 		if err != nil {
 			if fs.expandArchives {
-				if fi, errno, ok := fs.zipAttr(filename); ok {
+				if fi, ok, errno := fs.zipAttr(filename); ok {
 					return fi, errno
 				}
 			}
@@ -415,7 +415,7 @@ func (fs *ARPCFS) ListXattr(ctx context.Context, filename string) (fswire.AgentF
 		return fswire.AgentFileInfo{}, syscall.ENOTSUP
 	}
 
-	if fi, errno, virt := fs.zipAttr(filename); virt {
+	if fi, virt, errno := fs.zipAttr(filename); virt {
 		if errno != nil {
 			return fswire.AgentFileInfo{}, errno
 		}
@@ -438,7 +438,7 @@ func (fs *ARPCFS) ListXattr(ctx context.Context, filename string) (fswire.AgentF
 
 	rawCached, err := fs.Memcache.Get(cacheKey)
 	if err == nil {
-		req.AclOnly = true
+		req.ACLOnly = true
 		if err := cbor.Unmarshal(rawCached.Value, &fiCached); err != nil {
 			log.Error(err, "failed to decode a cached attribute", "cacheKey", cacheKey)
 		}
@@ -460,7 +460,7 @@ func (fs *ARPCFS) ListXattr(ctx context.Context, filename string) (fswire.AgentF
 		return fswire.AgentFileInfo{}, syscall.ENOTSUP
 	}
 
-	if req.AclOnly {
+	if req.ACLOnly {
 		fi.CreationTime = fiCached.CreationTime
 		fi.LastWriteTime = fiCached.LastWriteTime
 		fi.LastAccessTime = fiCached.LastAccessTime
@@ -561,13 +561,13 @@ func (fs *ARPCFS) ReadDir(ctx context.Context, path string) (DirStream, error) {
 		return DirStream{}, fs.sessionLost(err)
 	}
 
-	var handleId fswire.FileHandleID
+	var handleID fswire.FileHandleID
 	openReq := fswire.OpenFileReq{Path: path}
 	raw, err := pipe.CallData(ctxN, "OpenFile", &openReq)
 	if err != nil {
 		return DirStream{}, fmt.Errorf("readdir open: %w", err)
 	}
-	err = cbor.Unmarshal(raw, &handleId)
+	err = cbor.Unmarshal(raw, &handleID)
 	if err != nil {
 		return DirStream{}, fmt.Errorf("readdir decode: %w", err)
 	}
@@ -577,7 +577,7 @@ func (fs *ARPCFS) ReadDir(ctx context.Context, path string) (DirStream, error) {
 	}
 	log.Debug("readDir opened directory",
 
-		"handleId", handleId, "path", path)
+		"handleId", handleID, "path", path)
 
 	decOpts := cbor.DecOptions{
 		MaxArrayElements: math.MaxInt32,
@@ -594,7 +594,7 @@ func (fs *ARPCFS) ReadDir(ctx context.Context, path string) (DirStream, error) {
 	return DirStream{
 		fs:       fs,
 		path:     path,
-		handleId: handleId,
+		handleID: handleID,
 		lastResp: fswire.ReadDirEntries{},
 		cborDec:  defaultDec,
 	}, nil
@@ -621,7 +621,7 @@ func (fs *ARPCFS) Unmount(ctx context.Context) error {
 	}
 	fs.zipShutdown(ctx)
 	if fs.agentManager != nil {
-		if pipe, exists := fs.agentManager.GetStreamPipe(fs.sessionId); exists && pipe != nil {
+		if pipe, exists := fs.agentManager.GetStreamPipe(fs.sessionID); exists && pipe != nil {
 			pipe.Close()
 		}
 	}
@@ -640,7 +640,7 @@ type ARPCFS struct {
 	*vfs.VFSBase
 
 	agentManager *arpc.AgentsManager
-	sessionId    string
+	sessionID    string
 	Hostname     string
 	backupMode   string
 

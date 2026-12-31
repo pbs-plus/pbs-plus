@@ -77,7 +77,7 @@ func Run(appCtx, serveCtx context.Context, app *application.Runtime) (*Services,
 	}
 	app.CoreDB.TokenManager = tokenManager
 
-	if err := cleanupStaleMounts(); err != nil {
+	if err := cleanupStaleMounts(appCtx); err != nil {
 		log.Error(err, "failed to cleanup stale mounts")
 	}
 	if err := cleanupStaleMountSockets(); err != nil {
@@ -115,7 +115,7 @@ func Run(appCtx, serveCtx context.Context, app *application.Runtime) (*Services,
 		}
 	}()
 
-	engineDB, err := jobdb.Open("")
+	engineDB, err := jobdb.Open("") //nolint:contextcheck
 	if err != nil {
 		return nil, fmt.Errorf("opening workflow engine database: %w", err)
 	}
@@ -220,12 +220,14 @@ func registerWorkflows(engine *jobs.Engine, app *application.Runtime) error {
 	return nil
 }
 
-func cleanupStaleMounts() error {
-	return cleanupStaleMountsIn(conf.AgentMountBasePath, conf.MountLockDir, unmountMountPoint)
+func cleanupStaleMounts(ctx context.Context) error {
+	return cleanupStaleMountsIn(conf.AgentMountBasePath, conf.MountLockDir, func(mountPoint string) error {
+		return unmountMountPoint(ctx, mountPoint)
+	})
 }
 
-func unmountMountPoint(mountPoint string) error {
-	umount := exec.Command("umount", "-lf", mountPoint)
+func unmountMountPoint(ctx context.Context, mountPoint string) error {
+	umount := exec.CommandContext(ctx, "umount", "-lf", mountPoint)
 	umount.Env = os.Environ()
 	return umount.Run()
 }

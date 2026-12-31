@@ -3,7 +3,7 @@
 package restoreapi
 
 import (
-	"encoding/json"
+	"context"
 	"errors"
 	"fmt"
 	"net"
@@ -13,7 +13,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/pbs-plus/pbs-plus/internal/server/web/api/digest"
 	"github.com/pbs-plus/pbs-plus/internal/server/web/api/extjs"
 	"github.com/pbs-plus/pbs-plus/internal/server/web/api/notificationapi"
 	"github.com/pbs-plus/pbs-plus/internal/server/web/api/respond"
@@ -67,25 +66,10 @@ func D2DRestoreHandler(app *application.Runtime) http.HandlerFunc {
 
 		flatRestores := extjs.FlattenRestores(allRestores, extjs.LoadActiveJobs(r.Context(), app.Engine, jobs.WorkflowRestore))
 		for i := range flatRestores {
-			flatRestores[i].RecentRuns = extjs.WithStatus(allRestores[i].RecentTasks(extjs.RecentRunCount))
+			flatRestores[i].RecentRuns = extjs.WithStatus(allRestores[i].RecentTasks(r.Context(), extjs.RecentRunCount))
 		}
 
-		digest, err := digest.Calculate(flatRestores)
-		if err != nil {
-			respond.WriteErrorResponse(w, err)
-			return
-		}
-
-		toReturn := map[string]any{
-			"data":    flatRestores,
-			"digest":  digest,
-			"success": true,
-		}
-
-		w.Header().Set("Content-Type", "application/json")
-		if err := json.NewEncoder(w).Encode(toReturn); err != nil {
-			log.Error(err, "")
-		}
+		respond.DigestEnvelope(w, flatRestores)
 	}
 }
 
@@ -110,7 +94,7 @@ func ExtJsRestoreRunHandler(app *application.Runtime) http.HandlerFunc {
 			return
 		}
 
-		failures, err := queueRestores(app, decodedRestoreIDs, r.Method == http.MethodDelete)
+		failures, err := queueRestores(r.Context(), app, decodedRestoreIDs, r.Method == http.MethodDelete)
 		if err != nil {
 			respond.WriteErrorResponse(w, err)
 			return
@@ -123,21 +107,33 @@ func ExtJsRestoreRunHandler(app *application.Runtime) http.HandlerFunc {
 			}
 		}
 
-		w.Header().Set("Content-Type", "application/json")
 		response.Status = http.StatusOK
 		response.Success = len(response.Errors) == 0
 		if !response.Success {
 			response.Status = http.StatusConflict
 			response.Message = strings.Join(messages, "; ")
 		}
-		if err := json.NewEncoder(w).Encode(response); err != nil {
-			log.Error(err, "")
-		}
+		respond.JSON(w, http.StatusOK, response)
 	}
 }
 
-func queueRestores(app *application.Runtime, ids []string, stop bool) (map[string]string, error) {
-	conn, err := net.DialTimeout("unix", conf.JobMutateSocketPath, 10*time.Second)
+const (
+	restoreJobType         = "restore"
+	notificationBatchField = "notification-batch"
+	restoreRPCDialTimeout  = 10 * time.Second
+)
+
+func parseRestoreID(r *http.Request) (string, error) {
+	restoreID := validate.DecodePath(r.PathValue(restoreJobType))
+	if err := validate.ValidateJobID(restoreID); err != nil {
+		return "", err
+	}
+	return restoreID, nil
+}
+
+func queueRestores(ctx context.Context, app *application.Runtime, ids []string, stop bool) (map[string]string, error) {
+	dialer := net.Dialer{Timeout: restoreRPCDialTimeout}
+	conn, err := dialer.DialContext(ctx, "unix", conf.JobMutateSocketPath)
 	if err != nil {
 		log.Error(err, "", "restores", ids)
 		return nil, err
@@ -172,8 +168,8 @@ func queueRestores(app *application.Runtime, ids []string, stop bool) (map[strin
 	return failures, nil
 }
 
-func startCreatedRestore(app *application.Runtime, id string) error {
-	failures, err := queueRestores(app, []string{id}, false)
+func startCreatedRestore(ctx context.Context, app *application.Runtime, id string) error {
+	failures, err := queueRestores(ctx, app, []string{id}, false)
 	if err == nil && failures[id] != "" {
 		err = errors.New(failures[id])
 	}
@@ -183,7 +179,7 @@ func startCreatedRestore(app *application.Runtime, id string) error {
 	if delErr := app.Restore.DeleteRestore(id); delErr != nil {
 		log.Error(delErr, "failed to roll back restore job that could not start", "restoreID", id)
 	}
-	if batchErr := app.CoreDB.RemoveJobFromAllBatches("restore", id); batchErr != nil {
+	if batchErr := app.CoreDB.RemoveJobFromAllBatches(restoreJobType, id); batchErr != nil {
 		log.Error(batchErr, "", "restoreID", id)
 	}
 	return fmt.Errorf("%w: restore job could not be started: %w", respond.ErrConflict, err)
@@ -197,46 +193,32 @@ func ExtJsRestoreHandler(app *application.Runtime) http.HandlerFunc {
 			return
 		}
 
-		w.Header().Set("Content-Type", "application/json")
-
 		err := r.ParseForm()
 		if err != nil {
 			respond.WriteErrorResponse(w, err)
 			return
 		}
 
-		retry, err := strconv.Atoi(r.FormValue("retry"))
+		retry, err := extjs.OptionalInt(r.FormValue("retry"), 0)
 		if err != nil {
-			if r.FormValue("retry") == "" {
-				retry = 0
-			} else {
-				respond.WriteErrorResponse(w, err)
-				return
-			}
+			respond.WriteErrorResponse(w, err)
+			return
 		}
 
-		retryInterval, err := strconv.Atoi(r.FormValue("retry-interval"))
+		retryInterval, err := extjs.OptionalInt(r.FormValue("retry-interval"), 1)
 		if err != nil {
-			if r.FormValue("retry-interval") == "" {
-				retryInterval = 1
-			} else {
-				respond.WriteErrorResponse(w, err)
-				return
-			}
+			respond.WriteErrorResponse(w, err)
+			return
 		}
 
-		mode, err := strconv.Atoi(r.FormValue("mode"))
+		mode, err := extjs.OptionalInt(r.FormValue("mode"), 0)
 		if err != nil {
-			if r.FormValue("mode") == "" {
-				mode = 0
-			} else {
-				respond.WriteErrorResponse(w, err)
-				return
-			}
+			respond.WriteErrorResponse(w, err)
+			return
 		}
 
 		id := r.FormValue("id")
-		if err := validate.ValidateJobId(id); err != nil && id != "" {
+		if err := validate.ValidateJobID(id); err != nil && id != "" {
 			respond.WriteErrorResponse(w, err)
 			return
 		}
@@ -319,10 +301,10 @@ func ExtJsRestoreHandler(app *application.Runtime) http.HandlerFunc {
 			return
 		}
 
-		notificationapi.ApplyJobBatchAssignment(app, "restore", newRestore.ID, r.FormValue("notification-batch"))
+		notificationapi.ApplyJobBatchAssignment(app, restoreJobType, newRestore.ID, r.FormValue(notificationBatchField))
 
 		if run, _ := strconv.ParseBool(r.FormValue("run")); run {
-			if err := startCreatedRestore(app, newRestore.ID); err != nil {
+			if err := startCreatedRestore(r.Context(), app, newRestore.ID); err != nil {
 				respond.WriteErrorResponse(w, err)
 				return
 			}
@@ -331,9 +313,7 @@ func ExtJsRestoreHandler(app *application.Runtime) http.HandlerFunc {
 		response.Status = http.StatusOK
 		response.Success = true
 		response.Data = map[string]string{"id": newRestore.ID}
-		if err := json.NewEncoder(w).Encode(response); err != nil {
-			log.Error(err, "")
-		}
+		respond.JSON(w, http.StatusOK, response)
 	}
 }
 
@@ -345,15 +325,13 @@ func ExtJsRestoreSingleHandler(app *application.Runtime) http.HandlerFunc {
 			return
 		}
 
-		w.Header().Set("Content-Type", "application/json")
+		restoreID, err := parseRestoreID(r)
+		if err != nil {
+			respond.WriteErrorResponse(w, err)
+			return
+		}
 
 		if r.Method == http.MethodPut {
-			restoreID := validate.DecodePath(r.PathValue("restore"))
-			if err := validate.ValidateJobId(restoreID); err != nil {
-				respond.WriteErrorResponse(w, err)
-				return
-			}
-
 			restore, err := app.Restore.GetRestore(restoreID)
 			if err != nil {
 				respond.WriteErrorResponse(w, err)
@@ -539,24 +517,16 @@ func ExtJsRestoreSingleHandler(app *application.Runtime) http.HandlerFunc {
 				return
 			}
 
-			notificationapi.ApplyJobBatchAssignment(app, "restore", restore.ID, r.FormValue("notification-batch"))
+			notificationapi.ApplyJobBatchAssignment(app, restoreJobType, restore.ID, r.FormValue(notificationBatchField))
 
 			response.Status = http.StatusOK
 			response.Success = true
-			if err := json.NewEncoder(w).Encode(response); err != nil {
-				log.Error(err, "")
-			}
+			respond.JSON(w, http.StatusOK, response)
 
 			return
 		}
 
 		if r.Method == http.MethodGet {
-			restoreID := validate.DecodePath(r.PathValue("restore"))
-			if err := validate.ValidateJobId(restoreID); err != nil {
-				respond.WriteErrorResponse(w, err)
-				return
-			}
-
 			restore, err := app.Restore.GetRestore(restoreID)
 			if err != nil {
 				respond.WriteErrorResponse(w, err)
@@ -566,22 +536,14 @@ func ExtJsRestoreSingleHandler(app *application.Runtime) http.HandlerFunc {
 			response.Status = http.StatusOK
 			response.Success = true
 			flat := extjs.FlattenRestoreForEdit(restore)
-			flat["notification-batch"] = notificationapi.GetJobBatchName(app, "restore", restore.ID)
+			flat[notificationBatchField] = notificationapi.GetJobBatchName(app, restoreJobType, restore.ID)
 			response.Data = flat
-			if err := json.NewEncoder(w).Encode(response); err != nil {
-				log.Error(err, "")
-			}
+			respond.JSON(w, http.StatusOK, response)
 
 			return
 		}
 
 		if r.Method == http.MethodDelete {
-			restoreID := validate.DecodePath(r.PathValue("restore"))
-			if err := validate.ValidateJobId(restoreID); err != nil {
-				respond.WriteErrorResponse(w, err)
-				return
-			}
-
 			err := app.Restore.DeleteRestore(restoreID)
 			if err != nil {
 				respond.WriteErrorResponse(w, err)
@@ -590,9 +552,7 @@ func ExtJsRestoreSingleHandler(app *application.Runtime) http.HandlerFunc {
 
 			response.Status = http.StatusOK
 			response.Success = true
-			if err := json.NewEncoder(w).Encode(response); err != nil {
-				log.Error(err, "")
-			}
+			respond.JSON(w, http.StatusOK, response)
 			return
 		}
 	}

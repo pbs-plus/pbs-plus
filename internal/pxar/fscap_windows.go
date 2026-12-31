@@ -16,7 +16,7 @@ func getFilesystemCapabilities(path string) filesystemCapabilities {
 
 	rootPath := filepath.VolumeName(absPath) + string(filepath.Separator)
 
-	cap := filesystemCapabilities{}
+	caps := filesystemCapabilities{}
 
 	rootPathPtr := windows.StringToUTF16Ptr(rootPath)
 	var fsFlags uint32
@@ -34,17 +34,17 @@ func getFilesystemCapabilities(path string) filesystemCapabilities {
 	if err == nil {
 		fs := windows.UTF16ToString(fsName[:])
 
-		cap.supportsACLs = (fsFlags & windows.FILE_PERSISTENT_ACLS) != 0
-		cap.supportsPersistentACLs = cap.supportsACLs
-		cap.supportsXAttrs = true
+		caps.supportsACLs = (fsFlags & windows.FILE_PERSISTENT_ACLS) != 0
+		caps.supportsPersistentACLs = caps.supportsACLs
+		caps.supportsXAttrs = true
 
 		switch fs {
 		case "FAT", "FAT32", "exFAT":
-			cap.supportsACLs = false
-			cap.supportsPersistentACLs = false
-			cap.prefersSequentialOps = true
+			caps.supportsACLs = false
+			caps.supportsPersistentACLs = false
+			caps.prefersSequentialOps = true
 		}
 	}
 
-	return cap
+	return caps
 }

@@ -1,6 +1,6 @@
 //go:build !windows
 
-package sync
+package jobsync
 
 import (
 	"errors"
@@ -17,7 +17,7 @@ func TestStopJobProcessRemovesPidAfterSignal(t *testing.T) {
 	if _, err := exec.LookPath("sleep"); err != nil {
 		t.Skip("sleep not available")
 	}
-	cmd := exec.Command("sleep", "30")
+	cmd := exec.CommandContext(t.Context(), "sleep", "30")
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -35,7 +35,10 @@ func TestStopJobProcessRemovesPidAfterSignal(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
 	select {
-	case <-done:
+	case err := <-done:
+		if err == nil {
+			t.Fatal("sleep exited cleanly, want non-nil error from SIGTERM")
+		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("child did not exit after SIGTERM")
 	}

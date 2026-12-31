@@ -42,8 +42,8 @@ func TestStatelessResetKeyIsStableAcrossRestarts(t *testing.T) {
 	}
 }
 
-func TestNewQuicTransportWithoutSecret(t *testing.T) {
-	transport, err := NewQuicTransport("127.0.0.1:0", nil)
+func TestNewQuicTransportFromPacketConnWithoutSecret(t *testing.T) {
+	transport, err := newTestQuicTransport("127.0.0.1:0", nil)
 	if err != nil {
 		t.Fatalf("bind transport: %v", err)
 	}
@@ -54,8 +54,8 @@ func TestNewQuicTransportWithoutSecret(t *testing.T) {
 	}
 }
 
-func TestNewQuicTransportSetsResetKey(t *testing.T) {
-	transport, err := NewQuicTransport("127.0.0.1:0", []byte("secret"))
+func TestNewQuicTransportFromPacketConnSetsResetKey(t *testing.T) {
+	transport, err := newTestQuicTransport("127.0.0.1:0", []byte("secret"))
 	if err != nil {
 		t.Fatalf("bind transport: %v", err)
 	}
@@ -130,7 +130,7 @@ func TestAgentRecoversFromServerRestart(t *testing.T) {
 	serverTLS := newQuicServerTLS(t)
 	secret := []byte("stable server key material")
 
-	transport, err := NewQuicTransport("127.0.0.1:0", secret)
+	transport, err := newTestQuicTransport("127.0.0.1:0", secret)
 	if err != nil {
 		t.Fatalf("bind transport: %v", err)
 	}
@@ -180,7 +180,7 @@ func TestAgentRecoversFromServerRestart(t *testing.T) {
 		t.Fatalf("close transport: %v", cerr)
 	}
 
-	restarted, err := NewQuicTransport(addr, secret)
+	restarted, err := newTestQuicTransport(addr, secret)
 	if err != nil {
 		t.Fatalf("rebind transport on %s: %v", addr, err)
 	}

@@ -78,7 +78,7 @@ func sortedWalk(embedded fs.FS, root string) ([][]byte, error) {
 	return results, nil
 }
 
-func restoreLegacyFiles() error {
+func restoreLegacyFiles() {
 	var restoredAny bool
 
 	for _, jsPath := range legacyJSPaths {
@@ -120,8 +120,6 @@ func restoreLegacyFiles() error {
 	} else {
 		log.Info("no legacy JavaScript modifications found to clean up")
 	}
-
-	return nil
 }
 
 func writeJSFiles(jsDir string) error {
@@ -201,7 +199,7 @@ func createOriginalBackup(targetPath string, force bool) (string, error) {
 		return "", fmt.Errorf("failed to read file for original backup: %w", err)
 	}
 
-	if err := os.WriteFile(backupPath, content, 0644); err != nil {
+	if err := os.WriteFile(backupPath, content, 0644); err != nil { //nolint:gosec
 		return "", fmt.Errorf("failed to write original backup: %w", err)
 	}
 
@@ -249,7 +247,7 @@ func restoreBackup(targetPath, backupPath string) error {
 		return fmt.Errorf("failed to read backup file: %w", err)
 	}
 
-	if err := os.WriteFile(targetPath, backupContent, 0644); err != nil {
+	if err := os.WriteFile(targetPath, backupContent, 0644); err != nil { //nolint:gosec
 		return fmt.Errorf("failed to restore file: %w", err)
 	}
 	log.Info(fmt.Sprintf("Restored original file %s from backup.", targetPath))
@@ -321,9 +319,7 @@ func ModifyPBSHandlebars(hbsPath, jsDir string) (*HandlebarsHandle, error) {
 		return nil, fmt.Errorf("failed to create backup directory: %w", err)
 	}
 	log.Info("checking for legacy JavaScript modifications to clean up...")
-	if err := restoreLegacyFiles(); err != nil {
-		return nil, fmt.Errorf("failed to restore legacy files: %w", err)
-	}
+	restoreLegacyFiles()
 
 	if err := writeJSFiles(jsDir); err != nil {
 		return nil, fmt.Errorf("failed to write JS files: %w", err)

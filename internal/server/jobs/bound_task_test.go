@@ -44,7 +44,7 @@ func TestEngine_BoundTaskSurvivesRetryAndClosesOnTerminal(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 
-	engine, _ := newTestEngine(t, ctx)
+	engine, _ := newTestEngine(t)
 	task := &fakeQueuedTask{}
 	if err := engine.Register("test.boundtask", func(workflow *WorkflowContext) error {
 		workflow.BindTask(task)
@@ -65,7 +65,7 @@ func TestEngine_BoundTaskSurvivesRetryAndClosesOnTerminal(t *testing.T) {
 		t.Fatal("submission was not created")
 	}
 
-	execution = waitForWorkflowState(t, ctx, engine, execution.ID, jobdb.StateFailed)
+	execution = waitForWorkflowState(ctx, t, engine, execution.ID, jobdb.StateFailed)
 	if execution.Attempt != 3 {
 		t.Fatalf("attempts = %d, want 3", execution.Attempt)
 	}

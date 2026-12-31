@@ -13,24 +13,13 @@ type (
 
 	StatReq struct {
 		Path    string `cbor:"path"`
-		AclOnly bool   `cbor:"acl_only,omitempty"`
-	}
-
-	XAttrReq struct {
-		Path    string `cbor:"path"`
-		Attr    string `cbor:"attr"`
-		AclOnly bool   `cbor:"acl_only,omitempty"`
+		ACLOnly bool   `cbor:"acl_only,omitempty"`
 	}
 
 	FileHandleID uint64
 
 	ReadDirReq struct {
 		HandleID FileHandleID `cbor:"handle_id"`
-	}
-
-	ReadReq struct {
-		HandleID FileHandleID `cbor:"handle_id"`
-		Length   int          `cbor:"length"`
 	}
 
 	ReadAtReq struct {

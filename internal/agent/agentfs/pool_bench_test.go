@@ -17,7 +17,7 @@ func BenchmarkOldPreadBuffer(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for b.Loop() {
-		bp := pool.Get().(*[]byte)
+		bp, _ := pool.Get().(*[]byte)
 		workBuf := *bp
 		reqLen := 2 * readBufSize
 		if len(workBuf) < reqLen {
@@ -27,8 +27,6 @@ func BenchmarkOldPreadBuffer(b *testing.B) {
 		}
 		n := copy(workBuf, sinkBuf)
 		_ = bytes.NewReader(workBuf[:n])
-		if len(*bp) < reqLen {
-		}
 	}
 }
 

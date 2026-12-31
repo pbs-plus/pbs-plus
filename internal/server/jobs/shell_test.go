@@ -1,6 +1,9 @@
 package jobs
 
 import (
+	"os"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"testing"
 )
@@ -31,5 +34,22 @@ func TestScriptOutputStreamsCompleteLines(t *testing.T) {
 	}
 	if got, want := output.String(), "first\nsecond part\r\nlast"; got != want {
 		t.Fatalf("String = %q, want %q", got, want)
+	}
+}
+
+func TestRunShellScriptWithOutputSucceedsWhenBackgroundChildHoldsIO(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires POSIX shell")
+	}
+
+	scriptPath := filepath.Join(t.TempDir(), "bg.sh")
+	script := "#!/bin/sh\nsleep 5 &\nexit 0\n"
+	if err := os.WriteFile(scriptPath, []byte(script), 0o700); err != nil {
+		t.Fatalf("write script: %v", err)
+	}
+
+	_, _, err := RunShellScriptWithOutput(t.Context(), scriptPath, nil, nil)
+	if err != nil {
+		t.Fatalf("RunShellScriptWithOutput returned %v, want nil when script exits 0 and background child holds stdout/stderr", err)
 	}
 }

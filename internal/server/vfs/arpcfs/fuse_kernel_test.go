@@ -46,7 +46,11 @@ func (f *probeFile) Open(context.Context, uint32) (fs.FileHandle, uint32, syscal
 func (f *probeFile) Read(_ context.Context, _ fs.FileHandle, dest []byte, off int64) (fuse.ReadResult, syscall.Errno) {
 	cur := f.inflight.Add(1)
 	defer f.inflight.Add(-1)
-	for m := f.maxInflight.Load(); cur > m && !f.maxInflight.CompareAndSwap(m, cur); m = f.maxInflight.Load() {
+	for {
+		m := f.maxInflight.Load()
+		if cur <= m || f.maxInflight.CompareAndSwap(m, cur) {
+			break
+		}
 	}
 	f.mu.Lock()
 	f.calls++

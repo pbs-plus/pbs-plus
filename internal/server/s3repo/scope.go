@@ -44,6 +44,7 @@ var (
 	ErrEnvironmentNotConfigured = errors.New("environment is not configured on this repository")
 	ErrPublicURLRequired        = errors.New("repository needs public-url to issue reachable restore urls")
 	ErrScopeArchived            = errors.New("backup scope is archived")
+	ErrInvalidInput             = errors.New("invalid input")
 )
 
 // Scope is one database's backup scope: a dedicated bucket backed by one PBS group, and the workload keys for it.
@@ -224,21 +225,21 @@ func validateEnvironments(environments []Environment) error {
 	seen := make(map[string]struct{}, len(environments))
 	for _, e := range environments {
 		if !environmentRe.MatchString(e.Name) {
-			return fmt.Errorf("environment %q: lowercase alphanumerics and dashes, max 32 chars", e.Name)
+			return fmt.Errorf("%w: environment %q: lowercase alphanumerics and dashes, max 32 chars", ErrInvalidInput, e.Name)
 		}
 		if _, dup := seen[e.Name]; dup {
-			return fmt.Errorf("environment %q is configured more than once", e.Name)
+			return fmt.Errorf("%w: environment %q is configured more than once", ErrInvalidInput, e.Name)
 		}
 		seen[e.Name] = struct{}{}
 		if err := validate.ValidateDatastore(e.Datastore); err != nil {
-			return fmt.Errorf("environment %q datastore: %w", e.Name, err)
+			return fmt.Errorf("%w: environment %q datastore: %w", ErrInvalidInput, e.Name, err)
 		}
 		if err := validate.ValidateNamespace(e.Namespace); err != nil {
-			return fmt.Errorf("environment %q namespace: %w", e.Name, err)
+			return fmt.Errorf("%w: environment %q namespace: %w", ErrInvalidInput, e.Name, err)
 		}
 		if e.BackupType != "" {
 			if err := validate.ValidateBackupType(e.BackupType); err != nil {
-				return fmt.Errorf("environment %q backup-type: %w", e.Name, err)
+				return fmt.Errorf("%w: environment %q backup-type: %w", ErrInvalidInput, e.Name, err)
 			}
 		}
 	}
@@ -549,13 +550,13 @@ func RetireExpired(ctx context.Context, repo string, now time.Time) ([]string, e
 func UpsertProvisioner(ctx context.Context, repo string, p Provisioner, actor string) (Repository, error) {
 	p.AuthID = strings.TrimSpace(p.AuthID)
 	if !authIDRe.MatchString(p.AuthID) {
-		return Repository{}, fmt.Errorf("invalid auth id %q", p.AuthID)
+		return Repository{}, fmt.Errorf("%w: invalid auth id %q", ErrInvalidInput, p.AuthID)
 	}
 	p.Environments = slices.Clone(p.Environments)
 	for i, e := range p.Environments {
 		p.Environments[i] = strings.TrimSpace(e)
 		if !environmentRe.MatchString(p.Environments[i]) {
-			return Repository{}, fmt.Errorf("invalid environment %q", p.Environments[i])
+			return Repository{}, fmt.Errorf("%w: invalid environment %q", ErrInvalidInput, p.Environments[i])
 		}
 	}
 	slices.Sort(p.Environments)

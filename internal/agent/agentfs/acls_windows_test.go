@@ -63,7 +63,7 @@ func TestGetWinACLsHandle_ClosedHandle(t *testing.T) {
 	}
 
 	// Close the handle
-	windows.CloseHandle(handle)
+	_ = windows.CloseHandle(handle)
 
 	// Try to use the closed handle - should not crash
 	_, _, _, err = GetWinACLsHandle(handle)
@@ -118,7 +118,7 @@ func TestGetExplicitEntriesFromACL_CorruptedACL(t *testing.T) {
 			// If it passes validation, try the syscall (should fail gracefully)
 			ptr, count, err := GetExplicitEntriesFromACL(aclPtr)
 			if ptr != 0 {
-				FreeExplicitEntries(ptr) // Clean up if somehow succeeded
+				_ = FreeExplicitEntries(ptr)
 			}
 			t.Logf("Result: ptr=%v, count=%v, err=%v", ptr, count, err)
 		})
@@ -227,7 +227,7 @@ func TestGetWinACLsHandle_RealFile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateFile failed: %v", err)
 	}
-	defer windows.CloseHandle(handle)
+	defer func() { _ = windows.CloseHandle(handle) }()
 
 	owner, group, acls, err := GetWinACLsHandle(handle)
 	if err != nil {
@@ -246,22 +246,11 @@ func TestGetWinACLsHandle_RealFile(t *testing.T) {
 
 // TestIsSafePointer_BoundaryConditions tests pointer validation edge cases
 func TestIsSafePointer_BoundaryConditions(t *testing.T) {
-	tests := []struct {
-		name     string
-		ptr      unsafe.Pointer
-		expected bool
-	}{
-		{"Nil pointer", nil, false},
-		{"Low address", unsafe.Pointer(uintptr(0x1000)), true},
+	if isSafePointer(nil) {
+		t.Error("isSafePointer(nil) = true, want false")
 	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			result := isSafePointer(tt.ptr)
-			if result != tt.expected {
-				t.Errorf("isSafePointer(%v) = %v, want %v", tt.ptr, result, tt.expected)
-			}
-		})
+	if !isSafeAddress(0x1000) {
+		t.Error("isSafeAddress(0x1000) = false, want true")
 	}
 }
 
@@ -307,7 +296,7 @@ func BenchmarkGetWinACLsHandle(b *testing.B) {
 	if err != nil {
 		b.Fatalf("CreateFile failed: %v", err)
 	}
-	defer windows.CloseHandle(handle)
+	defer func() { _ = windows.CloseHandle(handle) }()
 
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
@@ -321,29 +310,21 @@ func TestIsSafePointer_ArchitectureSpecific(t *testing.T) {
 
 	if is64Bit {
 		t.Run("64-bit kernel boundary", func(t *testing.T) {
-			// Just below kernel space should be safe
-			safePtr := unsafe.Pointer(uintptr(0xFFFF7FFFFFFFFFFF))
-			if !isSafePointer(safePtr) {
+			if !isSafeAddress(0xFFFF7FFFFFFFFFFF) {
 				t.Error("Expected user space pointer to be safe on 64-bit")
 			}
 
-			// Kernel space should be unsafe
-			kernelPtr := unsafe.Pointer(uintptr(0xFFFF800000000000))
-			if isSafePointer(kernelPtr) {
+			if isSafeAddress(0xFFFF800000000000) {
 				t.Error("Expected kernel space pointer to be unsafe on 64-bit")
 			}
 		})
 	} else {
 		t.Run("32-bit kernel boundary", func(t *testing.T) {
-			// Just below kernel space should be safe
-			safePtr := unsafe.Pointer(uintptr(0x7FFFFFFF))
-			if !isSafePointer(safePtr) {
+			if !isSafeAddress(0x7FFFFFFF) {
 				t.Error("Expected user space pointer to be safe on 32-bit")
 			}
 
-			// Kernel space should be unsafe
-			kernelPtr := unsafe.Pointer(uintptr(0x80000000))
-			if isSafePointer(kernelPtr) {
+			if isSafeAddress(0x80000000) {
 				t.Error("Expected kernel space pointer to be unsafe on 32-bit")
 			}
 		})

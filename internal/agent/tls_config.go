@@ -3,18 +3,15 @@ package agent
 import (
 	"bytes"
 	"crypto/tls"
-	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
-	"runtime"
+	"slices"
 	"sync"
 	"time"
 
 	"github.com/pbs-plus/pbs-plus/internal/agent/registry"
 	"github.com/pbs-plus/pbs-plus/internal/conf"
-	"github.com/pbs-plus/pbs-plus/internal/host"
 	"github.com/pbs-plus/pbs-plus/internal/log"
 	"github.com/pbs-plus/pbs-plus/internal/mtls"
 )
@@ -183,31 +180,9 @@ func clearAuthEntries() {
 }
 
 func renewCertificate() error {
-	hostname, err := host.AgentHostname()
+	reqBody, privKey, err := prepareCSRRequest("renewCertificate")
 	if err != nil {
-		return fmt.Errorf("renewCertificate: failed to get hostname - %w", err)
-	}
-
-	csr, privKey, err := mtls.GenerateCSR(hostname, 2048)
-	if err != nil {
-		return fmt.Errorf("renewCertificate: generating csr failed -> %w", err)
-	}
-
-	encodedCSR := base64.StdEncoding.EncodeToString(csr)
-
-	drives, err := GetLocalDrives()
-	if err != nil {
-		return fmt.Errorf("renewCertificate: failed to get local drives list: %w", err)
-	}
-
-	reqBody, err := json.Marshal(&BootstrapRequest{
-		Hostname:        hostname,
-		Drives:          drives,
-		CSR:             encodedCSR,
-		OperatingSystem: runtime.GOOS,
-	})
-	if err != nil {
-		return fmt.Errorf("renewCertificate: failed to marshal bootstrap request: %w", err)
+		return err
 	}
 
 	renewResp := &BootstrapResponse{}
@@ -217,14 +192,9 @@ func renewCertificate() error {
 		return fmt.Errorf("renewCertificate: failed to fetch renewed certificate: %w", err)
 	}
 
-	decodedCA, err := base64.StdEncoding.DecodeString(renewResp.CA)
+	decodedCA, decodedCert, err := decodeBootstrapCredentials("renewCertificate", renewResp)
 	if err != nil {
-		return fmt.Errorf("renewCertificate: error decoding ca content -> %w", err)
-	}
-
-	decodedCert, err := base64.StdEncoding.DecodeString(renewResp.Cert)
-	if err != nil {
-		return fmt.Errorf("renewCertificate: error decoding cert content -> %w", err)
+		return err
 	}
 
 	if err := mtls.ValidateClientCredentials(decodedCert, privKey, decodedCA); err != nil {
@@ -241,26 +211,7 @@ func renewCertificate() error {
 		writes = append(writes, &legacy)
 	}
 
-	writes = append(writes,
-		&registry.RegistryEntry{
-			Key:      "ServerCA",
-			Value:    string(decodedCA),
-			Path:     registry.AUTH,
-			IsSecret: true,
-		},
-		&registry.RegistryEntry{
-			Key:      "Priv",
-			Value:    string(privKey),
-			Path:     registry.AUTH,
-			IsSecret: true,
-		},
-		&registry.RegistryEntry{
-			Key:      "Cert",
-			Value:    string(decodedCert),
-			Path:     registry.AUTH,
-			IsSecret: true,
-		},
-	)
+	writes = append(writes, buildAuthEntries(decodedCA, privKey, decodedCert)...)
 
 	for i, entry := range writes {
 		if err := registry.UpsertEntry(entry); err != nil {
@@ -287,8 +238,8 @@ func snapshotAuthEntries() map[string]*registry.RegistryEntry {
 }
 
 func restoreAuthEntries(written []*registry.RegistryEntry, snapshot map[string]*registry.RegistryEntry) {
-	for i := len(written) - 1; i >= 0; i-- {
-		key := written[i].Key
+	for _, w := range slices.Backward(written) {
+		key := w.Key
 		if previous := snapshot[key]; previous != nil {
 			if err := registry.UpsertEntry(previous); err != nil {
 				log.Error(err, "renewCertificate: rollback failed to restore auth entry", "key", key)

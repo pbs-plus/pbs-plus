@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/fxamacker/cbor/v2"
 	"github.com/pbs-plus/pbs-plus/internal/log"
 )
 
@@ -37,11 +38,21 @@ var readySignal = []byte{0xFF}
 
 const StatusRawStream = 213
 
-func (s *StreamPipe) checkRPCError(resp *Response) error {
+type streamOpener interface {
+	openRPCStream(ctx context.Context) (ARPCStream, error)
+}
+
+type rpcCaller struct {
+	enc    cbor.EncMode
+	dec    cbor.DecMode
+	opener streamOpener
+}
+
+func (c rpcCaller) checkRPCError(resp *Response) error {
 	if resp.Status != http.StatusOK {
 		if len(resp.Data) > 0 {
 			var serErr SerializableError
-			if err := s.cborDec.Unmarshal(resp.Data, &serErr); err == nil {
+			if err := c.dec.Unmarshal(resp.Data, &serErr); err == nil {
 				return UnwrapError(serErr)
 			}
 		}
@@ -65,14 +76,14 @@ func performHandshake(stream ARPCStream) error {
 	return nil
 }
 
-func (s *StreamPipe) call(ctx context.Context, method string, payload any) (ARPCStream, *Response, error) {
-	stream, err := s.openStream(ctx)
+func (c rpcCaller) call(ctx context.Context, method string, payload any) (ARPCStream, *Response, error) {
+	stream, err := c.opener.openRPCStream(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
 
-	enc := s.cborEnc.NewEncoder(stream)
-	dec := s.cborDec.NewDecoder(stream)
+	enc := c.enc.NewEncoder(stream)
+	dec := c.dec.NewDecoder(stream)
 
 	if deadline, ok := ctx.Deadline(); ok {
 		if err := stream.SetDeadline(deadline); err != nil {
@@ -86,7 +97,7 @@ func (s *StreamPipe) call(ctx context.Context, method string, payload any) (ARPC
 		case []byte:
 			payloadBytes = p
 		default:
-			payloadBytes, err = s.cborEnc.Marshal(p)
+			payloadBytes, err = c.enc.Marshal(p)
 			if err != nil {
 				releaseStream(stream)
 				return nil, nil, fmt.Errorf("marshal payload: %w", err)
@@ -112,8 +123,8 @@ func (s *StreamPipe) call(ctx context.Context, method string, payload any) (ARPC
 	return stream, &resp, nil
 }
 
-func (s *StreamPipe) Call(ctx context.Context, method string, payload any, out any) error {
-	stream, resp, err := s.call(ctx, method, payload)
+func (c rpcCaller) Call(ctx context.Context, method string, payload any, out any) error {
+	stream, resp, err := c.call(ctx, method, payload)
 	if err != nil {
 		return err
 	}
@@ -132,7 +143,7 @@ func (s *StreamPipe) Call(ctx context.Context, method string, payload any, out a
 		return handler(stream)
 	}
 
-	if err := s.checkRPCError(resp); err != nil {
+	if err := c.checkRPCError(resp); err != nil {
 		return err
 	}
 
@@ -144,20 +155,20 @@ func (s *StreamPipe) Call(ctx context.Context, method string, payload any, out a
 		*dst = append((*dst)[:0], resp.Data...)
 		return nil
 	default:
-		return s.cborDec.Unmarshal(resp.Data, out)
+		return c.dec.Unmarshal(resp.Data, out)
 	}
 }
 
-func (s *StreamPipe) CallData(ctx context.Context, method string, payload any) ([]byte, error) {
+func (c rpcCaller) CallData(ctx context.Context, method string, payload any) ([]byte, error) {
 	var out []byte
-	if err := s.Call(ctx, method, payload, &out); err != nil {
+	if err := c.Call(ctx, method, payload, &out); err != nil {
 		return nil, err
 	}
 	return out, nil
 }
 
-func (s *StreamPipe) CallMessage(ctx context.Context, method string, payload any) (string, error) {
-	stream, resp, err := s.call(ctx, method, payload)
+func (c rpcCaller) CallMessage(ctx context.Context, method string, payload any) (string, error) {
+	stream, resp, err := c.call(ctx, method, payload)
 	if err != nil {
 		return "", err
 	}
@@ -167,11 +178,35 @@ func (s *StreamPipe) CallMessage(ctx context.Context, method string, payload any
 		return "", fmt.Errorf("RPC error: raw stream not supported by CallMessage (status %d)", StatusRawStream)
 	}
 
-	if err := s.checkRPCError(resp); err != nil {
+	if err := c.checkRPCError(resp); err != nil {
 		return "", err
 	}
 
 	return resp.Message, nil
+}
+
+func (s *StreamPipe) openRPCStream(ctx context.Context) (ARPCStream, error) {
+	return s.openStream(ctx)
+}
+
+func (s *StreamPipe) caller() rpcCaller {
+	return rpcCaller{
+		enc:    s.cborEnc,
+		dec:    s.cborDec,
+		opener: s,
+	}
+}
+
+func (s *StreamPipe) Call(ctx context.Context, method string, payload any, out any) error {
+	return s.caller().Call(ctx, method, payload, out)
+}
+
+func (s *StreamPipe) CallData(ctx context.Context, method string, payload any) ([]byte, error) {
+	return s.caller().CallData(ctx, method, payload)
+}
+
+func (s *StreamPipe) CallMessage(ctx context.Context, method string, payload any) (string, error) {
+	return s.caller().CallMessage(ctx, method, payload)
 }
 
 func (s *StreamPipe) CallBinary(ctx context.Context, method string, payload any, dst []byte) (int, error) {
@@ -180,7 +215,7 @@ func (s *StreamPipe) CallBinary(ctx context.Context, method string, payload any,
 }
 
 func (s *StreamPipe) CallBinaryWithMeta(ctx context.Context, method string, payload any, dst []byte) (int, *Response, error) {
-	stream, resp, err := s.call(ctx, method, payload)
+	stream, resp, err := s.caller().call(ctx, method, payload)
 	if err != nil {
 		return 0, nil, err
 	}

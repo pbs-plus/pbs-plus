@@ -26,7 +26,7 @@ var active atomic.Pointer[[]string]
 var readConfig = func() (string, bool, error) {
 	entry, err := registry.GetEntry(registry.CONFIG, ConfigKey, false)
 	if err != nil {
-		if strings.Contains(err.Error(), "not found") {
+		if errors.Is(err, registry.ErrNotFound) {
 			return "", false, nil
 		}
 		return "", false, err

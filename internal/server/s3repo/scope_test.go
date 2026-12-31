@@ -23,6 +23,7 @@ import (
 	"github.com/minio/minio-go/v7/pkg/signer"
 	"github.com/pbs-plus/pbs-plus/internal/conf"
 	"github.com/pbs-plus/pbs-plus/internal/server/objectstore"
+	"github.com/pbs-plus/pbs-plus/internal/server/pbspublish"
 )
 
 func useTempState(t *testing.T) {
@@ -46,9 +47,9 @@ func startTestRepository(t *testing.T, configured Repository) *instance {
 	if err := os.MkdirAll(stateDir(), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	restoreDirs := objectstore.SetRuntimeDirs(t.TempDir(), t.TempDir())
+	restoreDirs := pbspublish.SetRuntimeDirs(t.TempDir(), t.TempDir())
 	previousResolver := datastoreResolver
-	datastoreResolver = func(string) (string, error) { return root, nil }
+	datastoreResolver = func(context.Context, string) (string, error) { return root, nil }
 	t.Cleanup(restoreDirs)
 	t.Cleanup(func() { datastoreResolver = previousResolver })
 	if err := Apply(t.Context(), configured); err != nil {
@@ -127,7 +128,7 @@ var uploadIDPattern = regexp.MustCompile(`<UploadId>([^<]+)</UploadId>`)
 func rawRequest(t *testing.T, inst *instance, method, path, accessKey, secretKey string, body []byte) (int, string) {
 	t.Helper()
 	endpoint := strings.TrimRight(inst.endpoint(""), "/")
-	request, err := http.NewRequest(method, endpoint+path, bytes.NewReader(body))
+	request, err := http.NewRequestWithContext(t.Context(), method, endpoint+path, bytes.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -533,7 +534,11 @@ func TestScopeIsolationAcceptance(t *testing.T) {
 		t.Fatalf("restore url expires %s or leaks a key", expires)
 	}
 	httpClient := &http.Client{}
-	response, err := httpClient.Get(signed)
+	getReq, err := http.NewRequestWithContext(t.Context(), http.MethodGet, signed, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := httpClient.Do(getReq)
 	if err != nil || response.StatusCode != http.StatusOK {
 		t.Fatalf("presigned GET = %v, %v", err, response)
 	}
@@ -542,14 +547,18 @@ func TestScopeIsolationAcceptance(t *testing.T) {
 	if string(body) != "orders dump one" {
 		t.Fatalf("presigned GET body = %q", body)
 	}
-	request, _ := http.NewRequest(http.MethodPut, signed, bytes.NewReader([]byte("tamper")))
+	request, _ := http.NewRequestWithContext(t.Context(), http.MethodPut, signed, bytes.NewReader([]byte("tamper")))
 	response, err = httpClient.Do(request)
 	if err != nil || response.StatusCode != http.StatusMethodNotAllowed {
 		t.Fatalf("presigned PUT = %v, %v", err, response)
 	}
 	_ = response.Body.Close()
 	for _, target := range []string{signed + "&uploads=", strings.Replace(signed, "dumps/orders-1.sql.gz", "dumps/orders-9.sql.gz", 1)} {
-		response, err = httpClient.Get(target)
+		misusedReq, err := http.NewRequestWithContext(t.Context(), http.MethodGet, target, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response, err = httpClient.Do(misusedReq)
 		if err != nil || response.StatusCode != http.StatusBadRequest && response.StatusCode != http.StatusForbidden {
 			t.Fatalf("misused restore url %q = %v, %v", target, err, response)
 		}

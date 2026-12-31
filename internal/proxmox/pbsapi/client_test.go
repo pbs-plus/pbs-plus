@@ -64,7 +64,7 @@ func TestHostSnapshotsForwardsAuthAndPinsCertificate(t *testing.T) {
 	}
 	client := New(server.URL, pinnedTLSConfig(certFile))
 
-	auth, _ := http.NewRequest(http.MethodGet, "/", nil)
+	auth, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
 	auth.Header.Set("Cookie", "PBSAuthCookie=ticket")
 	snaps, err := client.HostSnapshots(context.Background(), auth, "ds", "prod")
 	if err != nil {
@@ -74,7 +74,7 @@ func TestHostSnapshotsForwardsAuthAndPinsCertificate(t *testing.T) {
 		t.Fatalf("snapshots = %#v", snaps)
 	}
 
-	anonymous, _ := http.NewRequest(http.MethodGet, "/", nil)
+	anonymous, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
 	_, err = client.HostSnapshots(context.Background(), anonymous, "ds", "")
 	var apiErr *Error
 	if !errors.As(err, &apiErr) || apiErr.Status != http.StatusUnauthorized || apiErr.Message != "authentication failed" {

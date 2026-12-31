@@ -25,6 +25,11 @@ type contentHandle struct {
 	mu       sync.Mutex
 }
 
+type getAttrReq struct {
+	EntryStart uint64 `cbor:"entry_start"`
+	EntryEnd   uint64 `cbor:"entry_end"`
+}
+
 type RemoteServer struct {
 	reader         *PxarReader
 	router         *arpc.Router
@@ -280,7 +285,11 @@ func (s *RemoteServer) handleReadContentAt(req *arpc.Request) (arpc.Response, er
 		reqLen = int(int64(h.fileSize) - params.Offset)
 	}
 
-	if _, err := h.rc.(io.Seeker).Seek(params.Offset, io.SeekStart); err != nil {
+	seeker, ok := h.rc.(io.Seeker)
+	if !ok {
+		return arpc.Response{}, fmt.Errorf("handle %d is not seekable", params.HandleID)
+	}
+	if _, err := seeker.Seek(params.Offset, io.SeekStart); err != nil {
 		return arpc.Response{}, fmt.Errorf("seek to %d: %w", params.Offset, err)
 	}
 
@@ -342,10 +351,10 @@ func (s *RemoteServer) handleListXAttrs(req *arpc.Request) (arpc.Response, error
 }
 
 func makeErrorResponse(err error) (arpc.Response, error) {
-	if errno, ok := err.(syscall.Errno); ok {
-		errData, err := json.Marshal(map[string]any{"errno": int64(errno)})
-		if err != nil {
-			return arpc.Response{}, err
+	if errno, ok := errors.AsType[syscall.Errno](err); ok {
+		errData, merr := json.Marshal(map[string]any{"errno": int64(errno)})
+		if merr != nil {
+			return arpc.Response{}, merr
 		}
 		return arpc.Response{Status: 500, Message: err.Error(), Data: errData}, nil
 	}

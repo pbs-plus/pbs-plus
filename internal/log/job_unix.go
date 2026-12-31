@@ -32,7 +32,7 @@ type jobLogger struct {
 var jobLoggers = safemap.New[string, *jobLogger]()
 
 func safeJobLogPath(jobID string) (string, error) {
-	if err := validate.ValidateJobId(jobID); err != nil {
+	if err := validate.ValidateJobID(jobID); err != nil {
 		return "", fmt.Errorf("invalid jobID: %w", err)
 	}
 

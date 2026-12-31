@@ -3,6 +3,8 @@
 package backup
 
 import (
+	"context"
+
 	"github.com/pbs-plus/pbs-plus/internal/proxmox"
 	"github.com/pbs-plus/pbs-plus/internal/server/application"
 	"github.com/pbs-plus/pbs-plus/internal/server/coredb"
@@ -10,8 +12,9 @@ import (
 	"github.com/pbs-plus/pbs-plus/internal/server/jobs"
 )
 
-func updateBackupStatus(succeeded bool, warningsNum int, backup coredb.Backup, task proxmox.Task, executionID string, workflowStart, workflowEnd int64, app *application.Runtime) error {
+func updateBackupStatus(ctx context.Context, succeeded bool, warningsNum int, backup coredb.Backup, task proxmox.Task, executionID string, workflowStart, workflowEnd int64, app *application.Runtime) error {
 	return jobs.UpdateJobHistory(
+		ctx,
 		backup.ID,
 		executionID,
 		backup.CurrentPID,

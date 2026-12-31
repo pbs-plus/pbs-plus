@@ -10,7 +10,6 @@ import (
 	"github.com/pbs-plus/pxar/format"
 
 	mtf "github.com/pbs-plus/go-mtf"
-	_ "github.com/pbs-plus/go-mtf/besetmap"
 
 	"github.com/pbs-plus/pbs-plus/internal/log"
 )
@@ -21,13 +20,14 @@ func mtfToPxarMeta(h *mtf.Header, fileType uint64, fallbackTime time.Time) pxar.
 
 	modTime := h.ModTime
 	if modTime.IsZero() {
-		if !h.CreateTime.IsZero() {
+		switch {
+		case !h.CreateTime.IsZero():
 			modTime = h.CreateTime
-		} else if !h.AccessTime.IsZero() {
+		case !h.AccessTime.IsZero():
 			modTime = h.AccessTime
-		} else if !h.BirthTime.IsZero() {
+		case !h.BirthTime.IsZero():
 			modTime = h.BirthTime
-		} else if !fallbackTime.IsZero() {
+		case !fallbackTime.IsZero():
 			modTime = fallbackTime
 		}
 	}

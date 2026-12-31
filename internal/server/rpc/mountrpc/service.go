@@ -308,6 +308,6 @@ func (s *Service) Status(args *StatusArgs, reply *StatusReply) error {
 }
 
 func RunServer(ctx context.Context, socketPath string, app *application.Runtime) error {
-	vfs.ReapStaleMemcachedSockets()
+	vfs.ReapStaleMemcachedSockets(ctx)
 	return rpcserver.Run(ctx, socketPath, ServiceName, &Service{ctx: ctx, Store: app})
 }

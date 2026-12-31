@@ -44,7 +44,7 @@ func TestEmptyArchiveExpandsToNothing(t *testing.T) {
 		if int64(len(data)) < zipMinSize {
 			t.Errorf("%s: size %d below probe floor %d, never expanded", name, len(data), zipMinSize)
 		}
-		ov, err := parseArchiveOverlay(readAtBytes(data), int64(len(data)), zipMaxEntries)
+		ov, err := parseArchiveOverlay(t.Context(), readAtBytes(data), int64(len(data)), zipMaxEntries)
 		if err != nil {
 			t.Errorf("%s: %v", name, err)
 			continue

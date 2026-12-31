@@ -1,11 +1,11 @@
-package sync
+package jobsync
 
 import (
 	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
-	stdsync "sync"
+	"sync"
 	"syscall"
 	"time"
 
@@ -92,28 +92,26 @@ func BackupStartHandler(req *arpc.Request, rpcSess *arpc.StreamPipe) (arpc.Respo
 	return arpc.Response{Status: 200, Message: backupMode}, nil
 }
 
-func BackupCloseHandler(req *arpc.Request) (arpc.Response, error) {
-	var reqData fswire.BackupReq
-	err := cbor.Unmarshal(req.Payload, &reqData)
-	if err != nil {
-		return arpc.Response{}, err
-	}
-	log.Info("received closure request for job", "id", reqData.BackupID)
+func closeJobProcess(jobID string) (arpc.Response, error) {
+	log.Info("received closure request for job", "id", jobID)
 
-	pid, ok := activePids.Get(reqData.BackupID)
+	pid, ok := activePids.Get(jobID)
 	if ok {
-		log.Info("killing child process",
-
-			"pid", pid, "id", reqData.BackupID)
-
-		stopJobProcess(reqData.BackupID, pid)
+		log.Info("killing child process", "pid", pid, "id", jobID)
+		stopJobProcess(jobID, pid)
 	} else {
-		log.Info("no pid found to kill for cleanup",
-			"id", reqData.BackupID)
-
+		log.Info("no pid found to kill for cleanup", "id", jobID)
 	}
 
 	return arpc.Response{Status: 200, Message: "success"}, nil
+}
+
+func BackupCloseHandler(req *arpc.Request) (arpc.Response, error) {
+	var reqData fswire.BackupReq
+	if err := cbor.Unmarshal(req.Payload, &reqData); err != nil {
+		return arpc.Response{}, err
+	}
+	return closeJobProcess(reqData.BackupID)
 }
 
 func StatusHandler(req *arpc.Request) (arpc.Response, error) {
@@ -159,8 +157,8 @@ func StatusBatchHandler(req *arpc.Request) (arpc.Response, error) {
 	}
 
 	results := make(map[string]fswire.TargetDriveStatus, len(reqData.Drives))
-	var mu stdsync.Mutex
-	var wg stdsync.WaitGroup
+	var mu sync.Mutex
+	var wg sync.WaitGroup
 	for _, d := range reqData.Drives {
 		wg.Add(1)
 		go func(drive, subpath string) {

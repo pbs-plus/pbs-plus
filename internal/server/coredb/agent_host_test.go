@@ -56,11 +56,15 @@ func TestPrevAuthMigrationAddsAndDropsColumn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
+	defer func() {
+		if err := db.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
 
 	exec := func(stmt string) {
 		t.Helper()
-		if _, err := db.Exec(stmt); err != nil {
+		if _, err := db.ExecContext(t.Context(), stmt); err != nil {
 			t.Fatalf("%s: %v", stmt, err)
 		}
 	}
@@ -78,7 +82,7 @@ func TestPrevAuthMigrationAddsAndDropsColumn(t *testing.T) {
 	exec(migration("000053_add_agent_host_prev_auth.up.sql"))
 
 	var prev sql.NullString
-	if err := db.QueryRow(`SELECT prev_auth FROM agent_hosts WHERE name = 'agent-1'`).Scan(&prev); err != nil {
+	if err := db.QueryRowContext(t.Context(), `SELECT prev_auth FROM agent_hosts WHERE name = 'agent-1'`).Scan(&prev); err != nil {
 		t.Fatal(err)
 	}
 	if prev.Valid {
@@ -86,7 +90,12 @@ func TestPrevAuthMigrationAddsAndDropsColumn(t *testing.T) {
 	}
 
 	exec(migration("000053_add_agent_host_prev_auth.down.sql"))
-	if _, err := db.Query(`SELECT prev_auth FROM agent_hosts`); err == nil {
+	if rows, err := db.QueryContext(t.Context(), `SELECT prev_auth FROM agent_hosts`); err == nil {
+		defer func() {
+			if err := rows.Close(); err != nil {
+				t.Error(err)
+			}
+		}()
 		t.Fatal("down migration left prev_auth in place")
 	}
 }

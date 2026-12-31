@@ -28,7 +28,7 @@ func TestFlattenMtfJobShape(t *testing.T) {
 		},
 	}
 
-	flat := flattenMtfJob(job)
+	flat := flattenMtfJob(t.Context(), job)
 
 	if flat.LastRunUpid != "UPID:abc" {
 		t.Errorf("LastRunUpid = %q", flat.LastRunUpid)

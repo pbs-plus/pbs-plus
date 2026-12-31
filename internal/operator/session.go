@@ -346,19 +346,17 @@ func (m *SessionManager) createDBStagingPVC(ctx context.Context, dbTarget Databa
 	pvcName := fmt.Sprintf("%s%s", prefix, sessionHash)
 	sc := dbTarget.StagingStorageClass
 	pvc := &corev1.PersistentVolumeClaim{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      pvcName,
-			Namespace: dbTarget.Namespace,
-			Labels: map[string]string{
-				ManagedByLabel: ManagedByValue,
-				ComponentLabel: component,
-				SessionLabel:   sessionHash,
-			},
-			Annotations: map[string]string{
-				idAnnotation:             jobID,
-				DatabaseTargetAnnotation: dbTarget.Namespace + "/" + dbTarget.Name,
-				SessionCreatedAnnotation: time.Now().UTC().Format(time.RFC3339),
-			},
+		Name:      pvcName,
+		Namespace: dbTarget.Namespace,
+		Labels: map[string]string{
+			ManagedByLabel: ManagedByValue,
+			ComponentLabel: component,
+			SessionLabel:   sessionHash,
+		},
+		Annotations: map[string]string{
+			idAnnotation:             jobID,
+			DatabaseTargetAnnotation: dbTarget.Namespace + "/" + dbTarget.Name,
+			SessionCreatedAnnotation: time.Now().UTC().Format(time.RFC3339),
 		},
 		Spec: corev1.PersistentVolumeClaimSpec{
 			AccessModes:      []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
@@ -886,8 +884,8 @@ func (m *SessionManager) CleanupAll(ctx context.Context) {
 	m.mu.Unlock()
 
 	for _, key := range keys {
-		if strings.HasPrefix(key, restoreKeyPrefix) {
-			id := strings.TrimPrefix(key, restoreKeyPrefix)
+		if after, ok := strings.CutPrefix(key, restoreKeyPrefix); ok {
+			id := after
 			if err := m.CleanupRestore(ctx, id); err != nil {
 				log.Error(err, "failed cleaning up restore session on shutdown", "restoreID", id)
 			}

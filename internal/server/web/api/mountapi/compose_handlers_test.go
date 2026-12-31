@@ -3,6 +3,7 @@
 package mountapi
 
 import (
+	"context"
 	"encoding/base64"
 	"net/http"
 	"net/http/httptest"
@@ -12,7 +13,7 @@ import (
 )
 
 func composeRequest(datastore string, values url.Values) *http.Request {
-	r := httptest.NewRequest(http.MethodPost, "/api2/extjs/config/d2d-compose/"+encodeDatastore(datastore), strings.NewReader(values.Encode()))
+	r := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/api2/extjs/config/d2d-compose/"+encodeDatastore(datastore), strings.NewReader(values.Encode()))
 	r.SetPathValue("datastore", encodeDatastore(datastore))
 	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	return r

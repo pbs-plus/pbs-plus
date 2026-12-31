@@ -9,9 +9,9 @@ import (
 )
 
 const (
-	es_continuous       = 0x80000000
-	es_system_required  = 0x00000001
-	es_display_required = 0x00000002
+	esContinuous      = 0x80000000
+	esSystemRequired  = 0x00000001
+	esDisplayRequired = 0x00000002
 )
 
 type wakeReq struct {
@@ -28,14 +28,14 @@ var (
 
 func init() {
 	kernel32, _ = syscall.LoadDLL("kernel32.dll")
-	defer kernel32.Release()
+	defer func() { _ = kernel32.Release() }()
 	setThreadExecutionState = kernel32.MustFindProc("SetThreadExecutionState")
 }
 
 func wakeLockWorker() {
 	runtime.LockOSThread()
 	for req := range wakeReqs {
-		setThreadExecutionState.Call(req.flags)
+		_, _, _ = setThreadExecutionState.Call(req.flags)
 		close(req.done)
 	}
 }
@@ -50,9 +50,9 @@ func callWakeLock(flags uintptr) {
 }
 
 func enableWakeLockSystem() {
-	callWakeLock(es_continuous | es_system_required)
+	callWakeLock(esContinuous | esSystemRequired)
 }
 
 func disableWakeLock() {
-	callWakeLock(es_continuous)
+	callWakeLock(esContinuous)
 }

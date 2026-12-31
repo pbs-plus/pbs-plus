@@ -1,9 +1,14 @@
 package operator
 
 import (
+	"context"
+	"os"
+	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
+	"github.com/pbs-plus/pbs-plus/internal/pxar"
 	corev1 "k8s.io/api/core/v1"
 )
 
@@ -83,5 +88,34 @@ func TestBuildWorkerPodBoundsLabelsAndHardensSecurityContext(t *testing.T) {
 	}
 	if nonRootPod.Spec.SecurityContext == nil || nonRootPod.Spec.SecurityContext.FSGroup == nil || *nonRootPod.Spec.SecurityContext.FSGroup != 1999 {
 		t.Fatalf("expected FSGroup=1999, got %+v", nonRootPod.Spec.SecurityContext)
+	}
+}
+
+func TestRunPVCRestoreWorkerCreatesDestDirWith0755(t *testing.T) {
+	oldMask := syscall.Umask(0)
+	t.Cleanup(func() { syscall.Umask(oldMask) })
+
+	root := t.TempDir()
+	termPath := filepath.Join(t.TempDir(), "termination-log")
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	err := RunPVCRestoreWorker(ctx, PVCRestoreWorkerRuntimeConfig{
+		Root:               root,
+		DestSubpath:        "sub/target",
+		RestoreMode:        int(pxar.RestoreModeNoAttr),
+		TerminationLogPath: termPath,
+	})
+	if err == nil {
+		t.Fatal("expected error from cancelled RunPVCRestoreWorker, got nil")
+	}
+
+	destDir := filepath.Join(root, "sub", "target")
+	info, statErr := os.Stat(destDir)
+	if statErr != nil {
+		t.Fatalf("stat destDir: %v", statErr)
+	}
+	if got := info.Mode().Perm(); got != 0o755 {
+		t.Fatalf("destDir mode = %#o, want 0755", got)
 	}
 }

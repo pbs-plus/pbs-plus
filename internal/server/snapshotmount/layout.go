@@ -93,7 +93,7 @@ func validateLayout(p Profile) error {
 	}
 	if l.ResolverTokenEnv != "" {
 		for i, r := range l.ResolverTokenEnv {
-			if !(r == '_' || r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z' || i > 0 && r >= '0' && r <= '9') {
+			if r != '_' && (r < 'A' || r > 'Z') && (r < 'a' || r > 'z') && (i == 0 || r < '0' || r > '9') {
 				return errors.New("resolver token must name an environment variable")
 			}
 		}
@@ -258,7 +258,7 @@ func PlanProfile(ctx context.Context, p Profile) ([]PlannedMount, error) {
 	if err := ValidateProfile(p); err != nil {
 		return nil, err
 	}
-	root := mustStoreRoot(p)
+	root := mustStoreRoot(ctx, p)
 	if root == "" {
 		return nil, errors.New("datastore has no path")
 	}

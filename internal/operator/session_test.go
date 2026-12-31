@@ -30,7 +30,9 @@ import (
 func TestKubeTokenVerifierValidatesBoundPodClaims(t *testing.T) {
 	cs := fake.NewSimpleClientset()
 	cs.PrependReactor("create", "tokenreviews", func(action k8stesting.Action) (bool, runtime.Object, error) {
-		tr := action.(k8stesting.CreateAction).GetObject().(*authv1.TokenReview).DeepCopy()
+		ca, _ := action.(k8stesting.CreateAction)
+		trObj, _ := ca.GetObject().(*authv1.TokenReview)
+		tr := trObj.DeepCopy()
 		switch tr.Spec.Token {
 		case "good-token":
 			tr.Status = authv1.TokenReviewStatus{
@@ -66,31 +68,25 @@ func TestSessionManagerSweepOrphansPreservesActiveSessions(t *testing.T) {
 	oldTime := metav1.NewTime(time.Now().Add(-30 * time.Minute))
 	cs := fake.NewSimpleClientset(
 		&corev1.Pod{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:              "pbs-bk-orphan",
-				Namespace:         "default",
-				CreationTimestamp: oldTime,
-				Labels:            map[string]string{ManagedByLabel: ManagedByValue, ComponentLabel: "backup-worker"},
-				Annotations:       map[string]string{BackupIDAnnotation: "old-job"},
-			},
+			Name:              "pbs-bk-orphan",
+			Namespace:         "default",
+			CreationTimestamp: oldTime,
+			Labels:            map[string]string{ManagedByLabel: ManagedByValue, ComponentLabel: "backup-worker"},
+			Annotations:       map[string]string{BackupIDAnnotation: "old-job"},
 		},
 		&corev1.Pod{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:              "pbs-bk-active",
-				Namespace:         "default",
-				CreationTimestamp: oldTime,
-				Labels:            map[string]string{ManagedByLabel: ManagedByValue, ComponentLabel: "backup-worker"},
-				Annotations:       map[string]string{BackupIDAnnotation: "active-job"},
-			},
+			Name:              "pbs-bk-active",
+			Namespace:         "default",
+			CreationTimestamp: oldTime,
+			Labels:            map[string]string{ManagedByLabel: ManagedByValue, ComponentLabel: "backup-worker"},
+			Annotations:       map[string]string{BackupIDAnnotation: "active-job"},
 		},
 		&corev1.PersistentVolumeClaim{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:              "pbs-pvc-orphan",
-				Namespace:         "default",
-				CreationTimestamp: oldTime,
-				Labels:            map[string]string{ManagedByLabel: ManagedByValue, ComponentLabel: "backup-pvc"},
-				Annotations:       map[string]string{BackupIDAnnotation: "old-job"},
-			},
+			Name:              "pbs-pvc-orphan",
+			Namespace:         "default",
+			CreationTimestamp: oldTime,
+			Labels:            map[string]string{ManagedByLabel: ManagedByValue, ComponentLabel: "backup-pvc"},
+			Annotations:       map[string]string{BackupIDAnnotation: "old-job"},
 		},
 	)
 	dyn := newFakeDynamicSnapshots()
@@ -138,18 +134,18 @@ func TestSessionManagerSweepOrphansPreservesActiveSessions(t *testing.T) {
 
 func TestSessionManagerFailsFastOnWorkerImagePullBackOff(t *testing.T) {
 	cs := fake.NewSimpleClientset(&corev1.PersistentVolumeClaim{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:        "rwx-vol",
-			Namespace:   "app",
-			Annotations: map[string]string{BackupAnnotation: "true"},
-		},
+		Name:        "rwx-vol",
+		Namespace:   "app",
+		Annotations: map[string]string{BackupAnnotation: "true"},
 		Spec: corev1.PersistentVolumeClaimSpec{
 			AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteMany},
 		},
 		Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound},
 	})
 	cs.PrependReactor("create", "pods", func(action k8stesting.Action) (bool, runtime.Object, error) {
-		pod := action.(k8stesting.CreateAction).GetObject().(*corev1.Pod).DeepCopy()
+		ca, _ := action.(k8stesting.CreateAction)
+		podObj, _ := ca.GetObject().(*corev1.Pod)
+		pod := podObj.DeepCopy()
 		pod.UID = types.UID("pod-uid-fail")
 		pod.Status.ContainerStatuses = []corev1.ContainerStatus{
 			{
@@ -270,7 +266,8 @@ func runLoopbackBackupTest(
 	streamID := "test-cluster|" + backupID
 	agentsMgr.Expect(streamID)
 
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	var lc net.ListenConfig
+	ln, err := lc.Listen(ctx, "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -284,7 +281,8 @@ func runLoopbackBackupTest(
 	// Wait for aRPC listener to bind.
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
-		c, dialErr := net.DialTimeout("tcp", arpcAddr, 100*time.Millisecond)
+		dialer := net.Dialer{Timeout: 100 * time.Millisecond}
+		c, dialErr := dialer.DialContext(ctx, "tcp", arpcAddr)
 		if dialErr == nil {
 			_ = c.Close()
 			break
@@ -294,11 +292,9 @@ func runLoopbackBackupTest(
 
 	// 3. Prepare fake K8s cluster with the target PVC and dynamic VolumeSnapshot controller.
 	cs := fake.NewSimpleClientset(&corev1.PersistentVolumeClaim{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:        pvcName,
-			Namespace:   "prod",
-			Annotations: annotations,
-		},
+		Name:        pvcName,
+		Namespace:   "prod",
+		Annotations: annotations,
 		Spec: corev1.PersistentVolumeClaimSpec{
 			AccessModes: []corev1.PersistentVolumeAccessMode{accessMode},
 			Resources: corev1.VolumeResourceRequirements{
@@ -309,7 +305,9 @@ func runLoopbackBackupTest(
 	})
 	dyn := newFakeDynamicSnapshots()
 	dyn.PrependReactor("create", "volumesnapshots", func(action k8stesting.Action) (bool, runtime.Object, error) {
-		obj := action.(k8stesting.CreateAction).GetObject().(*unstructured.Unstructured).DeepCopy()
+		ca, _ := action.(k8stesting.CreateAction)
+		uObj, _ := ca.GetObject().(*unstructured.Unstructured)
+		obj := uObj.DeepCopy()
 		obj.Object["status"] = map[string]any{"readyToUse": true}
 		if err := dyn.Tracker().Add(obj); err != nil {
 			return true, nil, err
@@ -336,7 +334,9 @@ func runLoopbackBackupTest(
 
 	// When SessionManager creates the worker Pod, assign a UID and spawn RunWorker in-process.
 	cs.PrependReactor("create", "pods", func(action k8stesting.Action) (bool, runtime.Object, error) {
-		pod := action.(k8stesting.CreateAction).GetObject().(*corev1.Pod).DeepCopy()
+		ca, _ := action.(k8stesting.CreateAction)
+		podObj, _ := ca.GetObject().(*corev1.Pod)
+		pod := podObj.DeepCopy()
 		pod.UID = types.UID("worker-uid-" + pvcName)
 		if err := cs.Tracker().Add(pod); err != nil {
 			return true, nil, err

@@ -1,4 +1,4 @@
-package sync
+package jobsync
 
 type TargetStatus struct {
 	IsReachable bool   `json:"reachable"`

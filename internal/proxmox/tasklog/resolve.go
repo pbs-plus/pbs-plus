@@ -1,6 +1,7 @@
 package tasklog
 
 import (
+	"context"
 	"time"
 
 	"github.com/pbs-plus/pbs-plus/internal/proxmox"
@@ -13,11 +14,11 @@ type ResolvedHistory struct {
 	State     string
 }
 
-func ResolveHistoryFields(upid string) (ResolvedHistory, bool) {
+func ResolveHistoryFields(ctx context.Context, upid string) (ResolvedHistory, bool) {
 	if upid == "" {
 		return ResolvedHistory{}, false
 	}
-	task, err := GetTaskByUPID(upid)
+	task, err := GetTaskByUPID(ctx, upid)
 	if err != nil {
 		return ResolvedHistory{}, false
 	}

@@ -87,7 +87,7 @@ func main() {
 
 	stopProfile := func() {}
 	if profPath := os.Getenv("BKF2PXAR_CPUPROFILE"); profPath != "" {
-		f, err := os.Create(profPath)
+		f, err := os.Create(profPath) //nolint:gosec
 		if err != nil {
 			stdlog.Fatalf("cpu profile: %v", err)
 		}

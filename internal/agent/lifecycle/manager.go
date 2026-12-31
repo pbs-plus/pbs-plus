@@ -16,8 +16,8 @@ import (
 	"github.com/fxamacker/cbor/v2"
 	"github.com/pbs-plus/pbs-plus/internal/agent"
 	"github.com/pbs-plus/pbs-plus/internal/agent/cli"
+	"github.com/pbs-plus/pbs-plus/internal/agent/jobsync"
 	"github.com/pbs-plus/pbs-plus/internal/agent/registry"
-	"github.com/pbs-plus/pbs-plus/internal/agent/sync"
 	"github.com/pbs-plus/pbs-plus/internal/agent/updater"
 	"github.com/pbs-plus/pbs-plus/internal/arpc"
 	"github.com/pbs-plus/pbs-plus/internal/conf"
@@ -155,11 +155,11 @@ func ConnectARPC(
 	ctx context.Context,
 	version string,
 ) (<-chan error, error) {
-	serverUrl, err := registry.GetEntry(registry.CONFIG, "ServerURL", false)
+	serverURL, err := registry.GetEntry(registry.CONFIG, "ServerURL", false)
 	if err != nil {
 		return nil, err
 	}
-	uri, err := agent.ParseURI(serverUrl.Value)
+	uri, err := agent.ParseURI(serverURL.Value)
 	if err != nil {
 		return nil, err
 	}
@@ -167,7 +167,7 @@ func ConnectARPC(
 	if err != nil {
 		return nil, err
 	}
-	clientId, err := host.AgentHostname()
+	clientID, err := host.AgentHostname()
 	if err != nil {
 		return nil, err
 	}
@@ -178,7 +178,7 @@ func ConnectARPC(
 		conf.ARPCServerPort,
 	)
 	headers := http.Header{}
-	headers.Add("X-PBS-Agent", clientId)
+	headers.Add("X-PBS-Agent", clientID)
 	headers.Add("X-PBS-Plus-Version", version)
 
 	certErrCh := make(chan error, 1)
@@ -269,7 +269,7 @@ func ConnectARPC(
 
 				sleep := min(
 					time.Duration(
-						float64(backoff)*(1+jitter*(2*rand.Float64()-1)),
+						float64(backoff)*(1+jitter*(2*rand.Float64()-1)), //nolint:gosec
 					),
 					maxWait,
 				)
@@ -293,7 +293,7 @@ func ConnectARPC(
 				func(req *arpc.Request) (arpc.Response, error) {
 					b, err := cbor.Marshal(map[string]string{
 						"version":  version,
-						"hostname": clientId,
+						"hostname": clientID,
 					})
 					if err != nil {
 						return arpc.Response{}, err
@@ -304,28 +304,28 @@ func ConnectARPC(
 			router.Handle(
 				"backup",
 				func(req *arpc.Request) (arpc.Response, error) {
-					return sync.BackupStartHandler(req, nil)
+					return jobsync.BackupStartHandler(req, nil)
 				},
 			)
 			router.Handle(
 				"restore",
 				func(req *arpc.Request) (arpc.Response, error) {
-					return sync.RestoreStartHandler(req, nil)
+					return jobsync.RestoreStartHandler(req, nil)
 				},
 			)
 			router.Handle(
 				"filetree",
 				func(req *arpc.Request) (arpc.Response, error) {
-					return sync.FileTreeHandler(req, nil)
+					return jobsync.FileTreeHandler(req, nil)
 				},
 			)
-			router.Handle("target_status", sync.StatusHandler)
-			router.Handle("target_status_batch", sync.StatusBatchHandler)
-			router.Handle("cleanup", sync.BackupCloseHandler)
-			router.Handle("cleanup_restore", sync.RestoreCloseHandler)
+			router.Handle("target_status", jobsync.StatusHandler)
+			router.Handle("target_status_batch", jobsync.StatusBatchHandler)
+			router.Handle("cleanup", jobsync.BackupCloseHandler)
+			router.Handle("cleanup_restore", jobsync.RestoreCloseHandler)
 			router.Handle("verify_start", cli.VerifyStartHandler)
-			router.Handle(outpostwire.MethodStart, sync.OutpostStartHandler)
-			router.Handle(outpostwire.MethodStop, sync.OutpostStopHandler)
+			router.Handle(outpostwire.MethodStart, jobsync.OutpostStartHandler)
+			router.Handle(outpostwire.MethodStop, jobsync.OutpostStopHandler)
 			router.Handle("update", func(req *arpc.Request) (arpc.Response, error) {
 				if err := updater.TriggerUpdate(); err != nil {
 					if errors.Is(err, updater.ErrUpdateDeferred) {

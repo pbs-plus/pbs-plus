@@ -96,7 +96,7 @@ func (j *mtfJob) execute(ctx context.Context) error {
 	}
 
 	j.logger.Info("mtf job started", "job_id", j.job.ID, "source", j.job.SourceLabel, "datastore", j.job.Datastore, "upid", task.UPID())
-	if err := j.persistHistory(task.Task, coredb.JobStatusUnknown, true); err != nil {
+	if err := j.persistHistory(ctx, task.Task, coredb.JobStatusUnknown, true); err != nil {
 		j.logger.Error(err, "failed to persist MTF job history (started)")
 	}
 
@@ -201,7 +201,7 @@ func (j *mtfJob) buildConfig(ctx context.Context) (tapeio.Config, error) {
 		MigrationTag:      fmt.Sprintf("m%06d", time.Now().UnixMilli()%1000000),
 		NamespaceResolver: resolver,
 		OnSnapshot: func(backupID, namespace string) {
-			if err := cli.EnsureNamespace(job.Datastore, namespace); err != nil {
+			if err := cli.EnsureNamespace(ctx, job.Datastore, namespace); err != nil {
 				j.logger.Error(err, "failed to ensure namespace", "namespace", namespace)
 			}
 		},
@@ -323,7 +323,7 @@ func (j *mtfJob) resolveDrivePaths(tapeCfg *tape.Config) (tapeDev, changerDev st
 	return tapeDev, changerDev, driveIdx, nil
 }
 
-func (j *mtfJob) finalizeSuccess() {
+func (j *mtfJob) finalizeSuccess(ctx context.Context) {
 	j.mu.RLock()
 	j.logger.Info("mtf job completed successfully")
 	task := j.task
@@ -338,7 +338,7 @@ func (j *mtfJob) finalizeSuccess() {
 	if start == 0 {
 		start = end
 	}
-	if err := j.store.MtfDB.UpdateMtfJobHistory(context.Background(), job.ID,
+	if err := j.store.MtfDB.UpdateMtfJobHistory(context.WithoutCancel(ctx), job.ID,
 		mtfdb.JobHistory{
 			LastRunUpid:           task.UPID(),
 			LastRunStatus:         coredb.JobStatusSuccess,
@@ -355,7 +355,7 @@ func (j *mtfJob) finalizeSuccess() {
 	j.notify(nil)
 }
 
-func (j *mtfJob) finalizeFailure(runErr error) {
+func (j *mtfJob) finalizeFailure(ctx context.Context, runErr error) {
 	j.mu.RLock()
 	j.logger.Error(runErr, "mtf job failed")
 	task := j.task
@@ -369,7 +369,7 @@ func (j *mtfJob) finalizeFailure(runErr error) {
 			if start == 0 {
 				start = end
 			}
-			if err := j.store.MtfDB.UpdateMtfJobHistory(context.Background(), job.ID,
+			if err := j.store.MtfDB.UpdateMtfJobHistory(context.WithoutCancel(ctx), job.ID,
 				mtfdb.JobHistory{LastRunUpid: task.UPID(), LastRunStatus: coredb.JobStatusCanceled, LastRunStarttime: start, LastRunEndtime: end, Duration: end - start}, ""); err != nil {
 				j.logger.Error(err, "failed to update MTF job history on cancellation")
 				return
@@ -387,7 +387,7 @@ func (j *mtfJob) finalizeFailure(runErr error) {
 	if start == 0 {
 		start = end
 	}
-	if err := j.store.MtfDB.UpdateMtfJobHistory(context.Background(), job.ID,
+	if err := j.store.MtfDB.UpdateMtfJobHistory(context.WithoutCancel(ctx), job.ID,
 		mtfdb.JobHistory{
 			LastRunUpid:      task.UPID(),
 			LastRunStatus:    coredb.JobStatusFailed,
@@ -426,7 +426,7 @@ func (j *mtfJob) notify(err error) {
 	)
 }
 
-func (j *mtfJob) persistHistory(task proxmox.Task, status coredb.JobStatus, running bool) error {
+func (j *mtfJob) persistHistory(ctx context.Context, task proxmox.Task, status coredb.JobStatus, running bool) error {
 	j.mu.RLock()
 	executionID := j.executionID
 	jobID := j.job.ID
@@ -446,7 +446,7 @@ func (j *mtfJob) persistHistory(task proxmox.Task, status coredb.JobStatus, runn
 	if !running {
 		h.LastRunEndtime = time.Now().Unix()
 	}
-	if err := j.store.MtfDB.UpdateMtfJobHistory(context.Background(), j.job.ID, h, ""); err != nil {
+	if err := j.store.MtfDB.UpdateMtfJobHistory(context.WithoutCancel(ctx), j.job.ID, h, ""); err != nil {
 		return err
 	}
 	if !running {

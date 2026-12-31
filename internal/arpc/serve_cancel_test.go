@@ -70,7 +70,10 @@ func TestServeReturnsOnTunnelClosureWithoutCancellation(t *testing.T) {
 	}
 
 	select {
-	case <-served:
+	case err := <-served:
+		if err == nil {
+			t.Fatal("Serve returned nil after tunnel closure, want non-nil error")
+		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("Serve did not return within 5s of tunnel closure")
 	}

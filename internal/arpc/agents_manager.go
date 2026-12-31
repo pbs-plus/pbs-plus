@@ -74,7 +74,7 @@ func (sm *AgentsManager) isExpected(id string, cert []*x509.Certificate) bool {
 	return customExpected
 }
 
-func (sm *AgentsManager) getClientId(state tls.ConnectionState, headers http.Header) string {
+func (sm *AgentsManager) getClientID(state tls.ConnectionState, headers http.Header) string {
 	clientID := state.ServerName
 
 	if len(state.PeerCertificates) > 0 {
@@ -82,19 +82,19 @@ func (sm *AgentsManager) getClientId(state tls.ConnectionState, headers http.Hea
 		clientID = clientCertificate.Subject.CommonName
 	}
 
-	jobIdHeader := headers.Get("X-PBS-Plus-BackupID")
-	if jobIdHeader != "" {
-		clientID = clientID + "|" + jobIdHeader
+	jobIDHeader := headers.Get("X-PBS-Plus-BackupID")
+	if jobIDHeader != "" {
+		clientID = clientID + "|" + jobIDHeader
 	}
 
-	restoreIdHeader := headers.Get("X-PBS-Plus-RestoreID")
-	if restoreIdHeader != "" {
-		clientID = clientID + "|" + restoreIdHeader + "|restore"
+	restoreIDHeader := headers.Get("X-PBS-Plus-RestoreID")
+	if restoreIDHeader != "" {
+		clientID = clientID + "|" + restoreIDHeader + "|restore"
 	}
 
-	verifyIdHeader := headers.Get("X-PBS-Plus-VerifyID")
-	if verifyIdHeader != "" {
-		clientID = clientID + "|" + verifyIdHeader + "|verify"
+	verifyIDHeader := headers.Get("X-PBS-Plus-VerifyID")
+	if verifyIDHeader != "" {
+		clientID = clientID + "|" + verifyIDHeader + "|verify"
 	}
 
 	outpostHeader := headers.Get("X-PBS-Plus-OutpostID")
@@ -150,7 +150,7 @@ func (sm *AgentsManager) registerStreamPipe(ctx context.Context, smuxTun *smux.S
 		return nil, "", err
 	}
 
-	clientID := sm.getClientId(state, headers)
+	clientID := sm.getClientID(state, headers)
 
 	if err := sm.checkRateLimit(clientID); err != nil {
 		return nil, "", err
@@ -224,7 +224,7 @@ func (sm *AgentsManager) registerQuicPipe(ctx context.Context, conn *quic.Conn, 
 	}
 
 	state := *tlsState
-	clientID := sm.getClientId(state, headers)
+	clientID := sm.getClientID(state, headers)
 
 	if err := sm.checkRateLimit(clientID); err != nil {
 		return nil, "", err

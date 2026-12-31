@@ -8,6 +8,7 @@ import (
 
 	"github.com/pbs-plus/pbs-plus/internal/log"
 	"github.com/pbs-plus/pbs-plus/internal/server/mtf/mtfdb/mtfquery"
+	"github.com/pbs-plus/pbs-plus/internal/sqldb"
 )
 
 const mtfJobMaxAttempts = 100
@@ -16,22 +17,9 @@ func (d *Store) generateUniqueMtfJobID(ctx context.Context, base string) (string
 	if base == "" {
 		base = "tape-job"
 	}
-	for idx := range mtfJobMaxAttempts {
-		var id string
-		if idx == 0 {
-			id = base
-		} else {
-			id = fmt.Sprintf("%s-%d", base, idx)
-		}
-		_, err := d.readQueries.MtfJobExists(ctx, id)
-		if errors.Is(err, sql.ErrNoRows) {
-			return id, nil
-		}
-		if err != nil {
-			return "", err
-		}
-	}
-	return "", fmt.Errorf("failed to generate unique tape job id after %d attempts", mtfJobMaxAttempts)
+	return sqldb.RetryUniqueID(base, mtfJobMaxAttempts, func(id string) (bool, error) {
+		return d.MtfJobExists(ctx, id)
+	})
 }
 
 func (d *Store) CreateMtfJob(ctx context.Context, j MTFJob) (MTFJob, error) {
@@ -110,15 +98,15 @@ func (d *Store) MtfJobExists(ctx context.Context, id string) (bool, error) {
 
 func (d *Store) UpdateMtfJobHistory(ctx context.Context, id string, h JobHistory, currentPID string) error {
 	return d.queries.UpdateMtfJobHistory(ctx, mtfquery.UpdateMtfJobHistoryParams{
-		CurrentPid:            sql.NullString{String: currentPID, Valid: currentPID != ""},
-		LastRunUpid:           sql.NullString{String: h.LastRunUpid, Valid: h.LastRunUpid != ""},
-		LastSuccessfulUpid:    sql.NullString{String: h.LastSuccessfulUpid, Valid: h.LastSuccessfulUpid != ""},
-		LastRunStatus:         sql.NullInt64{Int64: int64(h.LastRunStatus), Valid: true},
-		RetryCount:            sql.NullInt64{Int64: int64(h.RetryCount), Valid: true},
-		LastRunStarttime:      sql.NullInt64{Int64: h.LastRunStarttime, Valid: true},
-		LastRunEndtime:        sql.NullInt64{Int64: h.LastRunEndtime, Valid: true},
-		LastSuccessfulEndtime: sql.NullInt64{Int64: h.LastSuccessfulEndtime, Valid: true},
-		Duration:              sql.NullInt64{Int64: h.Duration, Valid: true},
+		CurrentPid:            sqldb.NullString(currentPID),
+		LastRunUpid:           sqldb.NullString(h.LastRunUpid),
+		LastSuccessfulUpid:    sqldb.NullString(h.LastSuccessfulUpid),
+		LastRunStatus:         sqldb.NullInt64(int64(h.LastRunStatus)),
+		RetryCount:            sqldb.NullInt64(int64(h.RetryCount)),
+		LastRunStarttime:      sqldb.NullInt64(h.LastRunStarttime),
+		LastRunEndtime:        sqldb.NullInt64(h.LastRunEndtime),
+		LastSuccessfulEndtime: sqldb.NullInt64(h.LastSuccessfulEndtime),
+		Duration:              sqldb.NullInt64(h.Duration),
 		ID:                    id,
 	})
 }
@@ -153,27 +141,27 @@ func mtfJobFromRow(r mtfquery.MtfJob) MTFJob {
 		SourceKind:        r.SourceKind,
 		SourceRef:         r.SourceRef,
 		Datastore:         r.Datastore,
-		Namespace:         ns(r.Namespace),
-		Comment:           ns(r.Comment),
-		NotificationMode:  ns(r.NotificationMode),
-		Spanning:          nb(r.Spanning),
-		OverwriteMappings: nb(r.OverwriteMappings),
+		Namespace:         sqldb.FromNullString(r.Namespace),
+		Comment:           sqldb.FromNullString(r.Comment),
+		NotificationMode:  sqldb.FromNullString(r.NotificationMode),
+		Spanning:          sqldb.FromNullInt64ToBool(r.Spanning),
+		OverwriteMappings: sqldb.FromNullInt64ToBool(r.OverwriteMappings),
 		KeepLoaded:        r.KeepLoaded != 0,
-		Changer:           ns(r.Changer),
-		Drive:             ns(r.Drive),
-		CurrentPID:        ns(r.CurrentPid),
+		Changer:           sqldb.FromNullString(r.Changer),
+		Drive:             sqldb.FromNullString(r.Drive),
+		CurrentPID:        sqldb.FromNullString(r.CurrentPid),
 		History: JobHistory{
-			LastRunUpid:           ns(r.LastRunUpid),
-			LastRunStarttime:      ni64(r.LastRunStarttime),
-			LastRunState:          jobStatusState(JobStatus(ni64(r.LastRunStatus))),
-			LastRunStatus:         JobStatus(ni64(r.LastRunStatus)),
-			LastRunEndtime:        ni64(r.LastRunEndtime),
-			LastSuccessfulEndtime: ni64(r.LastSuccessfulEndtime),
-			LastSuccessfulUpid:    ns(r.LastSuccessfulUpid),
-			RetryCount:            ni(r.RetryCount),
-			Duration:              ni64(r.Duration),
+			LastRunUpid:           sqldb.FromNullString(r.LastRunUpid),
+			LastRunStarttime:      sqldb.FromNullInt64(r.LastRunStarttime),
+			LastRunState:          jobStatusState(JobStatus(sqldb.FromNullInt64(r.LastRunStatus))),
+			LastRunStatus:         JobStatus(sqldb.FromNullInt64(r.LastRunStatus)),
+			LastRunEndtime:        sqldb.FromNullInt64(r.LastRunEndtime),
+			LastSuccessfulEndtime: sqldb.FromNullInt64(r.LastSuccessfulEndtime),
+			LastSuccessfulUpid:    sqldb.FromNullString(r.LastSuccessfulUpid),
+			RetryCount:            int(sqldb.FromNullInt64(r.RetryCount)),
+			Duration:              sqldb.FromNullInt64(r.Duration),
 		},
-		CreatedAt: ni64(r.CreatedAt),
+		CreatedAt: sqldb.FromNullInt64(r.CreatedAt),
 	}
 }
 
@@ -199,14 +187,14 @@ func mtfJobCreateParams(j MTFJob) mtfquery.CreateMtfJobParams {
 		SourceKind:         j.SourceKind,
 		SourceRef:          j.SourceRef,
 		Datastore:          j.Datastore,
-		Namespace:          sql.NullString{String: j.Namespace, Valid: j.Namespace != ""},
-		Comment:            sql.NullString{String: j.Comment, Valid: j.Comment != ""},
-		NotificationMode:   sql.NullString{String: j.NotificationMode, Valid: j.NotificationMode != ""},
-		Spanning:           sql.NullInt64{Int64: boolToInt(j.Spanning), Valid: true},
-		OverwriteMappings:  sql.NullInt64{Int64: boolToInt(j.OverwriteMappings), Valid: true},
+		Namespace:          sqldb.NullString(j.Namespace),
+		Comment:            sqldb.NullString(j.Comment),
+		NotificationMode:   sqldb.NullString(j.NotificationMode),
+		Spanning:           sqldb.BoolToNullInt64(j.Spanning),
+		OverwriteMappings:  sqldb.BoolToNullInt64(j.OverwriteMappings),
 		KeepLoaded:         boolToInt(j.KeepLoaded),
-		Changer:            sql.NullString{String: j.Changer, Valid: j.Changer != ""},
-		Drive:              sql.NullString{String: j.Drive, Valid: j.Drive != ""},
+		Changer:            sqldb.NullString(j.Changer),
+		Drive:              sqldb.NullString(j.Drive),
 		CurrentPid:         sql.NullString{},
 		LastRunUpid:        sql.NullString{},
 		LastSuccessfulUpid: sql.NullString{},
@@ -220,22 +208,22 @@ func mtfJobUpdateParams(j MTFJob) mtfquery.UpdateMtfJobParams {
 		SourceKind:            j.SourceKind,
 		SourceRef:             j.SourceRef,
 		Datastore:             j.Datastore,
-		Namespace:             sql.NullString{String: j.Namespace, Valid: j.Namespace != ""},
-		Comment:               sql.NullString{String: j.Comment, Valid: j.Comment != ""},
-		NotificationMode:      sql.NullString{String: j.NotificationMode, Valid: j.NotificationMode != ""},
-		Spanning:              sql.NullInt64{Int64: boolToInt(j.Spanning), Valid: true},
-		OverwriteMappings:     sql.NullInt64{Int64: boolToInt(j.OverwriteMappings), Valid: true},
+		Namespace:             sqldb.NullString(j.Namespace),
+		Comment:               sqldb.NullString(j.Comment),
+		NotificationMode:      sqldb.NullString(j.NotificationMode),
+		Spanning:              sqldb.BoolToNullInt64(j.Spanning),
+		OverwriteMappings:     sqldb.BoolToNullInt64(j.OverwriteMappings),
 		KeepLoaded:            boolToInt(j.KeepLoaded),
-		Changer:               sql.NullString{String: j.Changer, Valid: j.Changer != ""},
-		Drive:                 sql.NullString{String: j.Drive, Valid: j.Drive != ""},
-		LastRunUpid:           sql.NullString{String: j.History.LastRunUpid, Valid: j.History.LastRunUpid != ""},
-		LastSuccessfulUpid:    sql.NullString{String: j.History.LastSuccessfulUpid, Valid: j.History.LastSuccessfulUpid != ""},
-		LastRunStatus:         sql.NullInt64{Int64: int64(j.History.LastRunStatus), Valid: true},
-		RetryCount:            sql.NullInt64{Int64: int64(j.History.RetryCount), Valid: true},
-		LastRunStarttime:      sql.NullInt64{Int64: j.History.LastRunStarttime, Valid: true},
-		LastRunEndtime:        sql.NullInt64{Int64: j.History.LastRunEndtime, Valid: true},
-		LastSuccessfulEndtime: sql.NullInt64{Int64: j.History.LastSuccessfulEndtime, Valid: true},
-		Duration:              sql.NullInt64{Int64: j.History.Duration, Valid: true},
+		Changer:               sqldb.NullString(j.Changer),
+		Drive:                 sqldb.NullString(j.Drive),
+		LastRunUpid:           sqldb.NullString(j.History.LastRunUpid),
+		LastSuccessfulUpid:    sqldb.NullString(j.History.LastSuccessfulUpid),
+		LastRunStatus:         sqldb.NullInt64(int64(j.History.LastRunStatus)),
+		RetryCount:            sqldb.NullInt64(int64(j.History.RetryCount)),
+		LastRunStarttime:      sqldb.NullInt64(j.History.LastRunStarttime),
+		LastRunEndtime:        sqldb.NullInt64(j.History.LastRunEndtime),
+		LastSuccessfulEndtime: sqldb.NullInt64(j.History.LastSuccessfulEndtime),
+		Duration:              sqldb.NullInt64(j.History.Duration),
 		ID:                    j.ID,
 	}
 }
@@ -284,14 +272,4 @@ type JobHistory struct {
 	LastSuccessfulUpid    string    `json:"last-successful-upid"`
 	RetryCount            int       `json:"retry-count"`
 	Duration              int64     `json:"duration"`
-}
-
-type InventoryRun struct {
-	ID          int64  `json:"id"`
-	Changer     string `json:"changer"`
-	StartedAt   int64  `json:"started_at"`
-	CompletedAt int64  `json:"completed_at"`
-	Status      string `json:"status"`
-	Cartridges  int    `json:"cartridges"`
-	Message     string `json:"message"`
 }

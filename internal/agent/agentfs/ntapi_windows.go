@@ -11,21 +11,6 @@ type fileStandardInfo struct {
 	_              [2]byte
 }
 
-type UnicodeString struct {
-	Length        uint16
-	MaximumLength uint16
-	Buffer        *uint16
-}
-
-type ObjectAttributes struct {
-	Length                   uint32
-	RootDirectory            uintptr
-	ObjectName               *UnicodeString
-	Attributes               uint32
-	SecurityDescriptor       uintptr
-	SecurityQualityOfService uintptr
-}
-
 type IoStatusBlock struct {
 	Status      int32
 	Information uintptr

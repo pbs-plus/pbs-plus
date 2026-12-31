@@ -17,7 +17,7 @@ func loadSevenFixture(t *testing.T, name string) (*zipOverlay, []byte) {
 	if err != nil {
 		t.Fatalf("read fixture: %v", err)
 	}
-	ov, perr := parseArchiveOverlay(func(_ context.Context, p []byte, off int64) (int, error) {
+	ov, perr := parseArchiveOverlay(t.Context(), func(_ context.Context, p []byte, off int64) (int, error) {
 		if off >= int64(len(raw)) {
 			return 0, io.EOF
 		}
@@ -119,7 +119,7 @@ func TestSevenGates(t *testing.T) {
 			}
 			return n, nil
 		}
-		if _, err := parseArchiveOverlay(ra, int64(len(raw)), zipMaxEntries); !errors.Is(err, tc.want) {
+		if _, err := parseArchiveOverlay(t.Context(), ra, int64(len(raw)), zipMaxEntries); !errors.Is(err, tc.want) {
 			t.Errorf("%s: err = %v", tc.fixture, err)
 		}
 	}

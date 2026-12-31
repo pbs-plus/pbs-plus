@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/pbs-plus/pbs-plus/internal/log"
 )
@@ -36,7 +37,7 @@ func runShellScript(
 	envVars []string,
 	onLine func(string),
 ) (string, map[string]string, error) {
-	if err := os.Chmod(scriptFilePath, 0755); err != nil {
+	if err := os.Chmod(scriptFilePath, 0755); err != nil { //nolint:gosec
 		return "", nil, fmt.Errorf(
 			"failed to make script file executable: %w", err,
 		)
@@ -70,6 +71,8 @@ func runShellScript(
 
 	cmd := exec.CommandContext(ctx, interpreter, scriptFilePath, envFilePath)
 	cmd.Env = append(os.Environ(), envVars...)
+	configureScriptCmd(cmd)
+	cmd.WaitDelay = 2 * time.Second
 
 	output := &scriptOutput{onLine: onLine}
 	cmd.Stdout = output
@@ -79,22 +82,13 @@ func runShellScript(
 		return "", nil, fmt.Errorf("failed to start script: %w", err)
 	}
 
-	done := make(chan error, 1)
-	go func() {
-		done <- cmd.Wait()
-	}()
-
-	var runErr error
-	select {
-	case <-ctx.Done():
-		if cmd.Process != nil {
-			if err := cmd.Process.Kill(); err != nil {
-				log.Error(err, "failed to kill the script after its context ended", "pid", cmd.Process.Pid)
-			}
+	runErr := cmd.Wait()
+	if runErr != nil {
+		if ctx.Err() != nil {
+			runErr = ctx.Err()
+		} else if errors.Is(runErr, exec.ErrWaitDelay) {
+			runErr = nil
 		}
-		<-done
-		runErr = ctx.Err()
-	case runErr = <-done:
 	}
 	output.Flush()
 

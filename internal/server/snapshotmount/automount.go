@@ -164,8 +164,8 @@ func submitBatchMount(ctx context.Context, engine *jobs.Engine, p Profile, plann
 	}
 }
 
-func mustStoreRoot(p Profile) string {
-	dsInfo, err := cli.GetDatastoreInfo(p.Datastore)
+func mustStoreRoot(ctx context.Context, p Profile) string {
+	dsInfo, err := cli.GetDatastoreInfoContext(ctx, p.Datastore)
 	if err != nil {
 		return ""
 	}
@@ -203,9 +203,9 @@ func saveSkips(id string, skips map[string]time.Time) {
 // profile-owned group so the reconcile loop does not remount it. The stored
 // time is the group's latest snapshot at unmount time, so a newer latest
 // still triggers a remount (replace semantics).
-func RecordProfileSkip(s Session) {
+func RecordProfileSkip(ctx context.Context, s Session) {
 	at := time.Now()
-	if dsInfo, err := cli.GetDatastoreInfo(s.Datastore); err == nil {
+	if dsInfo, err := cli.GetDatastoreInfoContext(ctx, s.Datastore); err == nil {
 		if bt, _, err := LatestSnapshotIn(dsInfo.Path, s.Namespace, s.BackupType, s.BackupID); err == nil {
 			if parsed, err := time.Parse(time.RFC3339, bt); err == nil {
 				at = parsed
@@ -261,7 +261,7 @@ func sessionLive(s Session) bool {
 // shared target, stale or vanished mounts cleaned up.
 func reconcileProfile(ctx context.Context, engine *jobs.Engine, p Profile) error {
 	share := profileShare(p)
-	storeRoot := mustStoreRoot(p)
+	storeRoot := mustStoreRoot(ctx, p)
 	if storeRoot == "" {
 		return fmt.Errorf("datastore %s has no path", p.Datastore)
 	}

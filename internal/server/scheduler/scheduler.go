@@ -19,7 +19,11 @@ import (
 	"github.com/pbs-plus/pbs-plus/internal/server/verification"
 )
 
-const schedulerTickInterval = 30 * time.Second
+const (
+	schedulerTickInterval   = 30 * time.Second
+	logKeyBackupID          = "backupID"
+	logKeyVerificationJobID = "verificationJobID"
+)
 
 type Scheduler struct {
 	ctx    context.Context
@@ -101,20 +105,30 @@ func (s *Scheduler) hasActiveExecution(kind, definitionID string) bool {
 	return true
 }
 
-func (s *Scheduler) submitBackup(b coredb.Backup, trigger string, occurrence time.Time) error {
-	if s.hasActiveExecution(jobs.WorkflowBackup, b.ID) {
-		log.Info("scheduler: skipping backup, execution already queued or running", "backupID", b.ID, "trigger", trigger)
+func (s *Scheduler) submitScheduledWorkflow(
+	workflow string,
+	logKey string,
+	jobID string,
+	trigger string,
+	occurrence time.Time,
+	input any,
+	retry int,
+	retryInterval int,
+	prepareQueue func() error,
+) error {
+	if s.hasActiveExecution(workflow, jobID) {
+		log.Info("scheduler: skipping "+workflow+", execution already queued or running", logKey, jobID, "trigger", trigger)
 		return nil
 	}
 	request, err := jobs.NewWorkflowSubmit(
-		jobs.WorkflowBackup,
-		b.ID,
+		workflow,
+		jobID,
 		trigger,
-		fmt.Sprintf("backup:%s:%s:%d", b.ID, trigger, occurrence.Unix()),
-		jobs.BackupInput{},
-		[]string{"backup:" + b.ID},
-		b.Retry+1,
-		time.Duration(max(b.RetryInterval, 1))*time.Minute,
+		fmt.Sprintf("%s:%s:%s:%d", workflow, jobID, trigger, occurrence.Unix()),
+		input,
+		[]string{workflow + ":" + jobID},
+		retry+1,
+		time.Duration(max(retryInterval, 1))*time.Minute,
 	)
 	if err != nil {
 		return err
@@ -124,11 +138,25 @@ func (s *Scheduler) submitBackup(b coredb.Backup, trigger string, occurrence tim
 		return err
 	}
 	if created {
-		if err := backup.PrepareQueue(s.app, b, false); err != nil {
-			log.Error(err, "Scheduler: failed to mint backup queued task", "backupID", b.ID)
+		if err := prepareQueue(); err != nil {
+			log.Error(err, "Scheduler: failed to mint "+workflow+" queued task", logKey, jobID)
 		}
 	}
 	return nil
+}
+
+func (s *Scheduler) submitBackup(b coredb.Backup, trigger string, occurrence time.Time) error {
+	return s.submitScheduledWorkflow(
+		jobs.WorkflowBackup,
+		logKeyBackupID,
+		b.ID,
+		trigger,
+		occurrence,
+		jobs.BackupInput{},
+		b.Retry,
+		b.RetryInterval,
+		func() error { return backup.PrepareQueue(s.app.Ctx, s.app, b, false) },
+	)
 }
 
 func (s *Scheduler) checkBackups() {
@@ -143,16 +171,16 @@ func (s *Scheduler) checkBackups() {
 	for _, b := range backups {
 		if b.Schedule != "" {
 			if nextRun, ok := s.shouldRunScheduled(b.Schedule, b.History.LastRunStarttime, now); ok {
-				log.Info("scheduler: scheduled backup is due, submitting", "backupID", b.ID, "nextRun", nextRun)
+				log.Info("scheduler: scheduled backup is due, submitting", logKeyBackupID, b.ID, "nextRun", nextRun)
 				if err := s.submitBackup(b, "scheduled", nextRun); err != nil {
-					log.Error(err, "Scheduler: failed to submit backup", "backupID", b.ID)
+					log.Error(err, "Scheduler: failed to submit backup", logKeyBackupID, b.ID)
 				}
 			}
 		}
 		if b.Retry > 0 && s.shouldRetryBackup(b, now) {
-			log.Info("scheduler: backup retry is due, submitting", "backupID", b.ID)
+			log.Info("scheduler: backup retry is due, submitting", logKeyBackupID, b.ID)
 			if err := s.submitBackup(b, "retry", time.Unix(b.History.LastRunEndtime, 0)); err != nil {
-				log.Error(err, "Scheduler: failed to submit backup retry", "backupID", b.ID)
+				log.Error(err, "Scheduler: failed to submit backup retry", logKeyBackupID, b.ID)
 			}
 		}
 	}
@@ -233,7 +261,7 @@ func (s *Scheduler) checkRestores() {
 		if _, created, err := s.app.Engine.Submit(s.app.Ctx, request); err != nil {
 			log.Error(err, "Scheduler: failed to submit restore", "restoreID", r.ID)
 		} else if created {
-			if err := restore.PrepareQueue(s.app, r, false); err != nil {
+			if err := restore.PrepareQueue(s.app.Ctx, s.app, r, false); err != nil {
 				log.Error(err, "Scheduler: failed to mint restore queued task", "restoreID", r.ID)
 			}
 		}
@@ -296,45 +324,29 @@ func (s *Scheduler) checkVerifications() {
 			if vJob.PendingSince == 0 {
 				vJob.PendingSince = now.Unix()
 				if err := s.app.CoreDB.UpdateVerificationJob(nil, vJob); err != nil {
-					log.Error(err, "Scheduler: failed to set pending_since", "verificationJobID", vJob.ID)
+					log.Error(err, "Scheduler: failed to set pending_since", logKeyVerificationJobID, vJob.ID)
 				}
 			}
 			continue
 		}
 		if err := s.submitVerification(vJob, "scheduled", time.Unix(vJob.History.LastRunEndtime, 0)); err != nil {
-			log.Error(err, "Scheduler: failed to submit verification", "verificationJobID", vJob.ID)
+			log.Error(err, "Scheduler: failed to submit verification", logKeyVerificationJobID, vJob.ID)
 		}
 	}
 }
 
 func (s *Scheduler) submitVerification(vJob coredb.VerificationJob, trigger string, occurrence time.Time) error {
-	if s.hasActiveExecution(jobs.WorkflowVerification, vJob.ID) {
-		log.Info("scheduler: skipping verification, execution already queued or running", "verificationJobID", vJob.ID, "trigger", trigger)
-		return nil
-	}
-	request, err := jobs.NewWorkflowSubmit(
+	return s.submitScheduledWorkflow(
 		jobs.WorkflowVerification,
+		logKeyVerificationJobID,
 		vJob.ID,
 		trigger,
-		fmt.Sprintf("verification:%s:%s:%d", vJob.ID, trigger, occurrence.Unix()),
+		occurrence,
 		jobs.VerificationInput{},
-		[]string{"verification:" + vJob.ID},
-		vJob.Retry+1,
-		time.Duration(max(vJob.RetryInterval, 1))*time.Minute,
+		vJob.Retry,
+		vJob.RetryInterval,
+		func() error { return verification.PrepareQueue(s.app.Ctx, s.app, vJob, false) },
 	)
-	if err != nil {
-		return err
-	}
-	_, created, err := s.app.Engine.Submit(s.app.Ctx, request)
-	if err != nil {
-		return err
-	}
-	if created {
-		if err := verification.PrepareQueue(s.app, vJob, false); err != nil {
-			log.Error(err, "Scheduler: failed to mint verification queued task", "verificationJobID", vJob.ID)
-		}
-	}
-	return nil
 }
 
 // TriggerPendingVerifications submits verification jobs that waited on backup completion.
@@ -371,11 +383,11 @@ func (s *Scheduler) TriggerPendingVerifications(backupJobID string) {
 
 		vJob.PendingSince = 0
 		if err := s.app.CoreDB.UpdateVerificationJob(nil, vJob); err != nil {
-			log.Error(err, "failed to clear pending_since", "verificationJobID", vJob.ID)
+			log.Error(err, "failed to clear pending_since", logKeyVerificationJobID, vJob.ID)
 			continue
 		}
 		if err := s.submitVerification(vJob, "backup_complete", time.Unix(vJob.History.LastRunEndtime, 0)); err != nil {
-			log.Error(err, "failed to submit verification", "backupJobID", backupJobID, "verificationJobID", vJob.ID)
+			log.Error(err, "failed to submit verification", "backupJobID", backupJobID, logKeyVerificationJobID, vJob.ID)
 		}
 	}
 }

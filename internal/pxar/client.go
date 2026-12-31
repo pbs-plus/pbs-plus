@@ -220,7 +220,7 @@ func (c *Client) ReadFileContentReader(ctx context.Context, contentStart, conten
 			defer close(streamDone)
 			const chunkSize = 4 << 20
 
-			bptr := clientBufPool.Get().(*[]byte)
+			bptr, _ := clientBufPool.Get().(*[]byte)
 			buf := *bptr
 			defer clientBufPool.Put(bptr)
 
@@ -265,7 +265,7 @@ func (c *Client) ReadFileContentReader(ctx context.Context, contentStart, conten
 			}
 
 			defer func() {
-				closeReq := closeContentReq{HandleID: handleResp.HandleID}
+				closeReq := closeContentReq(handleResp)
 				if err := c.pipe.Call(context.Background(), "pxar.CloseContent", &closeReq, nil); err != nil {
 					log.Error(err, "")
 				}

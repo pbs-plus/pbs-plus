@@ -178,7 +178,7 @@ func (a *API) executionToView(ctx context.Context, exec jobdb.Execution, include
 		view.UPID = executionActiveLastUPID(ctx, a.app, exec)
 	}
 	if view.UPID != "" {
-		if parsed, err := tasklog.GetTaskByUPID(view.UPID); err == nil {
+		if parsed, err := tasklog.GetTaskByUPID(ctx, view.UPID); err == nil {
 			summary := taskSummaryFromProxmoxTask(parsed)
 			view.Task = &summary
 		}
@@ -351,7 +351,7 @@ func (a *API) ExecutionCancelHandler() http.HandlerFunc {
 			switch exec.Kind {
 			case jobs.WorkflowBackup:
 				if b, err := a.app.Backup.GetBackup(exec.DefinitionID); err == nil {
-					if cancelErr := backup.CancelQueued(a.app, b); cancelErr != nil {
+					if cancelErr := backup.CancelQueued(r.Context(), a.app, b); cancelErr != nil {
 						writeDomainError(w, cancelErr)
 						return
 					}
@@ -359,7 +359,7 @@ func (a *API) ExecutionCancelHandler() http.HandlerFunc {
 				}
 			case jobs.WorkflowRestore:
 				if rst, err := a.app.Restore.GetRestore(exec.DefinitionID); err == nil {
-					if cancelErr := restore.CancelQueued(a.app, rst); cancelErr != nil {
+					if cancelErr := restore.CancelQueued(r.Context(), a.app, rst); cancelErr != nil {
 						writeDomainError(w, cancelErr)
 						return
 					}
@@ -367,7 +367,7 @@ func (a *API) ExecutionCancelHandler() http.HandlerFunc {
 				}
 			case jobs.WorkflowVerification:
 				if vj, err := a.app.Verification.GetVerificationJob(exec.DefinitionID); err == nil {
-					if cancelErr := verification.CancelQueued(a.app, vj); cancelErr != nil {
+					if cancelErr := verification.CancelQueued(r.Context(), a.app, vj); cancelErr != nil {
 						writeDomainError(w, cancelErr)
 						return
 					}
@@ -376,7 +376,7 @@ func (a *API) ExecutionCancelHandler() http.HandlerFunc {
 			case jobs.WorkflowMtfMigration:
 				if a.app.MtfDB != nil {
 					if _, err := a.app.MtfDB.GetMtfJob(r.Context(), exec.DefinitionID); err == nil {
-						if cancelErr := mtf.CancelQueued(a.app, exec.DefinitionID); cancelErr != nil {
+						if cancelErr := mtf.CancelQueued(r.Context(), a.app, exec.DefinitionID); cancelErr != nil {
 							writeDomainError(w, cancelErr)
 							return
 						}

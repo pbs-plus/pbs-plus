@@ -123,7 +123,7 @@ func detectServerVersion(ctx context.Context, target Target, password string, ca
 		return ServerVersion{}, fmt.Errorf("create database probe directory: %w", err)
 	}
 	defer func() { _ = os.RemoveAll(secretsDir) }()
-	if err := os.Chmod(secretsDir, 0o700); err != nil {
+	if err := os.Chmod(secretsDir, 0o700); err != nil { //nolint:gosec
 		return ServerVersion{}, fmt.Errorf("secure database probe directory: %w", err)
 	}
 

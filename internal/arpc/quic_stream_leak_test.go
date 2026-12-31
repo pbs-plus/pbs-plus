@@ -21,7 +21,7 @@ func newLeakTestQuicPair(t *testing.T, agentRouter Router) *QuicPipe {
 		MinVersion:   tls.VersionTLS13,
 	}
 
-	transport, err := NewQuicTransport("127.0.0.1:0", nil)
+	transport, err := newTestQuicTransport("127.0.0.1:0", nil)
 	if err != nil {
 		t.Fatalf("quic transport: %v", err)
 	}

@@ -5,7 +5,8 @@ import (
 )
 
 func Definitions() []js.Value {
-	items := append(models, scriptSelector, scriptEditWindow, scriptPanel)
+	items := append([]js.Value(nil), models...)
+	items = append(items, scriptSelector, scriptEditWindow, scriptPanel)
 	items = append(items, selectors...)
 	items = append(items, calendarEventSelector)
 	items = append(items, pathSelectors...)

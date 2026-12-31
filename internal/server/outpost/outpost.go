@@ -344,25 +344,6 @@ func Attach(outpostName string, a Attachment) error {
 	return nil
 }
 
-// AttachShared attaches a share idempotently: a no-op when the same share is
-// already attached at the same path, an error on a conflicting path.
-func AttachShared(outpostName, share, path string) error {
-	mgr.mu.RLock()
-	_, running := mgr.instances[outpostName]
-	existing, attached := mgr.attached[outpostName][share]
-	mgr.mu.RUnlock()
-	if !running {
-		return fmt.Errorf("outpost %q is not running", outpostName)
-	}
-	if attached {
-		if existing.Path == path {
-			return nil
-		}
-		return fmt.Errorf("share %q on outpost %q is already attached to %s", share, outpostName, existing.Path)
-	}
-	return Attach(outpostName, Attachment{Name: share, ReadOnly: false, Path: path})
-}
-
 // AttachSub adds one sub-directory mount to an outpost's shared share.
 func AttachSub(outpostName, share, sub string, a Attachment) error {
 	mgr.mu.Lock()

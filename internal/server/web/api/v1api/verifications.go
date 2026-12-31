@@ -3,7 +3,7 @@
 package v1api
 
 import (
-	"errors"
+	"context"
 	"net/http"
 	"strings"
 	"time"
@@ -11,11 +11,9 @@ import (
 	"github.com/pbs-plus/pbs-plus/internal/log"
 	"github.com/pbs-plus/pbs-plus/internal/server/coredb"
 	"github.com/pbs-plus/pbs-plus/internal/server/jobs"
-	"github.com/pbs-plus/pbs-plus/internal/server/jobs/jobdb"
 	"github.com/pbs-plus/pbs-plus/internal/server/verification"
 	"github.com/pbs-plus/pbs-plus/internal/server/web/api/extjs"
 	"github.com/pbs-plus/pbs-plus/internal/server/web/api/respond"
-	"github.com/pbs-plus/pbs-plus/internal/validate"
 )
 
 type VerificationView struct {
@@ -81,11 +79,7 @@ func verificationToView(v coredb.VerificationJob, activeExecID string) Verificat
 // VerificationsHandler serves GET /api/v1/verifications.
 func (a *API) VerificationsHandler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet {
-			respond.MethodNotAllowed(w, r)
-			return
-		}
-		caller, ok := callerOrForbid(w, r)
+		caller, ok := a.guardRequest(w, r, http.MethodGet, false)
 		if !ok {
 			return
 		}
@@ -126,18 +120,8 @@ func (a *API) VerificationsHandler() http.HandlerFunc {
 // VerificationSingleHandler serves GET /api/v1/verifications/{id}.
 func (a *API) VerificationSingleHandler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet {
-			respond.MethodNotAllowed(w, r)
-			return
-		}
-		caller, ok := callerOrForbid(w, r)
+		caller, id, ok := a.guardJobRequest(w, r, http.MethodGet, false)
 		if !ok {
-			return
-		}
-
-		id := strings.TrimSpace(r.PathValue("id"))
-		if err := validate.ValidateJobId(id); err != nil {
-			respond.BadRequest(w, "%v", err)
 			return
 		}
 
@@ -146,17 +130,11 @@ func (a *API) VerificationSingleHandler() http.HandlerFunc {
 			writeDomainError(w, err)
 			return
 		}
-		if !caller.CanReadStore(job.Store) {
-			respond.Error(w, http.StatusForbidden, errors.New("insufficient PBS permissions for verification datastore"))
+		if !requireScope(w, caller.CanReadStore(job.Store), "insufficient PBS permissions for verification datastore") {
 			return
 		}
 
-		activeID := ""
-		if a.app.Engine != nil {
-			if exec, err := a.app.Engine.ActiveExecution(r.Context(), jobs.WorkflowVerification, job.ID); err == nil {
-				activeID = exec.ID
-			}
-		}
+		activeID := a.activeExecutionID(r.Context(), jobs.WorkflowVerification, job.ID)
 		writeJSON(w, http.StatusOK, verificationToView(job, activeID))
 	}
 }
@@ -164,18 +142,8 @@ func (a *API) VerificationSingleHandler() http.HandlerFunc {
 // VerificationResultsHandler serves GET /api/v1/verifications/{id}/results.
 func (a *API) VerificationResultsHandler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet {
-			respond.MethodNotAllowed(w, r)
-			return
-		}
-		caller, ok := callerOrForbid(w, r)
+		caller, id, ok := a.guardJobRequest(w, r, http.MethodGet, false)
 		if !ok {
-			return
-		}
-
-		id := strings.TrimSpace(r.PathValue("id"))
-		if err := validate.ValidateJobId(id); err != nil {
-			respond.BadRequest(w, "%v", err)
 			return
 		}
 
@@ -184,8 +152,7 @@ func (a *API) VerificationResultsHandler() http.HandlerFunc {
 			writeDomainError(w, err)
 			return
 		}
-		if !caller.CanReadStore(job.Store) {
-			respond.Error(w, http.StatusForbidden, errors.New("insufficient PBS permissions for verification datastore"))
+		if !requireScope(w, caller.CanReadStore(job.Store), "insufficient PBS permissions for verification datastore") {
 			return
 		}
 
@@ -219,21 +186,8 @@ func (a *API) VerificationResultsHandler() http.HandlerFunc {
 // VerificationRunHandler serves POST /api/v1/verifications/{id}/run.
 func (a *API) VerificationRunHandler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			respond.MethodNotAllowed(w, r)
-			return
-		}
-		caller, ok := callerOrForbid(w, r)
+		caller, id, ok := a.guardJobRequest(w, r, http.MethodPost, true)
 		if !ok {
-			return
-		}
-		if !requireEngine(w, a.app) {
-			return
-		}
-
-		id := strings.TrimSpace(r.PathValue("id"))
-		if err := validate.ValidateJobId(id); err != nil {
-			respond.BadRequest(w, "%v", err)
 			return
 		}
 
@@ -242,8 +196,7 @@ func (a *API) VerificationRunHandler() http.HandlerFunc {
 			writeDomainError(w, err)
 			return
 		}
-		if !caller.CanTriggerVerification(job.Store) {
-			respond.Error(w, http.StatusForbidden, errors.New("insufficient PBS permissions to trigger verification"))
+		if !requireScope(w, caller.CanTriggerVerification(job.Store), "insufficient PBS permissions to trigger verification") {
 			return
 		}
 
@@ -252,95 +205,22 @@ func (a *API) VerificationRunHandler() http.HandlerFunc {
 			return
 		}
 
-		idemKey, err := idempotencyKeyFromRequest(r, req.IdempotencyKey)
-		if err != nil {
-			respond.BadRequest(w, "%v", err)
-			return
-		}
-		dedupeKey := ""
-		if idemKey != "" {
-			dedupeKey = "api:verification:" + job.ID + ":" + idemKey
-			existing, getErr := a.app.Engine.GetByDedupeKey(r.Context(), dedupeKey)
-			if getErr == nil {
-				timedOut := false
-				if req.Wait && !isTerminalExecutionState(existing.State) {
-					var waitErr error
-					existing, timedOut, waitErr = waitForExecution(w, r, a.app.Engine, existing.ID, req.WaitTimeoutSeconds)
-					if waitErr != nil && r.Context().Err() != nil {
-						return
-					}
+		a.triggerJobExecution(w, r, jobTriggerSpec{
+			workflowKind:       jobs.WorkflowVerification,
+			jobKindLabel:       "verification",
+			jobID:              job.ID,
+			idempotencyKey:     req.IdempotencyKey,
+			wait:               req.Wait,
+			waitTimeoutSeconds: req.WaitTimeoutSeconds,
+			input:              jobs.VerificationInput{Web: false},
+			locks:              []string{"verification:" + job.ID},
+			maxAttempts:        job.Retry + 1,
+			retryInterval:      time.Duration(max(job.RetryInterval, 1)) * time.Minute,
+			onCreated: func(ctx context.Context) {
+				if prepErr := verification.PrepareQueue(ctx, a.app, job, false); prepErr != nil {
+					log.Error(prepErr, "v1api: failed to prepare verification queue task", "verificationJobID", job.ID)
 				}
-				writeTriggerResult(w, http.StatusOK, TriggerResponse{
-					JobID:     job.ID,
-					Replayed:  true,
-					TimedOut:  timedOut,
-					Execution: a.executionToView(r.Context(), existing, false),
-				})
-				return
-			} else if !errors.Is(getErr, jobdb.ErrNotFound) {
-				writeDomainError(w, getErr)
-				return
-			}
-		}
-
-		if active, err := a.app.Engine.ActiveExecution(r.Context(), jobs.WorkflowVerification, job.ID); err == nil {
-			writeActiveConflict(w, "verification", job.ID, active.ID)
-			return
-		} else if !errors.Is(err, jobdb.ErrNotFound) {
-			writeDomainError(w, err)
-			return
-		}
-
-		submitReq, err := jobs.NewWorkflowSubmit(
-			jobs.WorkflowVerification,
-			job.ID,
-			"api",
-			dedupeKey,
-			jobs.VerificationInput{Web: false},
-			[]string{"verification:" + job.ID},
-			job.Retry+1,
-			time.Duration(max(job.RetryInterval, 1))*time.Minute,
-		)
-		if err != nil {
-			writeDomainError(w, err)
-			return
-		}
-
-		execution, created, err := a.app.Engine.Submit(r.Context(), submitReq)
-		if err != nil {
-			writeDomainError(w, err)
-			return
-		}
-		if created {
-			if prepErr := verification.PrepareQueue(a.app, job, false); prepErr != nil {
-				log.Error(prepErr, "v1api: failed to prepare verification queue task", "verificationJobID", job.ID)
-			}
-		}
-
-		timedOut := false
-		status := http.StatusAccepted
-		if !created {
-			status = http.StatusOK
-		}
-		if req.Wait {
-			waited, tOut, waitErr := waitForExecution(w, r, a.app.Engine, execution.ID, req.WaitTimeoutSeconds)
-			if waitErr != nil && r.Context().Err() != nil {
-				return
-			}
-			if waitErr == nil {
-				execution = waited
-			}
-			timedOut = tOut
-			if !timedOut {
-				status = http.StatusOK
-			}
-		}
-
-		writeTriggerResult(w, status, TriggerResponse{
-			JobID:     job.ID,
-			Replayed:  !created,
-			TimedOut:  timedOut,
-			Execution: a.executionToView(r.Context(), execution, false),
+			},
 		})
 	}
 }
@@ -348,21 +228,8 @@ func (a *API) VerificationRunHandler() http.HandlerFunc {
 // VerificationStopHandler serves POST /api/v1/verifications/{id}/stop.
 func (a *API) VerificationStopHandler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			respond.MethodNotAllowed(w, r)
-			return
-		}
-		caller, ok := callerOrForbid(w, r)
+		caller, id, ok := a.guardJobRequest(w, r, http.MethodPost, true)
 		if !ok {
-			return
-		}
-		if !requireEngine(w, a.app) {
-			return
-		}
-
-		id := strings.TrimSpace(r.PathValue("id"))
-		if err := validate.ValidateJobId(id); err != nil {
-			respond.BadRequest(w, "%v", err)
 			return
 		}
 
@@ -371,35 +238,12 @@ func (a *API) VerificationStopHandler() http.HandlerFunc {
 			writeDomainError(w, err)
 			return
 		}
-		if !caller.CanTriggerVerification(job.Store) {
-			respond.Error(w, http.StatusForbidden, errors.New("insufficient PBS permissions to stop verification"))
+		if !requireScope(w, caller.CanTriggerVerification(job.Store), "insufficient PBS permissions to stop verification") {
 			return
 		}
 
-		active, err := a.app.Engine.ActiveExecution(r.Context(), jobs.WorkflowVerification, job.ID)
-		if errors.Is(err, jobdb.ErrNotFound) {
-			writeJSON(w, http.StatusOK, StopResponse{JobID: job.ID, Stopped: false})
-			return
-		}
-		if err != nil {
-			writeDomainError(w, err)
-			return
-		}
-
-		if err := verification.CancelQueued(a.app, job); err != nil {
-			writeDomainError(w, err)
-			return
-		}
-
-		state := active.State
-		if updated, getErr := a.app.Engine.Get(r.Context(), active.ID); getErr == nil {
-			state = updated.State
-		}
-		writeJSON(w, http.StatusOK, StopResponse{
-			JobID:       job.ID,
-			ExecutionID: active.ID,
-			Stopped:     true,
-			State:       state,
+		a.stopJobExecution(w, r, jobs.WorkflowVerification, job.ID, func(ctx context.Context) error {
+			return verification.CancelQueued(ctx, a.app, job)
 		})
 	}
 }

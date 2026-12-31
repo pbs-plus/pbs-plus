@@ -7,169 +7,74 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/pbs-plus/pbs-plus/internal/log"
 	"github.com/pbs-plus/pbs-plus/internal/server/coredb/corequery"
+	"github.com/pbs-plus/pbs-plus/internal/sqldb"
 )
 
-func (db *Store) CreateScript(tx *Transaction, script Script) (err error) {
-	var commitNeeded bool = false
-	q := db.queries
-
-	if tx == nil {
-		tx, err = db.NewTransaction()
-		if err != nil {
-			return fmt.Errorf("CreateScript: failed to begin transaction: %w", err)
-		}
-		defer func() {
-			if p := recover(); p != nil {
-				if err := tx.Rollback(); err != nil {
-					log.Error(err, "")
-				}
-				panic(p)
-			} else if err != nil {
-				if rbErr := tx.Rollback(); rbErr != nil && !errors.Is(rbErr, sql.ErrTxDone) {
-					log.Error(fmt.Errorf("CreateScript: failed to rollback transaction: %w", rbErr), "")
-				}
-			} else if commitNeeded {
-				if cErr := tx.Commit(); cErr != nil {
-					err = fmt.Errorf("CreateScript: failed to commit transaction: %w", cErr)
-					log.Error(err, "")
-				}
-			} else {
-				if rbErr := tx.Rollback(); rbErr != nil && !errors.Is(rbErr, sql.ErrTxDone) {
-					log.Error(fmt.Errorf("CreateScript: failed to rollback transaction: %w", rbErr), "")
-				}
-			}
-		}()
+func scriptFromRow(row corequery.GetScriptRow) Script {
+	return Script{
+		Path:        row.Path,
+		Description: sqldb.FromNullString(row.Description),
+		JobCount:    int(row.JobCount),
+		TargetCount: int(row.TargetCount),
 	}
-	q = db.queries.WithTx(tx.Tx)
-
-	if script.Path == "" {
-		return fmt.Errorf("script path empty")
-	}
-
-	err = q.CreateScript(db.ctx, corequery.CreateScriptParams{
-		Path:        script.Path,
-		Description: toNullString(script.Description),
-	})
-	if err != nil {
-		return fmt.Errorf("CreateScript: error inserting script: %w", err)
-	}
-
-	commitNeeded = true
-	return nil
 }
 
-func (db *Store) UpdateScript(tx *Transaction, script Script) (err error) {
-	var commitNeeded bool = false
-	q := db.queries
-
-	if tx == nil {
-		tx, err = db.NewTransaction()
-		if err != nil {
-			return fmt.Errorf("UpdateScript: failed to begin transaction: %w", err)
+func (db *Store) CreateScript(tx *Transaction, script Script) error {
+	return db.withTx(db.ctx, tx, func(q *corequery.Queries) error {
+		if script.Path == "" {
+			return fmt.Errorf("script path empty")
 		}
-		defer func() {
-			if p := recover(); p != nil {
-				if err := tx.Rollback(); err != nil {
-					log.Error(err, "")
-				}
-				panic(p)
-			} else if err != nil {
-				if rbErr := tx.Rollback(); rbErr != nil && !errors.Is(rbErr, sql.ErrTxDone) {
-					log.Error(fmt.Errorf("UpdateScript: failed to rollback transaction: %w", rbErr), "")
-				}
-			} else if commitNeeded {
-				if cErr := tx.Commit(); cErr != nil {
-					err = fmt.Errorf("UpdateScript: failed to commit transaction: %w", cErr)
-					log.Error(err, "")
-				}
-			} else {
-				if rbErr := tx.Rollback(); rbErr != nil && !errors.Is(rbErr, sql.ErrTxDone) {
-					log.Error(fmt.Errorf("UpdateScript: failed to rollback transaction: %w", rbErr), "")
-				}
-			}
-		}()
-	}
-	q = db.queries.WithTx(tx.Tx)
 
-	if script.Path == "" {
-		return fmt.Errorf("script path empty")
-	}
-
-	err = q.UpdateScript(db.ctx, corequery.UpdateScriptParams{
-		Description: toNullString(script.Description),
-		Path:        script.Path,
+		if err := q.CreateScript(db.ctx, corequery.CreateScriptParams{
+			Path:        script.Path,
+			Description: sqldb.NullString(script.Description),
+		}); err != nil {
+			return fmt.Errorf("CreateScript: error inserting script: %w", err)
+		}
+		return nil
 	})
-	if err != nil {
-		return fmt.Errorf("UpdateScript: error updating script: %w", err)
-	}
-
-	commitNeeded = true
-	return nil
 }
 
-func (db *Store) DeleteScript(tx *Transaction, name string) (err error) {
-	var commitNeeded bool = false
-	q := db.queries
-
-	if tx == nil {
-		tx, err = db.NewTransaction()
-		if err != nil {
-			return fmt.Errorf("DeleteScript: failed to begin transaction: %w", err)
+func (db *Store) UpdateScript(tx *Transaction, script Script) error {
+	return db.withTx(db.ctx, tx, func(q *corequery.Queries) error {
+		if script.Path == "" {
+			return fmt.Errorf("script path empty")
 		}
-		defer func() {
-			if p := recover(); p != nil {
-				if err := tx.Rollback(); err != nil {
-					log.Error(err, "")
-				}
-				panic(p)
-			} else if err != nil {
-				if rbErr := tx.Rollback(); rbErr != nil && !errors.Is(rbErr, sql.ErrTxDone) {
-					log.Error(fmt.Errorf("DeleteScript: failed to rollback transaction: %w", rbErr), "")
-				}
-			} else if commitNeeded {
-				if cErr := tx.Commit(); cErr != nil {
-					err = fmt.Errorf("DeleteScript: failed to commit transaction: %w", cErr)
-					log.Error(err, "")
-				}
-			} else {
-				if rbErr := tx.Rollback(); rbErr != nil && !errors.Is(rbErr, sql.ErrTxDone) {
-					log.Error(fmt.Errorf("DeleteScript: failed to rollback transaction: %w", rbErr), "")
-				}
-			}
-		}()
-	}
-	q = db.queries.WithTx(tx.Tx)
 
-	rowsAffected, err := q.DeleteScript(db.ctx, name)
-	if err != nil {
-		return fmt.Errorf("DeleteScript: error deleting script: %w", err)
-	}
+		if err := q.UpdateScript(db.ctx, corequery.UpdateScriptParams{
+			Description: sqldb.NullString(script.Description),
+			Path:        script.Path,
+		}); err != nil {
+			return fmt.Errorf("UpdateScript: error updating script: %w", err)
+		}
+		return nil
+	})
+}
 
-	if rowsAffected == 0 {
-		return sql.ErrNoRows
-	}
-
-	commitNeeded = true
-	return nil
+func (db *Store) DeleteScript(tx *Transaction, name string) error {
+	return db.withTx(db.ctx, tx, func(q *corequery.Queries) error {
+		rowsAffected, err := q.DeleteScript(db.ctx, name)
+		if err != nil {
+			return fmt.Errorf("DeleteScript: error deleting script: %w", err)
+		}
+		if rowsAffected == 0 {
+			return ErrNotFound
+		}
+		return nil
+	})
 }
 
 func (db *Store) GetScript(path string) (Script, error) {
 	row, err := db.readQueries.GetScript(db.ctx, path)
 	if errors.Is(err, sql.ErrNoRows) {
-		return Script{}, sql.ErrNoRows
+		return Script{}, ErrNotFound
 	}
 	if err != nil {
 		return Script{}, fmt.Errorf("GetScript: error fetching script: %w", err)
 	}
 
-	return Script{
-		Path:        row.Path,
-		Description: fromNullString(row.Description),
-		JobCount:    int(row.JobCount),
-		TargetCount: int(row.TargetCount),
-	}, nil
+	return scriptFromRow(row), nil
 }
 
 func (db *Store) GetAllScripts() ([]Script, error) {
@@ -180,12 +85,7 @@ func (db *Store) GetAllScripts() ([]Script, error) {
 
 	scripts := make([]Script, len(rows))
 	for i, row := range rows {
-		scripts[i] = Script{
-			Path:        row.Path,
-			Description: fromNullString(row.Description),
-			JobCount:    int(row.JobCount),
-			TargetCount: int(row.TargetCount),
-		}
+		scripts[i] = scriptFromRow(corequery.GetScriptRow(row))
 	}
 
 	return scripts, nil

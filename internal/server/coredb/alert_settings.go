@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"slices"
 	"strconv"
 	"strings"
@@ -81,16 +82,16 @@ func alertSettingQuietDaysJSON(days []string) string {
 	return string(b)
 }
 
-func (db *Store) GetAlertSetting(name string) (AlertSetting, error) {
-	row, err := db.readQueries.GetAlertSetting(context.Background(), name)
+func (db *Store) GetAlertSetting(ctx context.Context, name string) (AlertSetting, error) {
+	row, err := db.readQueries.GetAlertSetting(ctx, name)
 	if err != nil {
 		return AlertSetting{}, err
 	}
 	return sqlcToAlertSetting(row), nil
 }
 
-func (db *Store) ListAlertSettings() ([]AlertSetting, error) {
-	rows, err := db.readQueries.ListAlertSettings(context.Background())
+func (db *Store) ListAlertSettings(ctx context.Context) ([]AlertSetting, error) {
+	rows, err := db.readQueries.ListAlertSettings(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -101,7 +102,7 @@ func (db *Store) ListAlertSettings() ([]AlertSetting, error) {
 	return result, nil
 }
 
-func (db *Store) UpsertAlertSetting(setting AlertSetting) error {
+func (db *Store) UpsertAlertSetting(ctx context.Context, setting AlertSetting) error {
 	enabled := int64(0)
 	if setting.Enabled {
 		enabled = 1
@@ -110,7 +111,7 @@ func (db *Store) UpsertAlertSetting(setting AlertSetting) error {
 	if setting.SkipUnscheduled {
 		skipUnscheduled = 1
 	}
-	return db.queries.UpsertAlertSetting(context.Background(), corequery.UpsertAlertSettingParams{
+	return db.queries.UpsertAlertSetting(ctx, corequery.UpsertAlertSettingParams{
 		Name:                  setting.Name,
 		Enabled:               enabled,
 		Threshold:             int64(setting.Threshold),
@@ -125,23 +126,23 @@ func (db *Store) UpsertAlertSetting(setting AlertSetting) error {
 	})
 }
 
-func (db *Store) UpdateAlertLastSent(name string, ts int64) error {
-	return db.queries.UpdateAlertLastSent(context.Background(), corequery.UpdateAlertLastSentParams{
+func (db *Store) UpdateAlertLastSent(ctx context.Context, name string, ts int64) error {
+	return db.queries.UpdateAlertLastSent(ctx, corequery.UpdateAlertLastSentParams{
 		LastSent: ts,
 		Name:     name,
 	})
 }
 
-func (db *Store) DeleteAlertSetting(name string) error {
-	return db.queries.DeleteAlertSetting(context.Background(), name)
+func (db *Store) DeleteAlertSetting(ctx context.Context, name string) error {
+	return db.queries.DeleteAlertSetting(ctx, name)
 }
 
-func (db *Store) EnsureAlertSetting(name string, defaultThreshold int, defaultSeverity string) (AlertSetting, error) {
-	setting, err := db.GetAlertSetting(name)
+func (db *Store) EnsureAlertSetting(ctx context.Context, name string, defaultThreshold int, defaultSeverity string) (AlertSetting, error) {
+	setting, err := db.GetAlertSetting(ctx, name)
 	if err == nil {
 		return setting, nil
 	}
-	if err != sql.ErrNoRows {
+	if !errors.Is(err, sql.ErrNoRows) {
 		return AlertSetting{}, err
 	}
 	setting = AlertSetting{
@@ -152,7 +153,7 @@ func (db *Store) EnsureAlertSetting(name string, defaultThreshold int, defaultSe
 		CooldownMinutes: 1440,
 		QuietDays:       []string{},
 	}
-	if err := db.UpsertAlertSetting(setting); err != nil {
+	if err := db.UpsertAlertSetting(ctx, setting); err != nil {
 		return AlertSetting{}, err
 	}
 	return setting, nil
@@ -218,8 +219,8 @@ func (s AlertSetting) IsInScheduleWindow() bool {
 	return diff <= halfWindow
 }
 
-func (db *Store) CreateAlertExclusion(alertType, excludeType, excludeValue, comment string) error {
-	return db.queries.CreateAlertExclusion(context.Background(), corequery.CreateAlertExclusionParams{
+func (db *Store) CreateAlertExclusion(ctx context.Context, alertType, excludeType, excludeValue, comment string) error {
+	return db.queries.CreateAlertExclusion(ctx, corequery.CreateAlertExclusionParams{
 		AlertType:    alertType,
 		ExcludeType:  excludeType,
 		ExcludeValue: excludeValue,
@@ -227,12 +228,12 @@ func (db *Store) CreateAlertExclusion(alertType, excludeType, excludeValue, comm
 	})
 }
 
-func (db *Store) DeleteAlertExclusion(id int64) error {
-	return db.queries.DeleteAlertExclusion(context.Background(), id)
+func (db *Store) DeleteAlertExclusion(ctx context.Context, id int64) error {
+	return db.queries.DeleteAlertExclusion(ctx, id)
 }
 
-func (db *Store) ListAlertExclusions(alertType string) ([]AlertExclusion, error) {
-	rows, err := db.readQueries.ListAlertExclusions(context.Background(), alertType)
+func (db *Store) ListAlertExclusions(ctx context.Context, alertType string) ([]AlertExclusion, error) {
+	rows, err := db.readQueries.ListAlertExclusions(ctx, alertType)
 	if err != nil {
 		return nil, err
 	}
@@ -243,8 +244,8 @@ func (db *Store) ListAlertExclusions(alertType string) ([]AlertExclusion, error)
 	return result, nil
 }
 
-func (db *Store) ListAllAlertExclusions() ([]AlertExclusion, error) {
-	rows, err := db.readQueries.ListAllAlertExclusions(context.Background())
+func (db *Store) ListAllAlertExclusions(ctx context.Context) ([]AlertExclusion, error) {
+	rows, err := db.readQueries.ListAllAlertExclusions(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -255,8 +256,8 @@ func (db *Store) ListAllAlertExclusions() ([]AlertExclusion, error) {
 	return result, nil
 }
 
-func (db *Store) GetAlertExclusion(id int64) (AlertExclusion, error) {
-	row, err := db.readQueries.GetAlertExclusion(context.Background(), id)
+func (db *Store) GetAlertExclusion(ctx context.Context, id int64) (AlertExclusion, error) {
+	row, err := db.readQueries.GetAlertExclusion(ctx, id)
 	if err != nil {
 		return AlertExclusion{}, err
 	}
@@ -264,8 +265,8 @@ func (db *Store) GetAlertExclusion(id int64) (AlertExclusion, error) {
 }
 
 // GetExcludedValues returns a set of excluded values for a given alert type and exclude type.
-func (db *Store) GetExcludedValues(alertType, excludeType string) (map[string]bool, error) {
-	rows, err := db.readQueries.GetAlertExclusionsByType(context.Background(), corequery.GetAlertExclusionsByTypeParams{
+func (db *Store) GetExcludedValues(ctx context.Context, alertType, excludeType string) (map[string]bool, error) {
+	rows, err := db.readQueries.GetAlertExclusionsByType(ctx, corequery.GetAlertExclusionsByTypeParams{
 		AlertType:   alertType,
 		ExcludeType: excludeType,
 	})

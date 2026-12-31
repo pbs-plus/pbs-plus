@@ -9,8 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/pbs-plus/pbs-plus/internal/log"
 	"github.com/pbs-plus/pbs-plus/internal/server/coredb/corequery"
+	"github.com/pbs-plus/pbs-plus/internal/sqldb"
 	"github.com/pbs-plus/pbs-plus/internal/validate"
 )
 
@@ -26,6 +26,7 @@ func normalizeTarget(target *Target) error {
 	case "agent":
 		target.Type = TargetTypeFilesystem
 		target.Access = FilesystemAccessAgent
+	default:
 	}
 
 	if target.Type == "" {
@@ -164,10 +165,10 @@ func normalizeLdapTarget(target *Target) error {
 
 func normalizeDovecotTarget(target *Target) error {
 	if target.AgentHost.Name != "" {
-		return errors.New("Dovecot target cannot have an agent host")
+		return errors.New("dovecot target cannot have an agent host")
 	}
 	if target.DatabaseHost == "" {
-		return errors.New("Dovecot target host is required")
+		return errors.New("dovecot target host is required")
 	}
 	if target.DatabasePort == 0 {
 		target.DatabasePort = 24245
@@ -179,10 +180,10 @@ func normalizeDovecotTarget(target *Target) error {
 		return fmt.Errorf("invalid Dovecot target API port %d", target.DovecotAPIPort)
 	}
 	if target.DatabaseDefaultClientDir != "" && !filepath.IsAbs(target.DatabaseDefaultClientDir) {
-		return errors.New("Dovecot target client directory must be absolute")
+		return errors.New("dovecot target client directory must be absolute")
 	}
 	if target.DatabaseCACertificate != "" && !filepath.IsAbs(target.DatabaseCACertificate) {
-		return errors.New("Dovecot target CA certificate path must be absolute")
+		return errors.New("dovecot target CA certificate path must be absolute")
 	}
 	target.Access = ""
 	target.Path = ""
@@ -211,17 +212,17 @@ func (db *Store) storeTargetDetails(q *corequery.Queries, target Target) error {
 			TargetName:       target.Name,
 			Access:           string(target.Access),
 			Path:             target.Path,
-			AgentHost:        toNullString(target.AgentHost.Name),
-			VolumeID:         toNullString(target.VolumeID),
-			VolumeType:       toNullString(target.VolumeType),
-			VolumeName:       toNullString(target.VolumeName),
-			VolumeFs:         toNullString(target.VolumeFS),
-			VolumeTotalBytes: toNullInt64(target.VolumeTotalBytes),
-			VolumeUsedBytes:  toNullInt64(target.VolumeUsedBytes),
-			VolumeFreeBytes:  toNullInt64(target.VolumeFreeBytes),
-			VolumeTotal:      toNullString(target.VolumeTotal),
-			VolumeUsed:       toNullString(target.VolumeUsed),
-			VolumeFree:       toNullString(target.VolumeFree),
+			AgentHost:        sqldb.NullString(target.AgentHost.Name),
+			VolumeID:         sqldb.NullString(target.VolumeID),
+			VolumeType:       sqldb.NullString(target.VolumeType),
+			VolumeName:       sqldb.NullString(target.VolumeName),
+			VolumeFs:         sqldb.NullString(target.VolumeFS),
+			VolumeTotalBytes: sqldb.NullInt64(int64(target.VolumeTotalBytes)),
+			VolumeUsedBytes:  sqldb.NullInt64(int64(target.VolumeUsedBytes)),
+			VolumeFreeBytes:  sqldb.NullInt64(int64(target.VolumeFreeBytes)),
+			VolumeTotal:      sqldb.NullString(target.VolumeTotal),
+			VolumeUsed:       sqldb.NullString(target.VolumeUsed),
+			VolumeFree:       sqldb.NullString(target.VolumeFree),
 		})
 	case TargetTypeS3:
 		if err := q.DeleteTargetFilesystem(db.ctx, target.Name); err != nil {
@@ -350,262 +351,208 @@ func (db *Store) storeTargetDetails(q *corequery.Queries, target Target) error {
 	}
 }
 
-func (db *Store) CreateTarget(tx *Transaction, target Target) (err error) {
-	var commitNeeded bool = false
-	q := db.queries
-
-	if tx == nil {
-		tx, err = db.NewTransaction()
-		if err != nil {
-			return fmt.Errorf("CreateTarget: failed to begin transaction: %w", err)
-		}
-		defer func() {
-			if p := recover(); p != nil {
-				if err := tx.Rollback(); err != nil {
-					log.Error(err, "")
-				}
-				panic(p)
-			} else if err != nil {
-				if rbErr := tx.Rollback(); rbErr != nil && !errors.Is(rbErr, sql.ErrTxDone) {
-					log.Error(fmt.Errorf("CreateTarget: failed to rollback transaction: %w", rbErr), "")
-				}
-			} else if commitNeeded {
-				if cErr := tx.Commit(); cErr != nil {
-					err = fmt.Errorf("CreateTarget: failed to commit transaction: %w", cErr)
-					log.Error(err, "")
-				}
-			} else {
-				if rbErr := tx.Rollback(); rbErr != nil && !errors.Is(rbErr, sql.ErrTxDone) {
-					log.Error(fmt.Errorf("CreateTarget: failed to rollback transaction: %w", rbErr), "")
-				}
-			}
-		}()
-	}
-	q = db.queries.WithTx(tx.Tx)
-
-	if err := normalizeTarget(&target); err != nil {
-		return fmt.Errorf("CreateTarget: %w", err)
-	}
-
-	err = q.CreateTarget(db.ctx, corequery.CreateTargetParams{
-		Name:        target.Name,
-		TargetType:  string(target.Type),
-		MountScript: target.MountScript,
-	})
-	if err != nil {
-		return fmt.Errorf("CreateTarget: error inserting target: %w", err)
-	}
-	if err = db.storeTargetDetails(q, target); err != nil {
-		return fmt.Errorf("CreateTarget: error storing target details: %w", err)
-	}
-
-	commitNeeded = true
-	return nil
+type targetRow struct {
+	Name                        string
+	TargetType                  string
+	FilesystemAccess            string
+	Path                        string
+	AgentName                   sql.NullString
+	AgentIP                     sql.NullString
+	AgentAuth                   sql.NullString
+	AgentTokenUsed              sql.NullString
+	AgentOS                     sql.NullString
+	VolumeID                    sql.NullString
+	MountScript                 string
+	VolumeType                  sql.NullString
+	VolumeName                  sql.NullString
+	VolumeFS                    sql.NullString
+	VolumeTotalBytes            sql.NullInt64
+	VolumeUsedBytes             sql.NullInt64
+	VolumeFreeBytes             sql.NullInt64
+	VolumeTotal                 sql.NullString
+	VolumeUsed                  sql.NullString
+	VolumeFree                  sql.NullString
+	JobCount                    int64
+	DatabaseHost                string
+	DatabasePort                int64
+	DovecotAPIPort              int64
+	DatabaseUsername            string
+	DatabaseTLSMode             string
+	DatabaseCACertificate       string
+	DatabaseDefaultClientDir    string
+	DatabaseVariant             string
+	DatabaseDefaultClientFamily string
+	LDAPBaseDN                  string
 }
 
-func (db *Store) UpdateTarget(tx *Transaction, target Target) (err error) {
-	var commitNeeded bool = false
-	q := db.queries
-
-	if tx == nil {
-		tx, err = db.NewTransaction()
-		if err != nil {
-			return fmt.Errorf("UpdateTarget: failed to begin transaction: %w", err)
-		}
-		defer func() {
-			if p := recover(); p != nil {
-				if err := tx.Rollback(); err != nil {
-					log.Error(err, "")
-				}
-				panic(p)
-			} else if err != nil {
-				if rbErr := tx.Rollback(); rbErr != nil && !errors.Is(rbErr, sql.ErrTxDone) {
-					log.Error(fmt.Errorf("UpdateTarget: failed to rollback transaction: %w", rbErr), "")
-				}
-			} else if commitNeeded {
-				if cErr := tx.Commit(); cErr != nil {
-					err = fmt.Errorf("UpdateTarget: failed to commit transaction: %w", cErr)
-					log.Error(err, "")
-				}
-			} else {
-				if rbErr := tx.Rollback(); rbErr != nil && !errors.Is(rbErr, sql.ErrTxDone) {
-					log.Error(fmt.Errorf("UpdateTarget: failed to rollback transaction: %w", rbErr), "")
-				}
-			}
-		}()
+func targetFromFields(r targetRow) Target {
+	target := Target{
+		Name:   r.Name,
+		Type:   TargetType(r.TargetType),
+		Access: FilesystemAccess(r.FilesystemAccess),
+		Path:   r.Path,
+		AgentHost: AgentHost{
+			Name:            r.AgentName.String,
+			IP:              r.AgentIP.String,
+			Auth:            r.AgentAuth.String,
+			TokenUsed:       r.AgentTokenUsed.String,
+			OperatingSystem: r.AgentOS.String,
+		},
+		VolumeID:                 sqldb.FromNullString(r.VolumeID),
+		VolumeType:               sqldb.FromNullString(r.VolumeType),
+		VolumeName:               sqldb.FromNullString(r.VolumeName),
+		VolumeFS:                 sqldb.FromNullString(r.VolumeFS),
+		VolumeTotalBytes:         int(sqldb.FromNullInt64(r.VolumeTotalBytes)),
+		VolumeUsedBytes:          int(sqldb.FromNullInt64(r.VolumeUsedBytes)),
+		VolumeFreeBytes:          int(sqldb.FromNullInt64(r.VolumeFreeBytes)),
+		VolumeTotal:              sqldb.FromNullString(r.VolumeTotal),
+		VolumeUsed:               sqldb.FromNullString(r.VolumeUsed),
+		VolumeFree:               sqldb.FromNullString(r.VolumeFree),
+		MountScript:              r.MountScript,
+		JobCount:                 int(r.JobCount),
+		DatabaseHost:             r.DatabaseHost,
+		DatabasePort:             int(r.DatabasePort),
+		DatabaseUsername:         r.DatabaseUsername,
+		DatabaseTLSMode:          r.DatabaseTLSMode,
+		DatabaseCACertificate:    r.DatabaseCACertificate,
+		DatabaseDefaultClientDir: r.DatabaseDefaultClientDir,
+		DatabaseVariant:          r.DatabaseVariant,
+		DatabaseClientFamily:     r.DatabaseDefaultClientFamily,
+		LdapBaseDN:               r.LDAPBaseDN,
+		DovecotAPIPort:           int(r.DovecotAPIPort),
 	}
-	q = db.queries.WithTx(tx.Tx)
-
-	if err := normalizeTarget(&target); err != nil {
-		return fmt.Errorf("UpdateTarget: %w", err)
-	}
-
-	err = q.UpdateTarget(db.ctx, corequery.UpdateTargetParams{
-		TargetType:  string(target.Type),
-		MountScript: target.MountScript,
-		Name:        target.Name,
-	})
-	if err != nil {
-		return fmt.Errorf("UpdateTarget: error updating target: %w", err)
-	}
-	if err = db.storeTargetDetails(q, target); err != nil {
-		return fmt.Errorf("UpdateTarget: error storing target details: %w", err)
-	}
-
-	commitNeeded = true
-	return nil
+	target.populateInfo()
+	return target
 }
 
-func (db *Store) UpsertTarget(tx *Transaction, target Target) (err error) {
-	var commitNeeded bool = false
-	q := db.queries
-
-	if tx == nil {
-		tx, err = db.NewTransaction()
-		if err != nil {
-			return fmt.Errorf("UpsertTarget: failed to begin transaction: %w", err)
-		}
-		defer func() {
-			if p := recover(); p != nil {
-				if err := tx.Rollback(); err != nil {
-					log.Error(err, "")
-				}
-				panic(p)
-			} else if err != nil {
-				if rbErr := tx.Rollback(); rbErr != nil && !errors.Is(rbErr, sql.ErrTxDone) {
-					log.Error(fmt.Errorf("UpsertTarget: failed to rollback transaction: %w", rbErr), "")
-				}
-			} else if commitNeeded {
-				if cErr := tx.Commit(); cErr != nil {
-					err = fmt.Errorf("UpsertTarget: failed to commit transaction: %w", cErr)
-					log.Error(err, "")
-				}
-			} else {
-				if rbErr := tx.Rollback(); rbErr != nil && !errors.Is(rbErr, sql.ErrTxDone) {
-					log.Error(fmt.Errorf("UpsertTarget: failed to rollback transaction: %w", rbErr), "")
-				}
-			}
-		}()
-	}
-	q = db.queries.WithTx(tx.Tx)
-
-	if err := normalizeTarget(&target); err != nil {
-		return fmt.Errorf("UpsertTarget: %w", err)
-	}
-
-	err = q.UpsertTarget(db.ctx, corequery.UpsertTargetParams{
-		Name:        target.Name,
-		TargetType:  string(target.Type),
-		MountScript: target.MountScript,
+func targetFromRow(row corequery.GetTargetRow) Target {
+	return targetFromFields(targetRow{
+		Name:                        row.Name,
+		TargetType:                  row.TargetType,
+		FilesystemAccess:            row.FilesystemAccess,
+		Path:                        row.Path,
+		AgentName:                   row.AgentName,
+		AgentIP:                     row.AgentIp,
+		AgentAuth:                   row.AgentAuth,
+		AgentTokenUsed:              row.AgentTokenUsed,
+		AgentOS:                     row.AgentOs,
+		VolumeID:                    row.VolumeID,
+		MountScript:                 row.MountScript,
+		VolumeType:                  row.VolumeType,
+		VolumeName:                  row.VolumeName,
+		VolumeFS:                    row.VolumeFs,
+		VolumeTotalBytes:            row.VolumeTotalBytes,
+		VolumeUsedBytes:             row.VolumeUsedBytes,
+		VolumeFreeBytes:             row.VolumeFreeBytes,
+		VolumeTotal:                 row.VolumeTotal,
+		VolumeUsed:                  row.VolumeUsed,
+		VolumeFree:                  row.VolumeFree,
+		JobCount:                    row.JobCount,
+		DatabaseHost:                row.DatabaseHost,
+		DatabasePort:                row.DatabasePort,
+		DovecotAPIPort:              row.DovecotApiPort,
+		DatabaseUsername:            row.DatabaseUsername,
+		DatabaseTLSMode:             row.DatabaseTlsMode,
+		DatabaseCACertificate:       row.DatabaseCaCertificate,
+		DatabaseDefaultClientDir:    row.DatabaseDefaultClientDir,
+		DatabaseVariant:             row.DatabaseVariant,
+		DatabaseDefaultClientFamily: row.DatabaseDefaultClientFamily,
+		LDAPBaseDN:                  row.LdapBaseDn,
 	})
-	if err != nil {
-		return fmt.Errorf("UpsertTarget: error upserting target: %w", err)
-	}
-	if err = db.storeTargetDetails(q, target); err != nil {
-		return fmt.Errorf("UpsertTarget: error storing target details: %w", err)
-	}
-
-	commitNeeded = true
-	return nil
 }
 
-func (db *Store) AddS3Secret(tx *Transaction, targetName string, secret string) (err error) {
-	var commitNeeded bool = false
-	q := db.queries
-
-	if tx == nil {
-		tx, err = db.NewTransaction()
-		if err != nil {
-			return fmt.Errorf("AddS3Secret: failed to begin transaction: %w", err)
+func (db *Store) CreateTarget(tx *Transaction, target Target) error {
+	return db.withTx(db.ctx, tx, func(q *corequery.Queries) error {
+		if err := normalizeTarget(&target); err != nil {
+			return fmt.Errorf("CreateTarget: %w", err)
 		}
-		defer func() {
-			if p := recover(); p != nil {
-				if err := tx.Rollback(); err != nil {
-					log.Error(err, "")
-				}
-				panic(p)
-			} else if err != nil {
-				if rbErr := tx.Rollback(); rbErr != nil && !errors.Is(rbErr, sql.ErrTxDone) {
-					log.Error(fmt.Errorf("AddS3Secret: failed to rollback transaction: %w", rbErr), "")
-				}
-			} else if commitNeeded {
-				if cErr := tx.Commit(); cErr != nil {
-					err = fmt.Errorf("AddS3Secret: failed to commit transaction: %w", cErr)
-					log.Error(err, "")
-				}
-			} else {
-				if rbErr := tx.Rollback(); rbErr != nil && !errors.Is(rbErr, sql.ErrTxDone) {
-					log.Error(fmt.Errorf("AddS3Secret: failed to rollback transaction: %w", rbErr), "")
-				}
-			}
-		}()
-	}
-	q = db.queries.WithTx(tx.Tx)
 
-	encrypted, err := Encrypt(secret)
-	if err != nil {
-		return fmt.Errorf("AddS3Secret: error encrypting secret: %w", err)
-	}
-
-	rows, err := q.UpdateTargetS3Secret(db.ctx, corequery.UpdateTargetS3SecretParams{
-		Secret:     encrypted,
-		TargetName: targetName,
+		if err := q.CreateTarget(db.ctx, corequery.CreateTargetParams{
+			Name:        target.Name,
+			TargetType:  string(target.Type),
+			MountScript: target.MountScript,
+		}); err != nil {
+			return fmt.Errorf("CreateTarget: error inserting target: %w", err)
+		}
+		if err := db.storeTargetDetails(q, target); err != nil {
+			return fmt.Errorf("CreateTarget: error storing target details: %w", err)
+		}
+		return nil
 	})
-	if err != nil {
-		return fmt.Errorf("AddS3Secret: error adding secret to target: %w", err)
-	}
-	if rows == 0 {
-		return fmt.Errorf("AddS3Secret: target %q is not an S3 target", targetName)
-	}
-
-	commitNeeded = true
-	return nil
 }
 
-func (db *Store) DeleteTarget(tx *Transaction, name string) (err error) {
-	var commitNeeded bool = false
-	q := db.queries
-
-	if tx == nil {
-		tx, err = db.NewTransaction()
-		if err != nil {
-			return fmt.Errorf("DeleteTarget: failed to begin transaction: %w", err)
+func (db *Store) UpdateTarget(tx *Transaction, target Target) error {
+	return db.withTx(db.ctx, tx, func(q *corequery.Queries) error {
+		if err := normalizeTarget(&target); err != nil {
+			return fmt.Errorf("UpdateTarget: %w", err)
 		}
-		defer func() {
-			if p := recover(); p != nil {
-				if err := tx.Rollback(); err != nil {
-					log.Error(err, "")
-				}
-				panic(p)
-			} else if err != nil {
-				if rbErr := tx.Rollback(); rbErr != nil && !errors.Is(rbErr, sql.ErrTxDone) {
-					log.Error(fmt.Errorf("DeleteTarget: failed to rollback transaction: %w", rbErr), "")
-				}
-			} else if commitNeeded {
-				if cErr := tx.Commit(); cErr != nil {
-					err = fmt.Errorf("DeleteTarget: failed to commit transaction: %w", cErr)
-					log.Error(err, "")
-				}
-			} else {
-				if rbErr := tx.Rollback(); rbErr != nil && !errors.Is(rbErr, sql.ErrTxDone) {
-					log.Error(fmt.Errorf("DeleteTarget: failed to rollback transaction: %w", rbErr), "")
-				}
-			}
-		}()
-	}
-	q = db.queries.WithTx(tx.Tx)
 
-	rowsAffected, err := q.DeleteTarget(db.ctx, name)
-	if err != nil {
-		return fmt.Errorf("DeleteTarget: error deleting target: %w", err)
-	}
+		if err := q.UpdateTarget(db.ctx, corequery.UpdateTargetParams{
+			TargetType:  string(target.Type),
+			MountScript: target.MountScript,
+			Name:        target.Name,
+		}); err != nil {
+			return fmt.Errorf("UpdateTarget: error updating target: %w", err)
+		}
+		if err := db.storeTargetDetails(q, target); err != nil {
+			return fmt.Errorf("UpdateTarget: error storing target details: %w", err)
+		}
+		return nil
+	})
+}
 
-	if rowsAffected == 0 {
-		return ErrTargetNotFound
-	}
+func (db *Store) UpsertTarget(tx *Transaction, target Target) error {
+	return db.withTx(db.ctx, tx, func(q *corequery.Queries) error {
+		if err := normalizeTarget(&target); err != nil {
+			return fmt.Errorf("UpsertTarget: %w", err)
+		}
 
-	commitNeeded = true
-	return nil
+		if err := q.UpsertTarget(db.ctx, corequery.UpsertTargetParams{
+			Name:        target.Name,
+			TargetType:  string(target.Type),
+			MountScript: target.MountScript,
+		}); err != nil {
+			return fmt.Errorf("UpsertTarget: error upserting target: %w", err)
+		}
+		if err := db.storeTargetDetails(q, target); err != nil {
+			return fmt.Errorf("UpsertTarget: error storing target details: %w", err)
+		}
+		return nil
+	})
+}
+
+func (db *Store) AddS3Secret(tx *Transaction, targetName string, secret string) error {
+	return db.withTx(db.ctx, tx, func(q *corequery.Queries) error {
+		encrypted, err := Encrypt(secret)
+		if err != nil {
+			return fmt.Errorf("AddS3Secret: error encrypting secret: %w", err)
+		}
+
+		rows, err := q.UpdateTargetS3Secret(db.ctx, corequery.UpdateTargetS3SecretParams{
+			Secret:     encrypted,
+			TargetName: targetName,
+		})
+		if err != nil {
+			return fmt.Errorf("AddS3Secret: error adding secret to target: %w", err)
+		}
+		if rows == 0 {
+			return fmt.Errorf("AddS3Secret: target %q is not an S3 target", targetName)
+		}
+		return nil
+	})
+}
+
+func (db *Store) DeleteTarget(tx *Transaction, name string) error {
+	return db.withTx(db.ctx, tx, func(q *corequery.Queries) error {
+		rowsAffected, err := q.DeleteTarget(db.ctx, name)
+		if err != nil {
+			return fmt.Errorf("DeleteTarget: error deleting target: %w", err)
+		}
+		if rowsAffected == 0 {
+			return ErrTargetNotFound
+		}
+		return nil
+	})
 }
 
 func (db *Store) GetTarget(name string) (Target, error) {
@@ -617,45 +564,7 @@ func (db *Store) GetTarget(name string) (Target, error) {
 		return Target{}, fmt.Errorf("GetTarget: error fetching target: %w", err)
 	}
 
-	target := Target{
-		Name:   row.Name,
-		Type:   TargetType(row.TargetType),
-		Access: FilesystemAccess(row.FilesystemAccess),
-		Path:   row.Path,
-		AgentHost: AgentHost{
-			Name:            row.AgentName.String,
-			IP:              row.AgentIp.String,
-			Auth:            row.AgentAuth.String,
-			TokenUsed:       row.AgentTokenUsed.String,
-			OperatingSystem: row.AgentOs.String,
-		},
-		VolumeID:                 fromNullString(row.VolumeID),
-		VolumeType:               fromNullString(row.VolumeType),
-		VolumeName:               fromNullString(row.VolumeName),
-		VolumeFS:                 fromNullString(row.VolumeFs),
-		VolumeTotalBytes:         fromNullInt64(row.VolumeTotalBytes),
-		VolumeUsedBytes:          fromNullInt64(row.VolumeUsedBytes),
-		VolumeFreeBytes:          fromNullInt64(row.VolumeFreeBytes),
-		VolumeTotal:              fromNullString(row.VolumeTotal),
-		VolumeUsed:               fromNullString(row.VolumeUsed),
-		VolumeFree:               fromNullString(row.VolumeFree),
-		MountScript:              row.MountScript,
-		JobCount:                 int(row.JobCount),
-		DatabaseHost:             row.DatabaseHost,
-		DatabasePort:             int(row.DatabasePort),
-		DatabaseUsername:         row.DatabaseUsername,
-		DatabaseTLSMode:          row.DatabaseTlsMode,
-		DatabaseCACertificate:    row.DatabaseCaCertificate,
-		DatabaseDefaultClientDir: row.DatabaseDefaultClientDir,
-		DatabaseVariant:          row.DatabaseVariant,
-		DatabaseClientFamily:     row.DatabaseDefaultClientFamily,
-		LdapBaseDN:               row.LdapBaseDn,
-		DovecotAPIPort:           int(row.DovecotApiPort),
-	}
-
-	target.populateInfo()
-
-	return target, nil
+	return targetFromRow(row), nil
 }
 
 func (db *Store) GetS3Secret(name string) (string, error) {
@@ -679,82 +588,52 @@ func (db *Store) GetS3Secret(name string) (string, error) {
 	return decrypted, nil
 }
 
-func (db *Store) AddDatabasePassword(tx *Transaction, targetName string, password string) (err error) {
-	var commitNeeded bool
-	q := db.queries
-
-	if tx == nil {
-		tx, err = db.NewTransaction()
+func (db *Store) AddDatabasePassword(tx *Transaction, targetName string, password string) error {
+	return db.withTx(db.ctx, tx, func(q *corequery.Queries) error {
+		encrypted, err := Encrypt(password)
 		if err != nil {
-			return fmt.Errorf("AddDatabasePassword: failed to begin transaction: %w", err)
+			return fmt.Errorf("AddDatabasePassword: error encrypting password: %w", err)
 		}
-		defer func() {
-			if p := recover(); p != nil {
-				if err := tx.Rollback(); err != nil {
-					log.Error(err, "")
-				}
-				panic(p)
-			} else if err != nil {
-				if rbErr := tx.Rollback(); rbErr != nil && !errors.Is(rbErr, sql.ErrTxDone) {
-					log.Error(fmt.Errorf("AddDatabasePassword: failed to rollback transaction: %w", rbErr), "")
-				}
-			} else if commitNeeded {
-				if cErr := tx.Commit(); cErr != nil {
-					err = fmt.Errorf("AddDatabasePassword: failed to commit transaction: %w", cErr)
-					log.Error(err, "")
-				}
-			} else if rbErr := tx.Rollback(); rbErr != nil && !errors.Is(rbErr, sql.ErrTxDone) {
-				log.Error(fmt.Errorf("AddDatabasePassword: failed to rollback transaction: %w", rbErr), "")
+
+		rows, err := q.UpdateTargetPostgreSQLPassword(db.ctx, corequery.UpdateTargetPostgreSQLPasswordParams{
+			Password:   encrypted,
+			TargetName: targetName,
+		})
+		if err != nil {
+			return fmt.Errorf("AddDatabasePassword: error updating PostgreSQL target: %w", err)
+		}
+		if rows == 0 {
+			rows, err = q.UpdateTargetMySQLPassword(db.ctx, corequery.UpdateTargetMySQLPasswordParams{
+				Password:   encrypted,
+				TargetName: targetName,
+			})
+			if err != nil {
+				return fmt.Errorf("AddDatabasePassword: error updating MySQL target: %w", err)
 			}
-		}()
-	}
-	q = db.queries.WithTx(tx.Tx)
-
-	encrypted, err := Encrypt(password)
-	if err != nil {
-		return fmt.Errorf("AddDatabasePassword: error encrypting password: %w", err)
-	}
-
-	rows, err := q.UpdateTargetPostgreSQLPassword(db.ctx, corequery.UpdateTargetPostgreSQLPasswordParams{
-		Password:   encrypted,
-		TargetName: targetName,
+		}
+		if rows == 0 {
+			rows, err = q.UpdateTargetLdapPassword(db.ctx, corequery.UpdateTargetLdapPasswordParams{
+				Password:   encrypted,
+				TargetName: targetName,
+			})
+			if err != nil {
+				return fmt.Errorf("AddDatabasePassword: error updating LDAP target: %w", err)
+			}
+		}
+		if rows == 0 {
+			rows, err = q.UpdateTargetDovecotPassword(db.ctx, corequery.UpdateTargetDovecotPasswordParams{
+				Password:   encrypted,
+				TargetName: targetName,
+			})
+			if err != nil {
+				return fmt.Errorf("AddDatabasePassword: error updating Dovecot target: %w", err)
+			}
+		}
+		if rows == 0 {
+			return fmt.Errorf("AddDatabasePassword: target %q has no password", targetName)
+		}
+		return nil
 	})
-	if err != nil {
-		return fmt.Errorf("AddDatabasePassword: error updating PostgreSQL target: %w", err)
-	}
-	if rows == 0 {
-		rows, err = q.UpdateTargetMySQLPassword(db.ctx, corequery.UpdateTargetMySQLPasswordParams{
-			Password:   encrypted,
-			TargetName: targetName,
-		})
-		if err != nil {
-			return fmt.Errorf("AddDatabasePassword: error updating MySQL target: %w", err)
-		}
-	}
-	if rows == 0 {
-		rows, err = q.UpdateTargetLdapPassword(db.ctx, corequery.UpdateTargetLdapPasswordParams{
-			Password:   encrypted,
-			TargetName: targetName,
-		})
-		if err != nil {
-			return fmt.Errorf("AddDatabasePassword: error updating LDAP target: %w", err)
-		}
-	}
-	if rows == 0 {
-		rows, err = q.UpdateTargetDovecotPassword(db.ctx, corequery.UpdateTargetDovecotPasswordParams{
-			Password:   encrypted,
-			TargetName: targetName,
-		})
-		if err != nil {
-			return fmt.Errorf("AddDatabasePassword: error updating Dovecot target: %w", err)
-		}
-	}
-	if rows == 0 {
-		return fmt.Errorf("AddDatabasePassword: target %q has no password", targetName)
-	}
-
-	commitNeeded = true
-	return nil
 }
 
 func (db *Store) GetDatabasePassword(name string) (string, error) {
@@ -801,84 +680,7 @@ func (db *Store) GetAllTargets() ([]Target, error) {
 
 	targets := make([]Target, 0, len(rows))
 	for _, row := range rows {
-		target := Target{
-			Name:   row.Name,
-			Type:   TargetType(row.TargetType),
-			Access: FilesystemAccess(row.FilesystemAccess),
-			Path:   row.Path,
-			AgentHost: AgentHost{
-				Name:            row.AgentName.String,
-				IP:              row.AgentIp.String,
-				Auth:            row.AgentAuth.String,
-				TokenUsed:       row.AgentTokenUsed.String,
-				OperatingSystem: row.AgentOs.String,
-			},
-			VolumeID:                 fromNullString(row.VolumeID),
-			VolumeType:               fromNullString(row.VolumeType),
-			VolumeName:               fromNullString(row.VolumeName),
-			VolumeFS:                 fromNullString(row.VolumeFs),
-			VolumeTotalBytes:         fromNullInt64(row.VolumeTotalBytes),
-			VolumeUsedBytes:          fromNullInt64(row.VolumeUsedBytes),
-			VolumeFreeBytes:          fromNullInt64(row.VolumeFreeBytes),
-			VolumeTotal:              fromNullString(row.VolumeTotal),
-			VolumeUsed:               fromNullString(row.VolumeUsed),
-			VolumeFree:               fromNullString(row.VolumeFree),
-			MountScript:              row.MountScript,
-			JobCount:                 int(row.JobCount),
-			DatabaseHost:             row.DatabaseHost,
-			DatabasePort:             int(row.DatabasePort),
-			DatabaseUsername:         row.DatabaseUsername,
-			DatabaseTLSMode:          row.DatabaseTlsMode,
-			DatabaseCACertificate:    row.DatabaseCaCertificate,
-			DatabaseDefaultClientDir: row.DatabaseDefaultClientDir,
-			DatabaseVariant:          row.DatabaseVariant,
-			DatabaseClientFamily:     row.DatabaseDefaultClientFamily,
-			LdapBaseDN:               row.LdapBaseDn,
-			DovecotAPIPort:           int(row.DovecotApiPort),
-		}
-
-		target.populateInfo()
-		targets = append(targets, target)
-	}
-
-	return targets, nil
-}
-
-func (db *Store) GetAllTargetsByAgentHost(hostname string) ([]Target, error) {
-	rows, err := db.readQueries.ListTargetsByAgentHost(db.ctx, toNullString(hostname))
-	if err != nil {
-		return nil, fmt.Errorf("GetAllTargetsByAgentHost: error querying targets: %w", err)
-	}
-
-	targets := make([]Target, 0, len(rows))
-	for _, row := range rows {
-		target := Target{
-			Name:   row.Name,
-			Type:   TargetType(row.TargetType),
-			Access: FilesystemAccess(row.FilesystemAccess),
-			Path:   row.Path,
-			AgentHost: AgentHost{
-				Name:            row.AgentName.String,
-				IP:              row.AgentIp.String,
-				Auth:            row.AgentAuth.String,
-				TokenUsed:       row.AgentTokenUsed.String,
-				OperatingSystem: row.AgentOs.String,
-			},
-			VolumeID:         fromNullString(row.VolumeID),
-			VolumeType:       fromNullString(row.VolumeType),
-			VolumeName:       fromNullString(row.VolumeName),
-			VolumeFS:         fromNullString(row.VolumeFs),
-			VolumeTotalBytes: fromNullInt64(row.VolumeTotalBytes),
-			VolumeUsedBytes:  fromNullInt64(row.VolumeUsedBytes),
-			VolumeFreeBytes:  fromNullInt64(row.VolumeFreeBytes),
-			VolumeTotal:      fromNullString(row.VolumeTotal),
-			VolumeUsed:       fromNullString(row.VolumeUsed),
-			VolumeFree:       fromNullString(row.VolumeFree),
-			MountScript:      row.MountScript,
-		}
-
-		target.populateInfo()
-		targets = append(targets, target)
+		targets = append(targets, targetFromRow(corequery.GetTargetRow(row)))
 	}
 
 	return targets, nil
@@ -965,6 +767,7 @@ func (t *Target) EffectiveDatabaseEngine() string {
 		return "mysql"
 	case TargetTypeLDAP:
 		return "ldap"
+	default:
 	}
 	if t.IsAgentDatabase() {
 		vt := strings.ToLower(strings.TrimSpace(t.VolumeType))

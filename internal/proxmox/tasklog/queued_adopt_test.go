@@ -62,7 +62,7 @@ func TestNewQueuedTaskReferencesOrphanWithoutAdopting(t *testing.T) {
 	setupTaskDirs(t)
 	upid := fabricateDeadQueuedOrphan(t, nil)
 
-	q, err := NewQueuedTask("backup", "job-r", true)
+	q, err := NewQueuedTask(t.Context(), "backup", "job-r", true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -95,7 +95,7 @@ func TestNewQueuedTaskIgnoresFinishedQueuedEntry(t *testing.T) {
 	setupTaskDirs(t)
 	upid := fabricateDeadQueuedOrphan(t, &TaskState{Status: StatusOK, EndTime: 1700000100})
 
-	q, err := NewQueuedTask("backup", "job-r", true)
+	q, err := NewQueuedTask(t.Context(), "backup", "job-r", true)
 	if err != nil {
 		t.Fatal(err)
 	}

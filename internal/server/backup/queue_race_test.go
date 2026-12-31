@@ -85,13 +85,13 @@ func TestPrepareQueueAfterFinishedRunKeepsRealTasklog(t *testing.T) {
 		realUPID string
 	)
 	app, job = raceTestHarness(t, func(w *jobs.WorkflowContext) error {
-		queued, err := tasklog.NewQueuedTask("backup", wid, false)
+		queued, err := tasklog.NewQueuedTask(w.Context, "backup", wid, false)
 		if err != nil {
 			return err
 		}
 		w.BindTask(queued)
 		start := queued.Task.StartTime
-		if err := updateBackupStatus(false, 0, job, proxmox.Task{UPID: queued.UPID()}, w.Execution.ID, start, 0, app); err != nil {
+		if err := updateBackupStatus(w.Context, false, 0, job, proxmox.Task{UPID: queued.UPID()}, w.Execution.ID, start, 0, app); err != nil {
 			return err
 		}
 		wt, err := tasklog.NewWorkerTask("pbsplus", "backup", wid)
@@ -101,12 +101,12 @@ func TestPrepareQueueAfterFinishedRunKeepsRealTasklog(t *testing.T) {
 		mu.Lock()
 		realUPID = wt.UPID()
 		mu.Unlock()
-		if err := updateBackupStatus(false, 0, job, proxmox.Task{UPID: wt.UPID()}, w.Execution.ID, start, 0, app); err != nil {
+		if err := updateBackupStatus(w.Context, false, 0, job, proxmox.Task{UPID: wt.UPID()}, w.Execution.ID, start, 0, app); err != nil {
 			return err
 		}
 		queued.Close()
 		wt.CloseWithStatus(tasklog.CreateState(errors.New("agent unreachable"), 0))
-		return updateBackupStatus(false, 0, job, proxmox.Task{UPID: wt.UPID()}, w.Execution.ID, start, time.Now().Unix(), app)
+		return updateBackupStatus(w.Context, false, 0, job, proxmox.Task{UPID: wt.UPID()}, w.Execution.ID, start, time.Now().Unix(), app)
 	})
 	wid, err := backupWorkerID(job)
 	if err != nil {
@@ -123,7 +123,7 @@ func TestPrepareQueueAfterFinishedRunKeepsRealTasklog(t *testing.T) {
 	}
 	waitTerminal(t, app, exec.ID)
 
-	if err := PrepareQueue(app, job, false); err != nil {
+	if err := PrepareQueue(t.Context(), app, job, false); err != nil {
 		t.Fatal(err)
 	}
 
@@ -163,7 +163,7 @@ func TestPrepareQueueMarksNewActiveRun(t *testing.T) {
 		t.Fatalf("submit: created=%v err=%v", created, err)
 	}
 
-	if err := PrepareQueue(app, job, false); err != nil {
+	if err := PrepareQueue(t.Context(), app, job, false); err != nil {
 		t.Fatal(err)
 	}
 	stored, err := app.CoreDB.GetBackup(job.ID)

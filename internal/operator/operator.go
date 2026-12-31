@@ -120,7 +120,7 @@ func (o *Operator) Run(ctx context.Context) error {
 			}
 		}()
 		defer func() {
-			shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 			defer cancel()
 			_ = httpSrv.Shutdown(shutdownCtx)
 		}()
@@ -359,7 +359,7 @@ func (o *Operator) runController(ctx context.Context) error {
 	o.ready.Store(false)
 	o.connected.Store(false)
 
-	cleanupCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	sessions.CleanupAll(cleanupCtx)
 	cancel()
 
@@ -371,11 +371,11 @@ func waitUntilIdentityReady(ctx context.Context, identity *IdentityManager) erro
 	backoff := 2 * time.Second
 	const maxBackoff = 30 * time.Second
 	for {
-		if err := identity.EnsureReady(ctx); err == nil {
+		err := identity.EnsureReady(ctx)
+		if err == nil {
 			return nil
-		} else {
-			log.Error(err, "operator identity bootstrap/load failed, retrying", "retryIn", backoff.String())
 		}
+		log.Error(err, "operator identity bootstrap/load failed, retrying", "retryIn", backoff.String())
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
@@ -468,7 +468,7 @@ func (o *Operator) arpcLoop(ctx context.Context, identity *IdentityManager, targ
 				log.Warn("PBS Plus aRPC connection unavailable, retrying", "addr", address, "error", connErr.Error())
 			}
 
-			jittered := time.Duration(float64(backoff) * (0.8 + 0.4*rand.Float64()))
+			jittered := time.Duration(float64(backoff) * (0.8 + 0.4*rand.Float64())) //nolint:gosec
 			if !sleepContext(ctx, min(jittered, maxWait)) {
 				return
 			}

@@ -14,7 +14,7 @@ func TestShutdownQuicServerClosesAgentSessionBeforeTransportClose(t *testing.T) 
 
 	serverTLS := newQuicServerTLS(t)
 
-	transport, err := NewQuicTransport("127.0.0.1:0", nil)
+	transport, err := newTestQuicTransport("127.0.0.1:0", nil)
 	if err != nil {
 		t.Fatalf("quic transport: %v", err)
 	}
@@ -96,7 +96,7 @@ func TestShutdownQuicServerWithoutRunningEndpoint(t *testing.T) {
 }
 
 func TestShutdownQuicServerUsesFallbackConnWithoutTransport(t *testing.T) {
-	transport, err := NewQuicTransport("127.0.0.1:0", nil)
+	transport, err := newTestQuicTransport("127.0.0.1:0", nil)
 	if err != nil {
 		t.Fatalf("quic transport: %v", err)
 	}

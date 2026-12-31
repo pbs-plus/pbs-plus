@@ -22,7 +22,7 @@ func TestTargetSearchSurvivesReload(t *testing.T) {
 	for _, kind := range []string{"local", "agent", "s3", "postgresql", "mysql", "ldap", "dovecot"} {
 		t.Run(kind, func(t *testing.T) {
 			t.Parallel()
-			output, err := exec.Command(node, "testdata/target_search.cjs", path, kind).CombinedOutput()
+			output, err := exec.CommandContext(t.Context(), node, "testdata/target_search.cjs", path, kind).CombinedOutput()
 			if err != nil {
 				t.Fatalf("target search reset after reload: %v\n%s", err, output)
 			}

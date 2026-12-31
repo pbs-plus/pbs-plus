@@ -87,11 +87,11 @@ func finalIndex(s []string) int {
 	return len(s) - 1
 }
 
-func linkFile(old, new string) error {
-	if _, err := os.Lstat(new); err == nil {
-		if err := os.Remove(new); err != nil && !os.IsNotExist(err) {
+func linkFile(oldPath, newPath string) error {
+	if _, err := os.Lstat(newPath); err == nil {
+		if err := os.Remove(newPath); err != nil && !os.IsNotExist(err) {
 			log.Error(err, "")
 		}
 	}
-	return os.Link(old, new)
+	return os.Link(oldPath, newPath)
 }

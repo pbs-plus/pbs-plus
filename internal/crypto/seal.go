@@ -160,14 +160,17 @@ func MigrateNaclKeyIfExists() error {
 
 	data, err := os.ReadFile(sealPath)
 	if err != nil {
-		return nil
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return fmt.Errorf("crypto: read seal key: %w", err)
 	}
 
 	if len(data) != naclKeySize {
 		return nil
 	}
 
-	if err := os.WriteFile(nkPath, data, 0o600); err != nil {
+	if err := os.WriteFile(nkPath, data, 0o600); err != nil { //nolint:gosec
 		return fmt.Errorf("crypto: backup nacl key: %w", err)
 	}
 	log.Info("crypto: backed up nacl-box key for migration")

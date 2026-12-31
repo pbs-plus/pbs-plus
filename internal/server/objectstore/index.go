@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	"github.com/pbs-plus/pbs-plus/internal/server/objectstore/objectstorequery"
@@ -50,7 +51,7 @@ func openKeyIndex(path string) (*keyIndex, error) {
 
 func (i *keyIndex) get(ctx context.Context, bucket, key string) (indexedObject, bool, error) {
 	row, err := i.read.GetObject(ctx, objectstorequery.GetObjectParams{Bucket: bucket, Key: key})
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		return indexedObject{}, false, nil
 	}
 	if err != nil {

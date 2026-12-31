@@ -56,7 +56,7 @@ func (r *DirReader) readdir(n int, blockSize uint64) ([]fswire.AgentFileInfo, er
 	out := make([]fswire.AgentFileInfo, 0, min(limit, defaultBatchSize))
 	ents := make([]dirent, 0, min(limit, defaultBatchSize))
 
-	fullByteBuf := unsafe.Slice((*byte)(unsafe.Pointer(&r.buf[0])), len(r.buf)*8)
+	fullByteBuf := unsafe.Slice((*byte)(unsafe.Pointer(&r.buf[0])), len(r.buf)*8) //nolint:gosec
 
 	for len(out) < limit {
 		if r.bufp >= r.nbuf {
@@ -103,10 +103,10 @@ func (r *DirReader) readdir(n int, blockSize uint64) ([]fswire.AgentFileInfo, er
 }
 
 // parseDirents decodes linux_dirent64 records, keeping the d_ino that unix.ParseDirent discards.
-func parseDirents(buf []byte, max int, dst []dirent) (int, []dirent) {
+func parseDirents(buf []byte, limit int, dst []dirent) (int, []dirent) {
 	consumed := 0
 
-	for len(buf) >= direntHeaderLen && len(dst) < max {
+	for len(buf) >= direntHeaderLen && len(dst) < limit {
 		reclen := int(binary.NativeEndian.Uint16(buf[16:18]))
 		if reclen < direntHeaderLen || reclen > len(buf) {
 			break
@@ -154,7 +154,7 @@ func statDirents(out []fswire.AgentFileInfo, fd int, ents []dirent, blockSize ui
 	workers := statWorkers(len(ents))
 	if workers <= 1 {
 		for i := range ents {
-			_, err := statDirent(fd, ents[i], blockSize, &infos[i])
+			err := statDirent(fd, ents[i], blockSize, &infos[i])
 			if err != nil {
 				clear(infos)
 				return out[:start], err
@@ -172,7 +172,7 @@ func statDirents(out []fswire.AgentFileInfo, fd int, ents []dirent, blockSize ui
 					if i >= len(ents) {
 						return
 					}
-					_, err := statDirent(fd, ents[i], blockSize, &infos[i])
+					err := statDirent(fd, ents[i], blockSize, &infos[i])
 					if err != nil {
 						errs[w] = err
 						return
@@ -201,22 +201,22 @@ func statDirents(out []fswire.AgentFileInfo, fd int, ents []dirent, blockSize ui
 	return out[:write], nil
 }
 
-func statDirent(fd int, ent dirent, blockSize uint64, info *fswire.AgentFileInfo) (bool, error) {
+func statDirent(fd int, ent dirent, blockSize uint64, info *fswire.AgentFileInfo) error {
 	if shouldExcludeDirent(ent.typ) {
-		return false, nil
+		return nil
 	}
 
 	var sx unix.Statx_t
 	err := statDirentx(fd, ent.name, &sx)
 	if err != nil {
 		if errors.Is(err, unix.ENOENT) {
-			return false, nil
+			return nil
 		}
-		return false, err
+		return err
 	}
 
 	if shouldExcludeStatx(&sx) {
-		return false, nil
+		return nil
 	}
 
 	isDir := (sx.Mode & unix.S_IFMT) == unix.S_IFDIR
@@ -239,7 +239,7 @@ func statDirent(fd int, ent dirent, blockSize uint64, info *fswire.AgentFileInfo
 
 	if !isDir && blockSize > 0 {
 		if sx.Blocks > 0 {
-			bytes := uint64(sx.Blocks) * 512
+			bytes := sx.Blocks * 512
 			info.Blocks = (bytes + blockSize - 1) / blockSize
 		} else {
 			sz := uint64(max(0, int64(sx.Size)))
@@ -247,7 +247,7 @@ func statDirent(fd int, ent dirent, blockSize uint64, info *fswire.AgentFileInfo
 		}
 	}
 
-	return true, nil
+	return nil
 }
 
 func shouldExcludeDirent(fileType uint8) bool {
@@ -307,10 +307,10 @@ func statxDirent(fd int, name string, sx *unix.Statx_t) error {
 	_, _, errno := unix.Syscall6(
 		unix.SYS_STATX,
 		uintptr(fd),
-		uintptr(unsafe.Pointer(&path[0])),
+		uintptr(unsafe.Pointer(&path[0])), //nolint:gosec
 		uintptr(unix.AT_SYMLINK_NOFOLLOW|unix.AT_STATX_DONT_SYNC),
 		uintptr(statxMask),
-		uintptr(unsafe.Pointer(sx)),
+		uintptr(unsafe.Pointer(sx)), //nolint:gosec
 		0,
 	)
 	runtime.KeepAlive(&path)
@@ -342,5 +342,5 @@ func shouldExcludeStatx(sx *unix.Statx_t) bool {
 }
 
 func statxTimestampToNano(ts unix.StatxTimestamp) int64 {
-	return int64(ts.Sec)*1e9 + int64(ts.Nsec)
+	return ts.Sec*1e9 + int64(ts.Nsec)
 }

@@ -18,6 +18,8 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+const controlSocketNetwork = "unix"
+
 var controlSocketSeq atomic.Uint64
 
 // RunControlServer listens on a root-only Unix domain socket and handles
@@ -26,10 +28,11 @@ func RunControlServer(ctx context.Context, socketPath string, onReload func(cont
 	var listener net.Listener
 	var err error
 
+	var lc net.ListenConfig
 	tmpPath := fmt.Sprintf("%s.tmp.%d.%d", socketPath, os.Getpid(), controlSocketSeq.Add(1))
 	if len(tmpPath) < 104 {
 		_ = os.RemoveAll(tmpPath)
-		listener, err = net.Listen("unix", tmpPath)
+		listener, err = lc.Listen(ctx, controlSocketNetwork, tmpPath)
 		if err == nil {
 			if ul, ok := listener.(*net.UnixListener); ok {
 				ul.SetUnlinkOnClose(false)
@@ -50,7 +53,7 @@ func RunControlServer(ctx context.Context, socketPath string, onReload func(cont
 		if err := os.RemoveAll(socketPath); err != nil {
 			return fmt.Errorf("remove reload socket %s: %w", socketPath, err)
 		}
-		listener, err = net.Listen("unix", socketPath)
+		listener, err = lc.Listen(ctx, controlSocketNetwork, socketPath)
 		if err != nil {
 			return fmt.Errorf("listen reload socket %s: %w", socketPath, err)
 		}
@@ -64,7 +67,7 @@ func RunControlServer(ctx context.Context, socketPath string, onReload func(cont
 		}
 	}
 
-	createdInfo, createdErr := os.Stat(socketPath)
+	createdInfo, _ := os.Stat(socketPath)
 
 	var connWg sync.WaitGroup
 	acceptErr := make(chan error, 1)
@@ -87,7 +90,7 @@ func RunControlServer(ctx context.Context, socketPath string, onReload func(cont
 	select {
 	case <-ctx.Done():
 		_ = listener.Close()
-		<-acceptErr
+		<-acceptErr //nolint:errcheck
 	case aerr := <-acceptErr:
 		if ctx.Err() == nil {
 			stopErr = fmt.Errorf("reload control server stopped: %w", aerr)
@@ -104,7 +107,7 @@ func RunControlServer(ctx context.Context, socketPath string, onReload func(cont
 	case <-time.After(45 * time.Second):
 	}
 
-	if err := removeSocketIfSame(socketPath, createdInfo, createdErr); err != nil && stopErr == nil {
+	if err := removeSocketIfSame(socketPath, createdInfo); err != nil && stopErr == nil {
 		return err
 	}
 	return stopErr
@@ -164,8 +167,8 @@ func peerAllowed(conn net.Conn) bool {
 	return rcErr == nil && allowed
 }
 
-func removeSocketIfSame(socketPath string, createdInfo os.FileInfo, createdErr error) error {
-	if createdErr != nil {
+func removeSocketIfSame(socketPath string, createdInfo os.FileInfo) error {
+	if createdInfo == nil {
 		return nil
 	}
 	curInfo, curErr := os.Stat(socketPath)

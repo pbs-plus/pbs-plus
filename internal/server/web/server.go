@@ -373,14 +373,14 @@ func (s *Server) configureAgentsExpect() {
 }
 
 func (s *Server) StartARPC() error {
-	arpcTlsConfig, err := s.Store.CertManager.ARPCServerTLSConfig()
+	arpcTLSConfig, err := s.Store.CertManager.ARPCServerTLSConfig()
 	if err != nil {
 		return fmt.Errorf("failed to build server TLS config: %w", err)
 	}
 
 	s.configureAgentsExpect()
 
-	wrappedLn, err := arpc.WrapTLSListener(s.arpcTCPLn, arpcTlsConfig)
+	wrappedLn, err := arpc.WrapTLSListener(s.arpcTCPLn, arpcTLSConfig)
 	if err != nil {
 		return err
 	}
@@ -389,7 +389,7 @@ func (s *Server) StartARPC() error {
 }
 
 func (s *Server) StartARPCQuic() error {
-	arpcTlsConfig, err := s.Store.CertManager.ARPCServerTLSConfig()
+	arpcTLSConfig, err := s.Store.CertManager.ARPCServerTLSConfig()
 	if err != nil {
 		return fmt.Errorf("failed to build server TLS config: %w", err)
 	}
@@ -414,7 +414,7 @@ func (s *Server) StartARPCQuic() error {
 		s.arpcQuicMu.Unlock()
 		return err
 	}
-	listener, err := arpc.ListenQuic(transport, arpcTlsConfig)
+	listener, err := arpc.ListenQuic(transport, arpcTLSConfig)
 	if err != nil {
 		_ = arpc.CloseQuicTransport(transport)
 		s.arpcQuicMu.Unlock()

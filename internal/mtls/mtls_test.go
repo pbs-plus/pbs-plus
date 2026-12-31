@@ -208,11 +208,15 @@ func TestEndToEndMTLSWithCSRBootstrap(t *testing.T) {
 
 	var tok tokenResp
 	{
-		resp, err := client.Get("https://" + addr + "/token")
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://"+addr+"/token", nil)
+		if err != nil {
+			t.Fatalf("new request /token: %v", err)
+		}
+		resp, err := client.Do(req)
 		if err != nil {
 			t.Fatalf("GET /token: %v", err)
 		}
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 		if resp.StatusCode != http.StatusOK {
 			t.Fatalf("token status: %d", resp.StatusCode)
 		}
@@ -231,7 +235,8 @@ func TestEndToEndMTLSWithCSRBootstrap(t *testing.T) {
 
 		doReq := func() {
 			defer wg.Done()
-			req, _ := http.NewRequest(
+			req, _ := http.NewRequestWithContext(
+				t.Context(),
 				"POST",
 				"https://"+addr+"/secure",
 				bytes.NewReader([]byte(`{"data":"msg"}`)),
@@ -243,8 +248,8 @@ func TestEndToEndMTLSWithCSRBootstrap(t *testing.T) {
 				errs <- err
 				return
 			}
-			io.Copy(io.Discard, resp.Body)
-			resp.Body.Close()
+			_, _ = io.Copy(io.Discard, resp.Body)
+			_ = resp.Body.Close()
 			if resp.StatusCode != http.StatusOK {
 				errs <- fmt.Errorf("unexpected status: %d", resp.StatusCode)
 			}
@@ -265,7 +270,8 @@ func TestEndToEndMTLSWithCSRBootstrap(t *testing.T) {
 
 	t.Run("InvalidAuthorizationHeader", func(t *testing.T) {
 		t.Parallel()
-		req, _ := http.NewRequest(
+		req, _ := http.NewRequestWithContext(
+			t.Context(),
 			"POST",
 			"https://"+addr+"/secure",
 			bytes.NewReader([]byte(`{}`)),
@@ -276,7 +282,7 @@ func TestEndToEndMTLSWithCSRBootstrap(t *testing.T) {
 		if err != nil {
 			t.Fatalf("request err: %v", err)
 		}
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 		if resp.StatusCode != http.StatusUnauthorized {
 			t.Fatalf("expected 401, got %d", resp.StatusCode)
 		}
@@ -300,7 +306,11 @@ func TestEndToEndMTLSWithCSRBootstrap(t *testing.T) {
 			},
 			Timeout: 3 * time.Second,
 		}
-		_, err := noCertClient.Get("https://" + addr + "/secure")
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://"+addr+"/secure", nil)
+		if err != nil {
+			t.Fatalf("new request: %v", err)
+		}
+		_, err = noCertClient.Do(req)
 		if err == nil {
 			t.Fatalf("expected handshake failure without client cert")
 		}
@@ -308,13 +318,13 @@ func TestEndToEndMTLSWithCSRBootstrap(t *testing.T) {
 
 	t.Run("TLSProperties", func(t *testing.T) {
 		t.Parallel()
-		req, _ := http.NewRequest("GET", "https://"+addr+"/secure", nil)
+		req, _ := http.NewRequestWithContext(t.Context(), "GET", "https://"+addr+"/secure", nil)
 		req.Header.Set("Authorization", tok.Token)
 		resp, err := client.Do(req)
 		if err != nil {
 			t.Fatalf("request err: %v", err)
 		}
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 		cs := resp.TLS
 		if cs == nil {
 			t.Fatalf("expected TLS connection state")
@@ -366,9 +376,13 @@ func waitForServer(hostport string, caPEM []byte, timeout time.Duration) error {
 		if time.Now().After(deadline) {
 			return fmt.Errorf("timeout waiting for server at %s", hostport)
 		}
-		resp, err := cl.Get(url)
+		req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, url, nil)
+		if err != nil {
+			return err
+		}
+		resp, err := cl.Do(req)
 		if err == nil {
-			resp.Body.Close()
+			_ = resp.Body.Close()
 			return nil
 		}
 		es := err.Error()
@@ -393,4 +407,21 @@ func mustReadFile(t *testing.T, path string) []byte {
 		t.Fatalf("read %s: %v", path, err)
 	}
 	return b
+}
+
+func TestMigrateMisnamedPrevCAReturnsNonNotExistReadError(t *testing.T) {
+	tmpDir := t.TempDir()
+	certPath := filepath.Join(tmpDir, "prev.crt")
+	missingKey := filepath.Join(tmpDir, "missing.key")
+	if err := migrateMisnamedPrevCA(certPath, missingKey); err != nil {
+		t.Fatalf("migrateMisnamedPrevCA on missing file: %v", err)
+	}
+
+	dirAsKey := filepath.Join(tmpDir, "dir-as-key")
+	if err := os.Mkdir(dirAsKey, 0o700); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := migrateMisnamedPrevCA(certPath, dirAsKey); err == nil {
+		t.Fatal("migrateMisnamedPrevCA returned nil when reading prev CA key failed with non-NotExist error")
+	}
 }

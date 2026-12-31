@@ -4,14 +4,14 @@ package verification
 
 import (
 	"context"
+	crand "crypto/rand"
 	"fmt"
-	mrand "math/rand"
+	"math/big"
 	"os"
 	"path/filepath"
 	"sort"
 	"time"
 
-	"github.com/pbs-plus/pbs-plus/internal/crypto"
 	"github.com/pbs-plus/pbs-plus/internal/proxmox"
 	"github.com/pbs-plus/pbs-plus/internal/proxmox/cli"
 	"github.com/pbs-plus/pbs-plus/internal/server/coredb"
@@ -54,23 +54,21 @@ func (v *verificationJob) selectSnapshot(ctx context.Context, job coredb.Verific
 
 	var idx int
 	if len(filtered) > 1 {
-		if rb, err := crypto.SecureRandomBytes(1); err == nil {
-			idx = int(rb[0]) % len(filtered)
-		} else {
-			idx = mrand.Intn(len(filtered))
+		if n, err := crand.Int(crand.Reader, big.NewInt(int64(len(filtered)))); err == nil {
+			idx = int(n.Int64())
 		}
 	}
 	return &filtered[idx], nil
 }
 
 func (v *verificationJob) listSnapshots(ctx context.Context, backup coredb.Backup) ([]snapshotInfo, error) {
-	if err := validate.ValidateJobId(backup.ID); err != nil {
+	if err := validate.ValidateJobID(backup.ID); err != nil {
 		return nil, fmt.Errorf("invalid backup job id: %w", err)
 	}
 	backupID := backup.ID
 	backupType := "host"
 
-	dsInfo, err := cli.GetDatastoreInfo(backup.Store)
+	dsInfo, err := cli.GetDatastoreInfoContext(ctx, backup.Store)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get datastore info: %w", err)
 	}

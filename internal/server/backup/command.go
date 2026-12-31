@@ -20,20 +20,19 @@ import (
 	"github.com/pbs-plus/pbs-plus/internal/validate"
 )
 
-// getBackupId returns the PBS backup ID for a job; it is per-job rather than per-target so concurrent backups of one target land in separate snapshot groups with distinct PBS worker IDs.
-func getBackupId(backup coredb.Backup) (string, error) {
-	if err := validate.ValidateJobId(backup.ID); err != nil {
+func getBackupID(backup coredb.Backup) (string, error) {
+	if err := validate.ValidateJobID(backup.ID); err != nil {
 		return "", fmt.Errorf("invalid job id for backup ID: %w", err)
 	}
 	return backup.ID, nil
 }
 
-func prepareBackupCommand(ctx context.Context, backup coredb.Backup, app *application.Runtime, srcPath string, isAgent bool, extraExclusions []string, logger *log.Logger) (*exec.Cmd, error) {
+func prepareBackupCommand(ctx context.Context, backup coredb.Backup, app *application.Runtime, srcPath string, extraExclusions []string, logger *log.Logger) (*exec.Cmd, error) {
 	if srcPath == "" {
 		return nil, errors.New("source path is required")
 	}
 
-	backupID, err := getBackupId(backup)
+	backupID, err := getBackupID(backup)
 	if err != nil {
 		return nil, fmt.Errorf("getting the backup ID: %w", err)
 	}
@@ -88,7 +87,7 @@ func prepareBackupCommand(ctx context.Context, backup coredb.Backup, app *applic
 	}
 
 	if backup.Namespace != "" {
-		if err := CreateNamespace(backup.Namespace, backup, app); err != nil {
+		if err := CreateNamespace(ctx, backup.Namespace, backup, app); err != nil {
 			logger.Error(err, "failed to create the datastore namespace", "namespace", backup.Namespace)
 		}
 		cmdArgs = append(cmdArgs, "--ns", backup.Namespace)

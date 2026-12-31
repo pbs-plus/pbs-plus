@@ -3,13 +3,12 @@
 package coredb
 
 import (
-	"context"
 	"time"
 
 	"github.com/pbs-plus/pbs-plus/internal/calendar"
 )
 
-func (backup *Backup) getNextSchedule(ctx context.Context) (*time.Time, error) {
+func (backup *Backup) getNextSchedule() (*time.Time, error) {
 	if backup.Schedule == "" {
 		return nil, nil
 	}

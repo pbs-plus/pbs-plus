@@ -110,7 +110,7 @@ func TestFormatRequestErrorReadsJSONEnvelope(t *testing.T) {
 	script := strings.ReplaceAll(formatRequestErrorHarness, "%CASES%", string(encoded))
 	script = strings.ReplaceAll(script, "%SOURCE%", string(src))
 
-	cmd := exec.Command(node, "--input-type=module", "-e", script)
+	cmd := exec.CommandContext(t.Context(), node, "--input-type=module", "-e", script)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("node failed: %v\n%s", err, out)

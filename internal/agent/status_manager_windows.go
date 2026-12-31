@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-
-	"github.com/gofrs/flock"
 )
 
 func NewBackupStore() (*BackupStore, error) {
@@ -16,13 +14,11 @@ func NewBackupStore() (*BackupStore, error) {
 		return nil, fmt.Errorf("NewBackupStore: %w", err)
 	}
 	dir := filepath.Dir(execPath)
-	filePath := filepath.Join(dir, "backup_sessions.json")
-	lockPath := filepath.Join(dir, "backup_sessions.lock")
-
-	fl := flock.New(lockPath)
-
 	return &BackupStore{
-		filePath: filePath,
-		fileLock: fl,
+		store: newSessionStore(
+			filepath.Join(dir, "backup_sessions.json"),
+			filepath.Join(dir, "backup_sessions.lock"),
+			"backup:",
+		),
 	}, nil
 }

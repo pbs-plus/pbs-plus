@@ -3,6 +3,7 @@
 package staging
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 
@@ -18,14 +19,14 @@ const dirMode = 0o711
 
 // Root returns the staging parent for a job, or "" to use the system temp dir.
 // Dumps and mailboxes routinely outgrow /tmp, so they stage beside the datastore.
-func Root(store string) string {
+func Root(ctx context.Context, store string) string {
 	if override := conf.Env.StagingDir; override != "" {
 		return prepare(override)
 	}
 	if store == "" {
 		return ""
 	}
-	info, err := cli.GetDatastoreInfo(store)
+	info, err := cli.GetDatastoreInfoContext(ctx, store)
 	if err != nil || info.Path == "" {
 		log.Warn("staging falls back to the system temporary directory",
 			"store", store, "error", err)
@@ -39,7 +40,7 @@ func Root(store string) string {
 }
 
 func prepare(dir string) string {
-	if err := os.MkdirAll(dir, dirMode); err != nil {
+	if err := os.MkdirAll(dir, dirMode); err != nil { //nolint:gosec
 		log.Warn("staging directory is unusable, falling back to the system temporary directory",
 			"dir", dir, "error", err)
 		return ""

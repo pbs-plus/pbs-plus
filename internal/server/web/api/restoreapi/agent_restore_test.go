@@ -106,7 +106,7 @@ func TestAgentRestoreCreateAndStatusEndpoints(t *testing.T) {
 	t.Cleanup(func() { triggerAgentRestore = origTrigger })
 
 	var triggered []string
-	triggerAgentRestore = func(_ *application.Runtime, id string) error {
+	triggerAgentRestore = func(_ context.Context, _ *application.Runtime, id string) error {
 		triggered = append(triggered, id)
 		return nil
 	}
@@ -119,7 +119,7 @@ func TestAgentRestoreCreateAndStatusEndpoints(t *testing.T) {
 
 	postReq := func(agent string, payload AgentRestoreRequest) *httptest.ResponseRecorder {
 		b, _ := json.Marshal(payload)
-		req := httptest.NewRequest(http.MethodPost, "/plus/agent/restore", bytes.NewReader(b))
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/plus/agent/restore", bytes.NewReader(b))
 		req.Header.Set("X-PBS-Authenticated-Agent", agent)
 		rr := httptest.NewRecorder()
 		createH.ServeHTTP(rr, req)
@@ -212,7 +212,7 @@ func TestAgentRestoreCreateAndStatusEndpoints(t *testing.T) {
 	}
 
 	// 6. Status GET endpoint enforces cluster ownership and returns current history.
-	reqStatus := httptest.NewRequest(http.MethodGet, "/plus/agent/restore/k8s-rr-same-ns", nil)
+	reqStatus := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/plus/agent/restore/k8s-rr-same-ns", nil)
 	reqStatus.SetPathValue("restore", "k8s-rr-same-ns")
 	reqStatus.Header.Set("X-PBS-Authenticated-Agent", "cluster-a")
 	rrStat := httptest.NewRecorder()
@@ -228,7 +228,7 @@ func TestAgentRestoreCreateAndStatusEndpoints(t *testing.T) {
 		t.Fatalf("unexpected status response: %+v", gotStatus)
 	}
 
-	reqStatusForeign := httptest.NewRequest(http.MethodGet, "/plus/agent/restore/k8s-rr-same-ns", nil)
+	reqStatusForeign := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/plus/agent/restore/k8s-rr-same-ns", nil)
 	reqStatusForeign.SetPathValue("restore", "k8s-rr-same-ns")
 	reqStatusForeign.Header.Set("X-PBS-Authenticated-Agent", "cluster-b")
 	rrStatForeign := httptest.NewRecorder()
@@ -239,7 +239,7 @@ func TestAgentRestoreCreateAndStatusEndpoints(t *testing.T) {
 
 	// 7. DELETE enforces prefix + cluster ownership, deletes job, and is idempotent.
 	delReq := func(agent, id string) *httptest.ResponseRecorder {
-		req := httptest.NewRequest(http.MethodDelete, "/plus/agent/restore/"+id, nil)
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodDelete, "/plus/agent/restore/"+id, nil)
 		req.SetPathValue("restore", id)
 		req.Header.Set("X-PBS-Authenticated-Agent", agent)
 		rec := httptest.NewRecorder()
@@ -257,7 +257,7 @@ func TestAgentRestoreCreateAndStatusEndpoints(t *testing.T) {
 		t.Fatalf("expected 200 deleting owned k8s-rr job, got %d: %s", rec.Code, rec.Body.String())
 	}
 
-	reqAfterDel := httptest.NewRequest(http.MethodGet, "/plus/agent/restore/k8s-rr-same-ns", nil)
+	reqAfterDel := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/plus/agent/restore/k8s-rr-same-ns", nil)
 	reqAfterDel.SetPathValue("restore", "k8s-rr-same-ns")
 	reqAfterDel.Header.Set("X-PBS-Authenticated-Agent", "cluster-a")
 	rrAfterDel := httptest.NewRecorder()

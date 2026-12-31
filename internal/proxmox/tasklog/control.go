@@ -4,6 +4,7 @@ package tasklog
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -39,7 +40,8 @@ func controlSocketPathForPID(pid int) string {
 
 func startControlSocket() {
 	controlSocketOnce.Do(func() {
-		ln, err := net.Listen("unix", controlSocketPath())
+		var lc net.ListenConfig
+		ln, err := lc.Listen(context.Background(), "unix", controlSocketPath())
 		if err != nil {
 			slog.Error("tasklog: control socket", "error", err)
 			return
@@ -142,10 +144,10 @@ func dispatchControlCommand(command string, args json.RawMessage) (any, error) {
 
 	switch command {
 	case "worker-task-status":
-		_, active := lookupWorker(task.TaskId)
+		_, active := lookupWorker(task.TaskID)
 		return active, nil
 	case "worker-task-abort":
-		if wt, ok := lookupWorker(task.TaskId); ok {
+		if wt, ok := lookupWorker(task.TaskID); ok {
 			wt.RequestAbort()
 		}
 		return nil, nil
@@ -161,22 +163,23 @@ func upidIsLocal(task proxmox.Task) bool {
 
 func workerIsActiveLocal(task proxmox.Task) bool {
 	if upidIsLocal(task) {
-		_, active := lookupWorker(task.TaskId)
+		_, active := lookupWorker(task.TaskID)
 		return active
 	}
 	return processRunningPStart(task.PID, task.PStart)
 }
 
-func workerIsActive(task proxmox.Task) (bool, error) {
+func workerIsActive(ctx context.Context, task proxmox.Task) (bool, error) {
 	if upidIsLocal(task) {
-		_, active := lookupWorker(task.TaskId)
+		_, active := lookupWorker(task.TaskID)
 		return active, nil
 	}
 	if !processRunningPStart(task.PID, task.PStart) {
 		return false, nil
 	}
 
-	conn, err := net.DialTimeout("unix", controlSocketPathForPID(task.PID), time.Second)
+	dialer := net.Dialer{Timeout: time.Second}
+	conn, err := dialer.DialContext(ctx, "unix", controlSocketPathForPID(task.PID))
 	if err != nil {
 		if errors.Is(err, unix.ECONNREFUSED) || errors.Is(err, fs.ErrNotExist) {
 			return false, nil

@@ -102,14 +102,14 @@ func AgentFSMount(ctx context.Context, app *application.Runtime, backup coredb.B
 
 func (a *AgentMount) IsEmpty() bool { return a.isEmpty }
 
-func (a *AgentMount) IsConnected() bool {
-	p, err := a.Progress()
+func (a *AgentMount) IsConnected(ctx context.Context) bool {
+	p, err := a.Progress(ctx)
 	return err == nil && p.Connected
 }
 
 // Progress errors only when the status RPC fails, which says nothing about the agent.
-func (a *AgentMount) Progress() (StatusReply, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+func (a *AgentMount) Progress(ctx context.Context) (StatusReply, error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	args := &StatusArgs{BackupID: a.BackupID, TargetHostname: a.Hostname, MountID: a.MountID}
 	var reply StatusReply

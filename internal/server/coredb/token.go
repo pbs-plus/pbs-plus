@@ -14,6 +14,7 @@ import (
 	"github.com/pbs-plus/pbs-plus/internal/conf"
 	"github.com/pbs-plus/pbs-plus/internal/log"
 	"github.com/pbs-plus/pbs-plus/internal/server/coredb/corequery"
+	"github.com/pbs-plus/pbs-plus/internal/sqldb"
 )
 
 func generateWinInstall(token string) string {
@@ -37,9 +38,9 @@ func (db *Store) CreateToken(expiration time.Duration, comment string) error {
 
 	err = db.queries.CreateToken(db.ctx, corequery.CreateTokenParams{
 		Token:     tokenStr,
-		Comment:   toNullString(comment),
-		CreatedAt: toNullInt64(int(now)),
-		Revoked:   toNullBool(false),
+		Comment:   sqldb.NullString(comment),
+		CreatedAt: sqldb.NullInt64(now),
+		Revoked:   sqldb.NullBool(false),
 	})
 	if err != nil {
 		return fmt.Errorf("CreateToken: error inserting token: %w", err)
@@ -58,9 +59,9 @@ func (db *Store) GetToken(tokenStr string) (AgentToken, error) {
 
 	tokenProp := AgentToken{
 		Token:     row.Token,
-		Comment:   fromNullString(row.Comment),
-		CreatedAt: fromNullInt64(row.CreatedAt),
-		Revoked:   fromNullBool(row.Revoked),
+		Comment:   sqldb.FromNullString(row.Comment),
+		CreatedAt: int(sqldb.FromNullInt64(row.CreatedAt)),
+		Revoked:   sqldb.FromNullBool(row.Revoked),
 	}
 
 	if err := db.TokenManager.ValidateToken(tokenStr); err != nil {
@@ -142,8 +143,8 @@ func (db *Store) pruneOldTokensKeepLastValid(keep int) error {
 		valid := db.TokenManager.ValidateToken(row.Token) == nil
 		all = append(all, rowInfo{
 			Token:     row.Token,
-			CreatedAt: int64(fromNullInt64(row.CreatedAt)),
-			Revoked:   fromNullBool(row.Revoked),
+			CreatedAt: sqldb.FromNullInt64(row.CreatedAt),
+			Revoked:   sqldb.FromNullBool(row.Revoked),
 			ValidNow:  valid,
 		})
 	}
@@ -177,26 +178,14 @@ func (db *Store) pruneOldTokensKeepLastValid(keep int) error {
 		return nil
 	}
 
-	tx, err := db.NewTransaction()
-	if err != nil {
-		return fmt.Errorf("pruneOldTokensKeepLastValid: begin tx: %w", err)
-	}
-
-	qtx := db.queries.WithTx(tx.Tx)
-	for _, t := range toDelete {
-		if err := qtx.DeleteToken(db.ctx, t); err != nil {
-			if err := tx.Rollback(); err != nil {
-				log.Error(err, "")
+	return db.RunInTransaction(db.ctx, func(_ *Transaction, qtx *corequery.Queries) error {
+		for _, t := range toDelete {
+			if err := qtx.DeleteToken(db.ctx, t); err != nil {
+				return fmt.Errorf("pruneOldTokensKeepLastValid: delete %s: %w", t, err)
 			}
-			return fmt.Errorf("pruneOldTokensKeepLastValid: delete %s: %w", t, err)
 		}
-	}
-
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("pruneOldTokensKeepLastValid: commit: %w", err)
-	}
-
-	return nil
+		return nil
+	})
 }
 
 type AgentToken struct {

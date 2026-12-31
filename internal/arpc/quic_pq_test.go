@@ -65,7 +65,7 @@ func runQuicPQHandshake(t *testing.T, serverTLS, clientTLS *tls.Config) (serverS
 	clientTLS.MinVersion = tls.VersionTLS13
 	clientTLS.NextProtos = quicNextProtos
 
-	transport, err := NewQuicTransport("127.0.0.1:0", []byte("quic pq handshake test reset secret"))
+	transport, err := newTestQuicTransport("127.0.0.1:0", []byte("quic pq handshake test reset secret"))
 	if err != nil {
 		t.Fatalf("bind transport: %v", err)
 	}
@@ -95,7 +95,7 @@ func runQuicPQHandshake(t *testing.T, serverTLS, clientTLS *tls.Config) (serverS
 	if err != nil {
 		t.Fatalf("QUIC dial: %v", err)
 	}
-	defer clientConn.CloseWithError(0, "")
+	defer func() { _ = clientConn.CloseWithError(0, "") }()
 
 	var serverConn *quic.Conn
 	select {
@@ -105,7 +105,7 @@ func runQuicPQHandshake(t *testing.T, serverTLS, clientTLS *tls.Config) (serverS
 	case <-ctx.Done():
 		t.Fatalf("QUIC accept timed out: %v", ctx.Err())
 	}
-	defer serverConn.CloseWithError(0, "")
+	defer func() { _ = serverConn.CloseWithError(0, "") }()
 
 	return serverConn.ConnectionState().TLS, clientConn.ConnectionState().TLS
 }

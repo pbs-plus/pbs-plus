@@ -240,14 +240,14 @@ func ExtJsMountProfileMountHandler(app *application.Runtime) http.HandlerFunc {
 			respond.WriteErrorResponse(w, err)
 			return
 		}
-		go func() {
-			if err := snapshotmount.ReconcileProfileNow(context.WithoutCancel(r.Context()), app.Engine, p); err != nil {
+		go func(ctx context.Context) {
+			if err := snapshotmount.ReconcileProfileNow(ctx, app.Engine, p); err != nil {
 				task.CloseErr(err)
 				return
 			}
 			task.LogString("reconciled batch profile " + id)
 			task.CloseOK()
-		}()
+		}(context.WithoutCancel(r.Context()))
 		writeExtJS(w, upidTask(task))
 	}
 }

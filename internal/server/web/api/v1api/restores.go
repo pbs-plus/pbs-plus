@@ -3,6 +3,7 @@
 package v1api
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -83,7 +84,7 @@ type RestoreTriggerRequest struct {
 	WaitTimeoutSeconds         int    `json:"wait_timeout_seconds,omitempty"`
 }
 
-func restoreToView(r coredb.Restore, activeExecID string, includeRecent bool) RestoreView {
+func restoreToView(ctx context.Context, r coredb.Restore, activeExecID string, includeRecent bool) RestoreView {
 	parsed := extjs.ParseTaskStatus(r.History.LastRunState)
 	running := activeExecID != "" || parsed.Category == "queued" || (r.History.LastRunUpid != "" && r.History.LastRunEndtime == 0)
 	jobStatus := extjs.ClassifyJob(running, r.History, parsed)
@@ -110,7 +111,7 @@ func restoreToView(r coredb.Restore, activeExecID string, includeRecent bool) Re
 		Duration:            r.History.Duration,
 	}
 	if includeRecent {
-		v.RecentRuns = taskSummariesFromCoreTasks(r.RecentTasks(extjs.RecentRunCount))
+		v.RecentRuns = taskSummariesFromCoreTasks(r.RecentTasks(ctx, extjs.RecentRunCount))
 	}
 	return v
 }
@@ -118,11 +119,7 @@ func restoreToView(r coredb.Restore, activeExecID string, includeRecent bool) Re
 // RestoresHandler serves GET /api/v1/restores.
 func (a *API) RestoresHandler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet {
-			respond.MethodNotAllowed(w, r)
-			return
-		}
-		caller, ok := callerOrForbid(w, r)
+		caller, ok := a.guardRequest(w, r, http.MethodGet, false)
 		if !ok {
 			return
 		}
@@ -154,7 +151,7 @@ func (a *API) RestoresHandler() http.HandlerFunc {
 			if filterNS != "" && item.Namespace != filterNS {
 				continue
 			}
-			view := restoreToView(item, activeMap[item.ID], false)
+			view := restoreToView(r.Context(), item, activeMap[item.ID], false)
 			if filterStatus != "" && !strings.EqualFold(view.JobStatus, filterStatus) {
 				continue
 			}
@@ -167,18 +164,8 @@ func (a *API) RestoresHandler() http.HandlerFunc {
 // RestoreSingleHandler serves GET /api/v1/restores/{id}.
 func (a *API) RestoreSingleHandler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet {
-			respond.MethodNotAllowed(w, r)
-			return
-		}
-		caller, ok := callerOrForbid(w, r)
+		caller, id, ok := a.guardJobRequest(w, r, http.MethodGet, false)
 		if !ok {
-			return
-		}
-
-		id := strings.TrimSpace(r.PathValue("id"))
-		if err := validate.ValidateJobId(id); err != nil {
-			respond.BadRequest(w, "%v", err)
 			return
 		}
 
@@ -187,36 +174,20 @@ func (a *API) RestoreSingleHandler() http.HandlerFunc {
 			writeDomainError(w, err)
 			return
 		}
-		if !caller.CanReadStore(job.Store) {
-			respond.Error(w, http.StatusForbidden, errors.New("insufficient PBS permissions for restore datastore"))
+		if !requireScope(w, caller.CanReadStore(job.Store), "insufficient PBS permissions for restore datastore") {
 			return
 		}
 
-		activeID := ""
-		if a.app.Engine != nil {
-			if exec, err := a.app.Engine.ActiveExecution(r.Context(), jobs.WorkflowRestore, job.ID); err == nil {
-				activeID = exec.ID
-			}
-		}
-		writeJSON(w, http.StatusOK, restoreToView(job, activeID, true))
+		activeID := a.activeExecutionID(r.Context(), jobs.WorkflowRestore, job.ID)
+		writeJSON(w, http.StatusOK, restoreToView(r.Context(), job, activeID, true))
 	}
 }
 
 // RestoreRunsHandler serves GET /api/v1/restores/{id}/runs.
 func (a *API) RestoreRunsHandler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet {
-			respond.MethodNotAllowed(w, r)
-			return
-		}
-		caller, ok := callerOrForbid(w, r)
+		caller, id, ok := a.guardJobRequest(w, r, http.MethodGet, false)
 		if !ok {
-			return
-		}
-
-		id := strings.TrimSpace(r.PathValue("id"))
-		if err := validate.ValidateJobId(id); err != nil {
-			respond.BadRequest(w, "%v", err)
 			return
 		}
 
@@ -225,51 +196,31 @@ func (a *API) RestoreRunsHandler() http.HandlerFunc {
 			writeDomainError(w, err)
 			return
 		}
-		if !caller.CanReadStore(job.Store) {
-			respond.Error(w, http.StatusForbidden, errors.New("insufficient PBS permissions for restore datastore"))
+		if !requireScope(w, caller.CanReadStore(job.Store), "insufficient PBS permissions for restore datastore") {
 			return
 		}
 
-		execViews := []ExecutionView{}
-		if a.app.Engine != nil {
-			execs, err := a.app.Engine.ListExecutions(r.Context(), jobdb.ListExecutionsFilter{
-				Kind:         jobs.WorkflowRestore,
-				DefinitionID: job.ID,
-				Limit:        20,
-			})
-			if err != nil {
-				writeDomainError(w, err)
-				return
-			}
-			execViews = a.executionsToViews(r.Context(), execs)
+		execViews, err := a.listJobExecutions(r.Context(), jobs.WorkflowRestore, job.ID)
+		if err != nil {
+			writeDomainError(w, err)
+			return
 		}
 
 		writeJSON(w, http.StatusOK, JobRunsView{
 			JobID:      job.ID,
-			Tasks:      taskSummariesFromCoreTasks(job.GetAllUPIDs()),
+			Tasks:      taskSummariesFromCoreTasks(job.GetAllUPIDs(r.Context())),
 			Executions: execViews,
 		})
 	}
 }
 
+const logKeyRestoreID = "restoreID"
+
 // RestoreRunHandler serves POST /api/v1/restores/{id}/run.
 func (a *API) RestoreRunHandler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			respond.MethodNotAllowed(w, r)
-			return
-		}
-		caller, ok := callerOrForbid(w, r)
+		caller, id, ok := a.guardJobRequest(w, r, http.MethodPost, true)
 		if !ok {
-			return
-		}
-		if !requireEngine(w, a.app) {
-			return
-		}
-
-		id := strings.TrimSpace(r.PathValue("id"))
-		if err := validate.ValidateJobId(id); err != nil {
-			respond.BadRequest(w, "%v", err)
 			return
 		}
 
@@ -278,8 +229,7 @@ func (a *API) RestoreRunHandler() http.HandlerFunc {
 			writeDomainError(w, err)
 			return
 		}
-		if !caller.CanTriggerRestore(job.Store) {
-			respond.Error(w, http.StatusForbidden, errors.New("insufficient PBS permissions to trigger restore"))
+		if !requireScope(w, caller.CanTriggerRestore(job.Store), "insufficient PBS permissions to trigger restore") {
 			return
 		}
 
@@ -288,104 +238,29 @@ func (a *API) RestoreRunHandler() http.HandlerFunc {
 			return
 		}
 
-		idemKey, err := idempotencyKeyFromRequest(r, req.IdempotencyKey)
-		if err != nil {
-			respond.BadRequest(w, "%v", err)
-			return
-		}
-		dedupeKey := ""
-		if idemKey != "" {
-			dedupeKey = "api:restore:" + job.ID + ":" + idemKey
-			existing, getErr := a.app.Engine.GetByDedupeKey(r.Context(), dedupeKey)
-			if getErr == nil {
-				timedOut := false
-				if req.Wait && !isTerminalExecutionState(existing.State) {
-					var waitErr error
-					existing, timedOut, waitErr = waitForExecution(w, r, a.app.Engine, existing.ID, req.WaitTimeoutSeconds)
-					if waitErr != nil && r.Context().Err() != nil {
-						return
-					}
-				}
-				writeTriggerResult(w, http.StatusOK, TriggerResponse{
-					JobID:     job.ID,
-					RestoreID: job.ID,
-					Snapshot:  job.Snapshot,
-					Replayed:  true,
-					TimedOut:  timedOut,
-					Execution: a.executionToView(r.Context(), existing, false),
-				})
-				return
-			} else if !errors.Is(getErr, jobdb.ErrNotFound) {
-				writeDomainError(w, getErr)
-				return
-			}
-		}
-
-		if active, err := a.app.Engine.ActiveExecution(r.Context(), jobs.WorkflowRestore, job.ID); err == nil {
-			writeActiveConflict(w, "restore", job.ID, active.ID)
-			return
-		} else if !errors.Is(err, jobdb.ErrNotFound) {
-			writeDomainError(w, err)
-			return
-		}
-
 		skipCheck := true
 		if req.SkipCheck != nil {
 			skipCheck = *req.SkipCheck
 		}
 
-		submitReq, err := jobs.NewWorkflowSubmit(
-			jobs.WorkflowRestore,
-			job.ID,
-			"api",
-			dedupeKey,
-			jobs.RestoreInput{SkipCheck: skipCheck, Web: false},
-			[]string{"restore:" + job.ID},
-			job.Retry+1,
-			time.Duration(max(job.RetryInterval, 1))*time.Minute,
-		)
-		if err != nil {
-			writeDomainError(w, err)
-			return
-		}
-
-		execution, created, err := a.app.Engine.Submit(r.Context(), submitReq)
-		if err != nil {
-			writeDomainError(w, err)
-			return
-		}
-		if created {
-			if prepErr := restore.PrepareQueue(a.app, job, false); prepErr != nil {
-				log.Error(prepErr, "v1api: failed to prepare restore queue task", "restoreID", job.ID)
-			}
-		}
-
-		timedOut := false
-		status := http.StatusAccepted
-		if !created {
-			status = http.StatusOK
-		}
-		if req.Wait {
-			waited, tOut, waitErr := waitForExecution(w, r, a.app.Engine, execution.ID, req.WaitTimeoutSeconds)
-			if waitErr != nil && r.Context().Err() != nil {
-				return
-			}
-			if waitErr == nil {
-				execution = waited
-			}
-			timedOut = tOut
-			if !timedOut {
-				status = http.StatusOK
-			}
-		}
-
-		writeTriggerResult(w, status, TriggerResponse{
-			JobID:     job.ID,
-			RestoreID: job.ID,
-			Snapshot:  job.Snapshot,
-			Replayed:  !created,
-			TimedOut:  timedOut,
-			Execution: a.executionToView(r.Context(), execution, false),
+		a.triggerJobExecution(w, r, jobTriggerSpec{
+			workflowKind:       jobs.WorkflowRestore,
+			jobKindLabel:       "restore",
+			jobID:              job.ID,
+			restoreID:          job.ID,
+			snapshot:           job.Snapshot,
+			idempotencyKey:     req.IdempotencyKey,
+			wait:               req.Wait,
+			waitTimeoutSeconds: req.WaitTimeoutSeconds,
+			input:              jobs.RestoreInput{SkipCheck: skipCheck, Web: false},
+			locks:              []string{"restore:" + job.ID},
+			maxAttempts:        job.Retry + 1,
+			retryInterval:      time.Duration(max(job.RetryInterval, 1)) * time.Minute,
+			onCreated: func(ctx context.Context) {
+				if prepErr := restore.PrepareQueue(ctx, a.app, job, false); prepErr != nil {
+					log.Error(prepErr, "v1api: failed to prepare restore queue task", logKeyRestoreID, job.ID)
+				}
+			},
 		})
 	}
 }
@@ -393,21 +268,8 @@ func (a *API) RestoreRunHandler() http.HandlerFunc {
 // RestoreStopHandler serves POST /api/v1/restores/{id}/stop.
 func (a *API) RestoreStopHandler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			respond.MethodNotAllowed(w, r)
-			return
-		}
-		caller, ok := callerOrForbid(w, r)
+		caller, id, ok := a.guardJobRequest(w, r, http.MethodPost, true)
 		if !ok {
-			return
-		}
-		if !requireEngine(w, a.app) {
-			return
-		}
-
-		id := strings.TrimSpace(r.PathValue("id"))
-		if err := validate.ValidateJobId(id); err != nil {
-			respond.BadRequest(w, "%v", err)
 			return
 		}
 
@@ -416,35 +278,12 @@ func (a *API) RestoreStopHandler() http.HandlerFunc {
 			writeDomainError(w, err)
 			return
 		}
-		if !caller.CanTriggerRestore(job.Store) {
-			respond.Error(w, http.StatusForbidden, errors.New("insufficient PBS permissions to stop restore"))
+		if !requireScope(w, caller.CanTriggerRestore(job.Store), "insufficient PBS permissions to stop restore") {
 			return
 		}
 
-		active, err := a.app.Engine.ActiveExecution(r.Context(), jobs.WorkflowRestore, job.ID)
-		if errors.Is(err, jobdb.ErrNotFound) {
-			writeJSON(w, http.StatusOK, StopResponse{JobID: job.ID, Stopped: false})
-			return
-		}
-		if err != nil {
-			writeDomainError(w, err)
-			return
-		}
-
-		if err := restore.CancelQueued(a.app, job); err != nil {
-			writeDomainError(w, err)
-			return
-		}
-
-		state := active.State
-		if updated, getErr := a.app.Engine.Get(r.Context(), active.ID); getErr == nil {
-			state = updated.State
-		}
-		writeJSON(w, http.StatusOK, StopResponse{
-			JobID:       job.ID,
-			ExecutionID: active.ID,
-			Stopped:     true,
-			State:       state,
+		a.stopJobExecution(w, r, jobs.WorkflowRestore, job.ID, func(ctx context.Context) error {
+			return restore.CancelQueued(ctx, a.app, job)
 		})
 	}
 }
@@ -483,15 +322,8 @@ func resolveTriggerSnapshot(
 // RestoreTriggerHandler serves POST /api/v1/restores/trigger for ad-hoc one-shot restores.
 func (a *API) RestoreTriggerHandler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			respond.MethodNotAllowed(w, r)
-			return
-		}
-		caller, ok := callerOrForbid(w, r)
+		caller, ok := a.guardRequest(w, r, http.MethodPost, true)
 		if !ok {
-			return
-		}
-		if !requireEngine(w, a.app) {
 			return
 		}
 
@@ -502,7 +334,7 @@ func (a *API) RestoreTriggerHandler() http.HandlerFunc {
 
 		req.ID = strings.TrimSpace(req.ID)
 		if req.ID != "" {
-			if err := validate.ValidateJobId(req.ID); err != nil {
+			if err := validate.ValidateJobID(req.ID); err != nil {
 				respond.BadRequest(w, "%v", err)
 				return
 			}
@@ -522,8 +354,7 @@ func (a *API) RestoreTriggerHandler() http.HandlerFunc {
 			respond.BadRequest(w, "dest_target is required")
 			return
 		}
-		if !caller.CanTriggerRestore(req.Store) {
-			respond.Error(w, http.StatusForbidden, errors.New("insufficient PBS permissions to trigger restore"))
+		if !requireScope(w, caller.CanTriggerRestore(req.Store), "insufficient PBS permissions to trigger restore") {
 			return
 		}
 
@@ -567,31 +398,17 @@ func (a *API) RestoreTriggerHandler() http.HandlerFunc {
 		dedupeKey := ""
 		if idemKey != "" {
 			dedupeKey = "api:restore-trigger:" + idemKey
-			existing, getErr := a.app.Engine.GetByDedupeKey(r.Context(), dedupeKey)
-			if getErr == nil {
-				timedOut := false
-				if req.Wait && !isTerminalExecutionState(existing.State) {
-					var waitErr error
-					existing, timedOut, waitErr = waitForExecution(w, r, a.app.Engine, existing.ID, req.WaitTimeoutSeconds)
-					if waitErr != nil && r.Context().Err() != nil {
-						return
-					}
-				}
+			if a.tryReplayExecution(w, r, dedupeKey, req.Wait, req.WaitTimeoutSeconds, func(existing jobdb.Execution) TriggerResponse {
 				snapshot := req.Snapshot
 				if restored, rErr := a.app.Restore.GetRestore(existing.DefinitionID); rErr == nil {
 					snapshot = restored.Snapshot
 				}
-				writeTriggerResult(w, http.StatusOK, TriggerResponse{
+				return TriggerResponse{
 					JobID:     existing.DefinitionID,
 					RestoreID: existing.DefinitionID,
 					Snapshot:  snapshot,
-					Replayed:  true,
-					TimedOut:  timedOut,
-					Execution: a.executionToView(r.Context(), existing, false),
-				})
-				return
-			} else if !errors.Is(getErr, jobdb.ErrNotFound) {
-				writeDomainError(w, getErr)
+				}
+			}) {
 				return
 			}
 		}
@@ -690,7 +507,7 @@ func (a *API) RestoreTriggerHandler() http.HandlerFunc {
 		)
 		if err != nil {
 			if delErr := a.app.Restore.DeleteRestore(newRestore.ID); delErr != nil {
-				log.Error(delErr, "v1api: failed to roll back restore after submit build failure", "restoreID", newRestore.ID)
+				log.Error(delErr, "v1api: failed to roll back restore after submit build failure", logKeyRestoreID, newRestore.ID)
 			}
 			writeDomainError(w, err)
 			return
@@ -699,44 +516,22 @@ func (a *API) RestoreTriggerHandler() http.HandlerFunc {
 		execution, created, err := a.app.Engine.Submit(r.Context(), submitReq)
 		if err != nil {
 			if delErr := a.app.Restore.DeleteRestore(newRestore.ID); delErr != nil {
-				log.Error(delErr, "v1api: failed to roll back restore after engine submit failure", "restoreID", newRestore.ID)
+				log.Error(delErr, "v1api: failed to roll back restore after engine submit failure", logKeyRestoreID, newRestore.ID)
 			}
 			writeDomainError(w, err)
 			return
 		}
 
 		if created {
-			if prepErr := restore.PrepareQueue(a.app, newRestore, false); prepErr != nil {
-				log.Error(prepErr, "v1api: failed to prepare triggered restore queue task", "restoreID", newRestore.ID)
+			if prepErr := restore.PrepareQueue(r.Context(), a.app, newRestore, false); prepErr != nil {
+				log.Error(prepErr, "v1api: failed to prepare triggered restore queue task", logKeyRestoreID, newRestore.ID)
 			}
 		}
 
-		timedOut := false
-		status := http.StatusAccepted
-		if !created {
-			status = http.StatusOK
-		}
-		if req.Wait {
-			waited, tOut, waitErr := waitForExecution(w, r, a.app.Engine, execution.ID, req.WaitTimeoutSeconds)
-			if waitErr != nil && r.Context().Err() != nil {
-				return
-			}
-			if waitErr == nil {
-				execution = waited
-			}
-			timedOut = tOut
-			if !timedOut {
-				status = http.StatusOK
-			}
-		}
-
-		writeTriggerResult(w, status, TriggerResponse{
+		a.finishTriggerExecution(w, r, execution, created, req.Wait, req.WaitTimeoutSeconds, TriggerResponse{
 			JobID:     newRestore.ID,
 			RestoreID: newRestore.ID,
 			Snapshot:  resolvedSnapshot,
-			Replayed:  !created,
-			TimedOut:  timedOut,
-			Execution: a.executionToView(r.Context(), execution, false),
 		})
 	}
 }

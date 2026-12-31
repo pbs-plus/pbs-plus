@@ -19,11 +19,11 @@ func TestBackupIdentityIsPerJobNotPerTarget(t *testing.T) {
 	first := coredb.Backup{ID: "IT-D002-D-timesheets", Store: "test-datastore", Subpath: "Timesheets", Target: target}
 	second := coredb.Backup{ID: "IT-D002-D-payroll", Store: "test-datastore", Subpath: "Payroll", Target: target}
 
-	firstID, err := getBackupId(first)
+	firstID, err := getBackupID(first)
 	if err != nil {
 		t.Fatal(err)
 	}
-	secondID, err := getBackupId(second)
+	secondID, err := getBackupID(second)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,7 +61,7 @@ func TestBackupIdentityIsPerJobNotPerTarget(t *testing.T) {
 		t.Fatalf("distinct job IDs %q and %q share worker ID %q", dotted.ID, dashed.ID, dottedWID)
 	}
 
-	if _, err := getBackupId(coredb.Backup{Store: "test-datastore", Target: target}); err == nil {
-		t.Fatal("getBackupId accepted a job with no ID")
+	if _, err := getBackupID(coredb.Backup{Store: "test-datastore", Target: target}); err == nil {
+		t.Fatal("getBackupID accepted a job with no ID")
 	}
 }

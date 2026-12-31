@@ -47,7 +47,7 @@ func (c *Device) Status() (*Status, error) {
 	s.Slots = append(s.Slots, storage...)
 	s.Slots = append(s.Slots, ie...)
 
-	drives, err := c.readElements(assign, elemDrive, assign.FirstTransfer, assign.NumTransfer, true)
+	drives, err := c.readElements(elemDrive, assign.FirstTransfer, assign.NumTransfer)
 	if err != nil {
 		return nil, err
 	}
@@ -60,7 +60,7 @@ func (c *Device) Status() (*Status, error) {
 		})
 	}
 
-	transports, err := c.readElements(assign, elemTransport, assign.FirstTransport, assign.NumTransport, true)
+	transports, err := c.readElements(elemTransport, assign.FirstTransport, assign.NumTransport)
 	if err != nil {
 		return nil, err
 	}
@@ -79,14 +79,14 @@ func (c *Device) Status() (*Status, error) {
 }
 
 func (c *Device) readStorage(assign *addressAssignment) (storage, ie []SlotStatus, err error) {
-	st, err := c.readElements(assign, elemStorage, assign.FirstStorage, assign.NumStorage, true)
+	st, err := c.readElements(elemStorage, assign.FirstStorage, assign.NumStorage)
 	if err != nil {
 		return nil, nil, err
 	}
 	for _, e := range st {
 		storage = append(storage, SlotStatus{ElementAddress: e.Addr, Full: e.Full, VolumeTag: e.VolTag})
 	}
-	ieE, err := c.readElements(assign, elemImportExp, assign.FirstImportExp, assign.NumImportExp, true)
+	ieE, err := c.readElements(elemImportExp, assign.FirstImportExp, assign.NumImportExp)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -106,7 +106,7 @@ type rawElement struct {
 }
 
 // readElements queries one element type, paging if the changer caps the
-func (c *Device) readElements(assign *addressAssignment, t elementType, first, count uint16, withVolTag bool) ([]rawElement, error) {
+func (c *Device) readElements(t elementType, first, count uint16) ([]rawElement, error) {
 	var out []rawElement
 	if count == 0 {
 		return out, nil
@@ -117,7 +117,7 @@ func (c *Device) readElements(assign *addressAssignment, t elementType, first, c
 	remaining := count
 	for remaining > 0 {
 		n := min(uint16(perQuery), remaining)
-		elems, last, got, err := c.queryElements(t, start, n, withVolTag)
+		elems, last, got, err := c.queryElements(t, start, n, true)
 		if err != nil {
 			return nil, fmt.Errorf("read element status type %d @%d: %w", t, start, err)
 		}
@@ -140,7 +140,7 @@ func (c *Device) queryElements(t elementType, start, count uint16, withVolTag bo
 	if err != nil {
 		return nil, 0, 0, err
 	}
-	return decodeElementStatusPage(data, start)
+	return decodeElementStatusPage(data)
 }
 
 func (s *Status) SlotAddress(slot int) (uint16, error) {

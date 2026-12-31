@@ -18,7 +18,7 @@ func TestRenderIsValidJavaScript(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	output, err := exec.Command(node, "--check", path).CombinedOutput()
+	output, err := exec.CommandContext(t.Context(), node, "--check", path).CombinedOutput()
 	if err != nil {
 		t.Fatalf("rendered UI is not valid JavaScript: %v\n%s", err, output)
 	}

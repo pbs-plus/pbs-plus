@@ -2,6 +2,7 @@ package snapshots
 
 import (
 	"bufio"
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -41,7 +42,7 @@ func detectFilesystem(mountPoint string) (string, error) {
 		return "", fmt.Errorf("mount point %s not found in /proc/mounts", mountPoint)
 
 	case "darwin":
-		cmd := exec.Command("diskutil", "info", mountPoint)
+		cmd := exec.CommandContext(context.Background(), "diskutil", "info", mountPoint)
 		output, err := cmd.Output()
 		if err != nil {
 			return "", fmt.Errorf("failed to detect filesystem type: %w", err)

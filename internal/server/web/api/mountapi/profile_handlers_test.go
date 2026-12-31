@@ -3,6 +3,7 @@
 package mountapi
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -20,7 +21,7 @@ func profileRequest(method, path string, values url.Values) (*http.Request, *htt
 	if values != nil {
 		body = *strings.NewReader(values.Encode())
 	}
-	r := httptest.NewRequest(method, path, &body)
+	r := httptest.NewRequestWithContext(context.Background(), method, path, &body)
 	if values != nil {
 		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	}

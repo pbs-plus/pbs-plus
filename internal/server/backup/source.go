@@ -77,7 +77,11 @@ func (b *backupJob) validateTargetConnection(ctx context.Context) error {
 			return err
 		}
 
-	case coredb.TargetTypeS3:
+	case coredb.TargetTypeS3,
+		coredb.TargetTypePostgreSQL,
+		coredb.TargetTypeMySQL,
+		coredb.TargetTypeLDAP,
+		coredb.TargetTypeDovecot:
 	}
 
 	return nil
@@ -108,7 +112,8 @@ func (b *backupJob) mountSource(ctx context.Context, target coredb.Target) (stri
 	job := b.job
 	b.mu.RUnlock()
 
-	if target.IsDatabase() && b.databaseAware {
+	switch {
+	case target.IsDatabase() && b.databaseAware:
 		password, err := b.app.CoreDB.GetDatabasePassword(target.Name)
 		if err != nil {
 			return "", fmt.Errorf("get database password: %w", err)
@@ -129,7 +134,7 @@ func (b *backupJob) mountSource(ctx context.Context, target coredb.Target) (stri
 		if scope == "" && target.Type == coredb.TargetTypeLDAP {
 			scope = "server"
 		}
-		stagedDump, err := database.StageDump(ctx, staging.Root(job.Store), dbTarget, password, database.DumpOptions{
+		stagedDump, err := database.StageDump(ctx, staging.Root(ctx, job.Store), dbTarget, password, database.DumpOptions{
 			Scope:     scope,
 			Database:  job.DatabaseName,
 			LogWriter: databaseLog,
@@ -144,7 +149,7 @@ func (b *backupJob) mountSource(ctx context.Context, target coredb.Target) (stri
 		if len(stagedDump.Manifest.Failed) > 0 {
 			b.logger.Warn("database dump skipped failed databases", "databases", stagedDump.Manifest.Failed)
 		}
-	} else if target.IsDovecot() && b.databaseAware {
+	case target.IsDovecot() && b.databaseAware:
 		password, err := b.app.CoreDB.GetDatabasePassword(target.Name)
 		if err != nil {
 			return "", fmt.Errorf("get Dovecot password: %w", err)
@@ -163,7 +168,7 @@ func (b *backupJob) mountSource(ctx context.Context, target coredb.Target) (stri
 		if _, err := fmt.Fprintf(dovecotLog, "using Dovecot client %s from %s\n", client.Version, client.Program); err != nil {
 			return "", fmt.Errorf("write Dovecot client selection: %w", err)
 		}
-		stagedBackup, err := dovecot.StageBackup(ctx, staging.Root(job.Store), target, password, dovecot.BackupOptions{
+		stagedBackup, err := dovecot.StageBackup(ctx, staging.Root(ctx, job.Store), target, password, dovecot.BackupOptions{
 			Scope:     job.DovecotScope,
 			Username:  job.DovecotUsername,
 			Mailbox:   job.DovecotMailbox,
@@ -179,7 +184,7 @@ func (b *backupJob) mountSource(ctx context.Context, target coredb.Target) (stri
 		if len(stagedBackup.Manifest.Failed) > 0 {
 			b.logger.Warn("Dovecot backup skipped failed users", "users", stagedBackup.Manifest.Failed)
 		}
-	} else if target.IsAgent() {
+	case target.IsAgent():
 		mountTimeout := 5 * time.Minute
 		if strings.HasPrefix(target.VolumeID, "db/") {
 			mountTimeout = 4 * time.Hour
@@ -216,7 +221,7 @@ func (b *backupJob) mountSource(ctx context.Context, target coredb.Target) (stri
 		if agentMount.IsEmpty() {
 			return "", jobs.ErrMountEmpty
 		}
-	} else if target.IsS3() {
+	case target.IsS3():
 		timedCtx, timedCtxCancel := context.WithTimeout(ctx, 5*time.Minute)
 		defer timedCtxCancel()
 

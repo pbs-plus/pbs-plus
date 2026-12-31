@@ -18,7 +18,7 @@ func TestProfileLayoutFormAndPreview(t *testing.T) {
 	if err := os.WriteFile(file, js.Render(mountProfilesPanel), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	out, err := exec.Command(node, "testdata/profile_layout.cjs", file).CombinedOutput()
+	out, err := exec.CommandContext(t.Context(), node, "testdata/profile_layout.cjs", file).CombinedOutput()
 	if err != nil {
 		t.Fatalf("profile layout UI: %v\n%s", err, out)
 	}

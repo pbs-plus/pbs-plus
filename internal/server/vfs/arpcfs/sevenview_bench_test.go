@@ -3,7 +3,7 @@
 package arpcfs
 
 import (
-	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -40,7 +40,7 @@ func build7z(tb testing.TB, files int, size int, solid bool) []byte {
 		args = append(args, "-ms=off")
 	}
 	args = append(args, out, src+"/.")
-	if err := exec.Command(bin, args...).Run(); err != nil {
+	if err := exec.CommandContext(tb.Context(), bin, args...).Run(); err != nil {
 		tb.Fatal(err)
 	}
 	data, err := os.ReadFile(out)
@@ -52,7 +52,7 @@ func build7z(tb testing.TB, files int, size int, solid bool) []byte {
 
 func sevenOverlay(tb testing.TB, data []byte) *zipOverlay {
 	tb.Helper()
-	ov, err := parseArchiveOverlay(readAtBytes(data), int64(len(data)), zipMaxEntries)
+	ov, err := parseArchiveOverlay(tb.Context(), readAtBytes(data), int64(len(data)), zipMaxEntries)
 	if err != nil {
 		tb.Fatal(err)
 	}
@@ -65,9 +65,9 @@ func readAll(tb testing.TB, ov *zipOverlay, idx int32, buf []byte) {
 	zs := &zipFileState{ov: ov, ent: ent, uncomp: ent.uncompSize}
 	defer zs.close()
 	for off := int64(0); off < ent.uncompSize; {
-		n, err := zs.ReadAt(context.Background(), buf, off)
+		n, err := zs.ReadAt(tb.Context(), buf, off)
 		off += int64(n)
-		if err == io.EOF {
+		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {

@@ -195,7 +195,7 @@ func createLargeTestFile(t *testing.T, path string, size int) {
 
 	file, err := os.Create(path)
 	require.NoError(t, err)
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 
 	const bufferSize = 64 * 1024
 	buffer := make([]byte, bufferSize)
@@ -221,14 +221,14 @@ func createLargeTestFile(t *testing.T, path string, size int) {
 	require.NoError(t, file.Sync())
 }
 
-func createSparseFileWithFsutil(filePath string) error {
+func createSparseFileWithFsutil(ctx context.Context, filePath string) error {
 	file, err := os.Create(filePath)
 	if err != nil {
 		return fmt.Errorf("failed to create file: %w", err)
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 
-	cmd := exec.Command("fsutil", "sparse", "setflag", filePath)
+	cmd := exec.CommandContext(ctx, "fsutil", "sparse", "setflag", filePath)
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("failed to mark file as sparse: %w", err)
 	}
@@ -257,10 +257,10 @@ func dumpHandleMap(server *Server) string {
 	}
 
 	var info strings.Builder
-	info.WriteString(fmt.Sprintf("Current handles map contains %d entries:\n", server.handles.Len()))
+	fmt.Fprintf(&info, "Current handles map contains %d entries:\n", server.handles.Len())
 
 	server.handles.ForEach(func(key uint64, fh *FileHandle) bool {
-		info.WriteString(fmt.Sprintf("  - Handle ID: %d, IsDir: %v\n", key, fh.isDir))
+		fmt.Fprintf(&info, "  - Handle ID: %d, IsDir: %v\n", key, fh.isDir)
 		return true
 	})
 
@@ -270,7 +270,7 @@ func dumpHandleMap(server *Server) string {
 func TestAgentFSServer(t *testing.T) {
 	testDir, err := os.MkdirTemp("", "agentfs-test")
 	require.NoError(t, err)
-	defer os.RemoveAll(testDir)
+	defer func() { _ = os.RemoveAll(testDir) }()
 
 	testFile1Path := filepath.Join(testDir, "test1.txt")
 	err = os.WriteFile(testFile1Path, []byte("test file 1 content"), 0644)
@@ -380,9 +380,10 @@ func TestAgentFSServer(t *testing.T) {
 		foundSubdir := false
 		for _, entry := range result {
 			name := entry.Name
-			if name == "test1.txt" {
+			switch name {
+			case "test1.txt":
 				foundTest1 = true
-			} else if name == "subdir" {
+			case "subdir":
 				foundSubdir = true
 				assert.True(t, os.FileMode(entry.Mode).IsDir(), "subdir should be identified as a directory")
 			}
@@ -525,7 +526,7 @@ func TestAgentFSServer(t *testing.T) {
 
 		originalFile, err := os.Open(largePath)
 		require.NoError(t, err)
-		defer originalFile.Close()
+		defer func() { _ = originalFile.Close() }()
 
 		_, err = originalFile.Seek(1024, 0)
 		require.NoError(t, err)
@@ -553,7 +554,7 @@ func TestAgentFSServer(t *testing.T) {
 		}
 
 		t.Log("Current handle map before invalid ReadAt:", dumpHandleMap(agentFsServer))
-		err := clientPipe.Call(ctx, "ReadAt", &readAtPayload, arpc.RawStreamHandler(func(st arpc.ARPCStream) error { st.Close(); return nil }))
+		err := clientPipe.Call(ctx, "ReadAt", &readAtPayload, arpc.RawStreamHandler(func(st arpc.ARPCStream) error { _ = st.Close(); return nil }))
 		assert.Error(t, err, "ReadAt with invalid handle should return an error")
 
 		closePayload := fswire.CloseReq{HandleID: 33123}
@@ -667,7 +668,7 @@ func TestAgentFSServer(t *testing.T) {
 		if runtime.GOOS == "windows" {
 			t.Run("SeekSparseFile", func(t *testing.T) {
 				sparseFilePath := filepath.Join(testDir, "sparse_file.bin")
-				err := createSparseFileWithFsutil(sparseFilePath)
+				err := createSparseFileWithFsutil(ctx, sparseFilePath)
 				require.NoError(t, err, "Failed to create sparse file with fsutil")
 
 				payload := fswire.OpenFileReq{Path: "sparse_file.bin", Flag: 0, Perm: 0644}

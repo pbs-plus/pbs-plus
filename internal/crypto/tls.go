@@ -8,8 +8,7 @@ import (
 
 func FIPSServerTLSConfig() *tls.Config {
 	cfg := &tls.Config{
-		MinVersion:               tls.VersionTLS12,
-		PreferServerCipherSuites: true,
+		MinVersion: tls.VersionTLS12,
 	}
 	if !fips140.Enabled() {
 		cfg.CipherSuites = FIPSAllowedCipherSuites

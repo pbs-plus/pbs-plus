@@ -3,6 +3,7 @@
 package notification
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -165,7 +166,7 @@ func Send(mode string, jobType JobType, jobID, datastore string, jobErr error, d
 func sendViaSpool(n notification) {
 	n.Metadata.Severity = normalizeSeverity(n.Metadata.Severity)
 
-	if err := os.MkdirAll(SpoolDir, 0770); err != nil {
+	if err := os.MkdirAll(SpoolDir, 0770); err != nil { //nolint:gosec
 		log.Error(err, "failed to create notification spool dir")
 		logFallback(n)
 		return
@@ -211,7 +212,7 @@ func writeSpoolFile(path string, data []byte) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	if err := os.Chmod(tmpName, 0660); err != nil {
+	if err := os.Chmod(tmpName, 0660); err != nil { //nolint:gosec
 		return err
 	}
 	if err := os.Rename(tmpName, path); err != nil {
@@ -238,7 +239,7 @@ func normalizeSeverity(severity string) string {
 func sendLegacy(n notification, subject string) {
 	body := formatBody(n)
 
-	cmd := exec.Command("sendmail", "-t", "-oi")
+	cmd := exec.CommandContext(context.Background(), "sendmail", "-t", "-oi")
 	cmd.Stdin = strings.NewReader(fmt.Sprintf(
 		"From: root@%s\nTo: root@pam\nSubject: %s\nContent-Type: text/plain; charset=UTF-8\n\n%s\n",
 		getHostname(), subject, body,
@@ -282,8 +283,8 @@ func errStr(err error) string {
 }
 
 func getHostname() string {
-	if cmd, err := exec.Command("hostname").Output(); err == nil {
-		return strings.TrimSpace(string(cmd))
+	if host, err := os.Hostname(); err == nil && strings.TrimSpace(host) != "" {
+		return strings.TrimSpace(host)
 	}
 	return "localhost"
 }

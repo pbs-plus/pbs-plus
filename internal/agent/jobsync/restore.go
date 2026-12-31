@@ -1,4 +1,4 @@
-package sync
+package jobsync
 
 import (
 	"fmt"
@@ -74,24 +74,8 @@ func RestoreStartHandler(req *arpc.Request, rpcSess *arpc.StreamPipe) (arpc.Resp
 
 func RestoreCloseHandler(req *arpc.Request) (arpc.Response, error) {
 	var reqData fswire.RestoreCloseReq
-	err := cbor.Unmarshal(req.Payload, &reqData)
-	if err != nil {
+	if err := cbor.Unmarshal(req.Payload, &reqData); err != nil {
 		return arpc.Response{}, err
 	}
-	log.Info("received closure request for job", "id", reqData.RestoreID)
-
-	pid, ok := activePids.Get(reqData.RestoreID)
-	if ok {
-		log.Info("killing child process",
-
-			"pid", pid, "id", reqData.RestoreID)
-
-		stopJobProcess(reqData.RestoreID, pid)
-	} else {
-		log.Info("no pid found to kill for cleanup",
-			"id", reqData.RestoreID)
-
-	}
-
-	return arpc.Response{Status: 200, Message: "success"}, nil
+	return closeJobProcess(reqData.RestoreID)
 }

@@ -2,21 +2,15 @@
 
 package agent
 
-import (
-	"path/filepath"
-
-	"github.com/gofrs/flock"
-)
+import "path/filepath"
 
 func NewRestoreStore() (*RestoreStore, error) {
 	dir := "/etc/pbs-plus-agent"
-	filePath := filepath.Join(dir, "restore_sessions.json")
-	lockPath := filepath.Join(dir, "restore_sessions.lock")
-
-	fl := flock.New(lockPath)
-
 	return &RestoreStore{
-		filePath: filePath,
-		fileLock: fl,
+		store: newSessionStore(
+			filepath.Join(dir, "restore_sessions.json"),
+			filepath.Join(dir, "restore_sessions.lock"),
+			"restore:",
+		),
 	}, nil
 }

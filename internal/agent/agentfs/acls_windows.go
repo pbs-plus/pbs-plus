@@ -5,7 +5,6 @@ package agentfs
 import (
 	"errors"
 	"fmt"
-	"reflect"
 	"syscall"
 	"unsafe"
 
@@ -22,9 +21,9 @@ var (
 )
 
 type aclHeader struct {
-	AclRevision byte
+	ACLRevision byte
 	Sbz1        byte
-	AclSize     uint16
+	ACLSize     uint16
 	AceCount    uint16
 	Sbz2        uint16
 }
@@ -80,7 +79,7 @@ func GetWinACLsHandle(h windows.Handle) (owner string, group string, acls []fswi
 	if entriesPtr == 0 || entriesCount == 0 {
 		return owner, group, []fswire.WinACL{}, nil
 	}
-	defer FreeExplicitEntries(entriesPtr)
+	defer func() { _ = FreeExplicitEntries(entriesPtr) }()
 
 	entries, err := safeEntriesToSlice(entriesPtr, entriesCount)
 	if err != nil {
@@ -95,14 +94,13 @@ func GetWinACLsHandle(h windows.Handle) (owner string, group string, acls []fswi
 			continue
 		}
 
-		pSid := (*windows.SID)(unsafe.Pointer(e.Trustee.TrusteeValue))
+		pSid := (*windows.SID)(unsafe.Pointer(e.Trustee.TrusteeValue)) //nolint:gosec,govet
 
-		// Comprehensive SID validation
 		if pSid == nil {
 			continue
 		}
 
-		if !isSafePointer(unsafe.Pointer(pSid)) {
+		if !isSafePointer(unsafe.Pointer(pSid)) { //nolint:gosec
 			continue
 		}
 
@@ -139,13 +137,13 @@ func GetExplicitEntriesFromACL(acl *windows.ACL) (uintptr, uint32, error) {
 	var explicitEntriesPtr uintptr
 
 	ret, _, callErr := procGetExplicitEntriesFromACL.Call(
-		uintptr(unsafe.Pointer(acl)),
-		uintptr(unsafe.Pointer(&entriesCount)),
-		uintptr(unsafe.Pointer(&explicitEntriesPtr)),
+		uintptr(unsafe.Pointer(acl)),                 //nolint:gosec
+		uintptr(unsafe.Pointer(&entriesCount)),       //nolint:gosec
+		uintptr(unsafe.Pointer(&explicitEntriesPtr)), //nolint:gosec
 	)
 
 	if ret != uintptr(windows.ERROR_SUCCESS) {
-		if callErr != nil && callErr != windows.ERROR_SUCCESS {
+		if callErr != nil && !errors.Is(callErr, windows.ERROR_SUCCESS) {
 			return 0, 0, fmt.Errorf("GetExplicitEntriesFromACL call failed: %w", callErr)
 		}
 		return 0, 0, fmt.Errorf("GetExplicitEntriesFromACL call failed with code: %d", ret)
@@ -158,7 +156,7 @@ func GetExplicitEntriesFromACL(acl *windows.ACL) (uintptr, uint32, error) {
 	const maxReasonableACEs = 10000
 	if entriesCount > maxReasonableACEs {
 		if explicitEntriesPtr != 0 {
-			procLocalFree.Call(explicitEntriesPtr)
+			_, _, _ = procLocalFree.Call(explicitEntriesPtr)
 		}
 		return 0, 0, fmt.Errorf("unreasonable ACE count: %d (max: %d)", entriesCount, maxReasonableACEs)
 	}
@@ -189,17 +187,15 @@ func safeEntriesToSlice(entriesPtr uintptr, count uint32) ([]windows.EXPLICIT_AC
 		return nil, nil
 	}
 
-	if !isSafePointer(unsafe.Pointer(entriesPtr)) {
+	if !isSafeAddress(entriesPtr) {
 		return nil, fmt.Errorf("entries pointer is not in user space")
 	}
 
-	// Validate count to prevent massive allocations
 	const maxReasonableACEs = 10000
 	if count > maxReasonableACEs {
 		return nil, fmt.Errorf("entry count exceeds reasonable limit: %d", count)
 	}
 
-	// Calculate required memory size and check for overflow
 	entrySize := unsafe.Sizeof(windows.EXPLICIT_ACCESS{})
 	if entrySize == 0 {
 		return nil, fmt.Errorf("invalid EXPLICIT_ACCESS size")
@@ -210,12 +206,7 @@ func safeEntriesToSlice(entriesPtr uintptr, count uint32) ([]windows.EXPLICIT_AC
 		return nil, fmt.Errorf("integer overflow in size calculation")
 	}
 
-	// Use reflect.SliceHeader for safer slice construction
-	var slice []windows.EXPLICIT_ACCESS
-	header := (*reflect.SliceHeader)(unsafe.Pointer(&slice))
-	header.Data = entriesPtr
-	header.Len = int(count)
-	header.Cap = int(count)
+	slice := unsafe.Slice((*windows.EXPLICIT_ACCESS)(unsafe.Pointer(entriesPtr)), int(count)) //nolint:gosec,govet
 
 	// Validate we can safely access the memory by checking first and last entries
 	if len(slice) > 0 {
@@ -236,17 +227,16 @@ func isValidACL(acl *windows.ACL) bool {
 		return false
 	}
 
-	if !isSafePointer(unsafe.Pointer(acl)) {
+	if !isSafePointer(unsafe.Pointer(acl)) { //nolint:gosec
 		return false
 	}
 
-	header := (*aclHeader)(unsafe.Pointer(acl))
+	header := (*aclHeader)(unsafe.Pointer(acl)) //nolint:gosec
 
-	// Basic sanity checks on ACL structure
-	const minACLSize = 8     // sizeof(ACL) structure header
-	const maxACLSize = 65535 // Maximum reasonable ACL size
+	const minACLSize = 8
+	const maxACLSize = 65535
 
-	aclSize := header.AclSize
+	aclSize := header.ACLSize
 	if aclSize < minACLSize || aclSize > maxACLSize {
 		return false
 	}
@@ -256,8 +246,7 @@ func isValidACL(acl *windows.ACL) bool {
 		return false
 	}
 
-	// ACL revision should be valid (ACL_REVISION = 2 or ACL_REVISION_DS = 4)
-	if header.AclRevision != 2 && header.AclRevision != 4 {
+	if header.ACLRevision != 2 && header.ACLRevision != 4 {
 		return false
 	}
 
@@ -269,12 +258,9 @@ func isValidSIDPointer(sid *windows.SID) bool {
 		return false
 	}
 
-	if !isSafePointer(unsafe.Pointer(sid)) {
+	if !isSafePointer(unsafe.Pointer(sid)) { //nolint:gosec
 		return false
 	}
-
-	// A SID has a minimum size (8 bytes: revision + subauth count + authority)
-	// We can't fully validate without accessing memory, but we've done basic checks
 
 	return true
 }
@@ -283,28 +269,22 @@ func isSafePointer(ptr unsafe.Pointer) bool {
 	if ptr == nil {
 		return false
 	}
+	return isSafeAddress(uintptr(ptr))
+}
 
-	addr := uintptr(ptr)
-
-	// Validate pointer is not NULL or near-NULL (catch null pointer arithmetic)
+func isSafeAddress(addr uintptr) bool {
 	const minValidAddress = 0x1000
 	if addr < minValidAddress {
 		return false
 	}
 
-	// On 64-bit Windows, kernel space starts at 0xFFFF800000000000
-	// On 32-bit Windows, kernel space starts at 0x80000000
 	const (
 		kernel64Start = 0xFFFF800000000000
 		kernel32Start = 0x80000000
 	)
 
-	// Detect architecture and apply appropriate check
 	if unsafe.Sizeof(uintptr(0)) == 8 {
-		// Note: Maximum user-mode address is actually around 0x00007FFFFFFFFFFF
-		// but we check against kernel start which is simpler and safe
 		return addr < kernel64Start
-	} else {
-		return addr < kernel32Start
 	}
+	return addr < kernel32Start
 }

@@ -3,6 +3,7 @@
 package notificationapi
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,24 +11,71 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/pbs-plus/pbs-plus/internal/server/web/api/digest"
-	"github.com/pbs-plus/pbs-plus/internal/server/web/api/respond"
-
 	"github.com/pbs-plus/pbs-plus/internal/log"
 	"github.com/pbs-plus/pbs-plus/internal/server/application"
 	"github.com/pbs-plus/pbs-plus/internal/server/coredb"
-	"github.com/pbs-plus/pbs-plus/internal/server/notification"
+	"github.com/pbs-plus/pbs-plus/internal/server/web/api/respond"
 	"github.com/pbs-plus/pbs-plus/internal/validate"
 )
+
+const (
+	defaultBatchWaitTimeoutSecs = 300
+	errBatchNotFoundMsg         = "batch not found"
+	queryParamBatch             = "batch"
+)
+
+type batchJobRef struct {
+	JobType string `json:"job-type"`
+	JobID   string `json:"job-id"`
+}
+
+type batchDataResponse struct {
+	Success bool `json:"success"`
+	Data    any  `json:"data"`
+}
+
+func isBatchNotFound(err error) bool {
+	return errors.Is(err, sql.ErrNoRows) || errors.Is(err, coredb.ErrNotFound)
+}
+
+func isValidBatchJobType(jobType string) bool {
+	return jobType == "backup" || jobType == "restore" || jobType == "verification"
+}
+
+func validateBatchJobs(batchName string, jobList []batchJobRef) ([]coredb.NotificationBatchJob, error) {
+	seen := make(map[batchJobRef]struct{}, len(jobList))
+	out := make([]coredb.NotificationBatchJob, 0, len(jobList))
+	for _, j := range jobList {
+		jobType := strings.TrimSpace(j.JobType)
+		jobID := strings.TrimSpace(j.JobID)
+		if !isValidBatchJobType(jobType) {
+			return nil, fmt.Errorf("invalid job-type %q, must be backup, restore, or verification", j.JobType)
+		}
+		if jobID == "" {
+			return nil, errors.New("missing job-id in jobs payload")
+		}
+		key := batchJobRef{JobType: jobType, JobID: jobID}
+		if _, exists := seen[key]; exists {
+			return nil, fmt.Errorf("duplicate job entry %s/%s in jobs payload", jobType, jobID)
+		}
+		seen[key] = struct{}{}
+		out = append(out, coredb.NotificationBatchJob{
+			BatchName: batchName,
+			JobType:   jobType,
+			JobID:     jobID,
+		})
+	}
+	return out, nil
+}
 
 func NotificationBatchHandler(app *application.Runtime) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
 		case http.MethodGet:
-			if name := r.URL.Query().Get("batch"); name != "" {
-				getNotificationBatch(app, w, r, name)
+			if name := r.URL.Query().Get(queryParamBatch); name != "" {
+				getNotificationBatch(app, w, name)
 			} else {
-				listNotificationBatches(app, w, r)
+				listNotificationBatches(app, w)
 			}
 		case http.MethodPost:
 			createNotificationBatch(app, w, r)
@@ -41,7 +89,7 @@ func NotificationBatchHandler(app *application.Runtime) http.HandlerFunc {
 	}
 }
 
-func listNotificationBatches(app *application.Runtime, w http.ResponseWriter, r *http.Request) {
+func listNotificationBatches(app *application.Runtime, w http.ResponseWriter) {
 	batches, err := app.CoreDB.ListNotificationBatches()
 	if err != nil {
 		respond.WriteErrorResponse(w, err)
@@ -57,48 +105,37 @@ func listNotificationBatches(app *application.Runtime, w http.ResponseWriter, r 
 	for i, b := range batches {
 		jobs, err := app.CoreDB.GetBatchJobs(b.Name)
 		if err != nil {
-			log.Error(err, "")
-		}
-		count := 0
-		if jobs != nil {
-			count = len(jobs)
+			respond.WriteErrorResponse(w, err)
+			return
 		}
 		result[i] = batchWithCount{
 			NotificationBatch: b,
-			JobCount:          count,
+			JobCount:          len(jobs),
 		}
 	}
 
-	digest, err := digest.Calculate(result)
+	respond.DigestEnvelope(w, result)
+}
+
+func getNotificationBatch(app *application.Runtime, w http.ResponseWriter, name string) {
+	batch, err := app.CoreDB.GetNotificationBatch(name)
 	if err != nil {
+		if isBatchNotFound(err) {
+			respond.NotFound(w, errBatchNotFoundMsg)
+			return
+		}
 		respond.WriteErrorResponse(w, err)
 		return
 	}
-
-	w.Header().Set("Content-Type", "application/json")
-	if err := json.NewEncoder(w).Encode(map[string]any{
-		"success": true,
-		"data":    result,
-		"digest":  digest,
-	}); err != nil {
-		log.Error(err, "")
-	}
-}
-
-func getNotificationBatch(app *application.Runtime, w http.ResponseWriter, r *http.Request, name string) {
-	batch, err := app.CoreDB.GetNotificationBatch(name)
-	if err != nil || batch.Name == "" {
-		respond.NotFound(w, "batch not found")
+	if batch.Name == "" {
+		respond.NotFound(w, errBatchNotFoundMsg)
 		return
 	}
 
-	w.Header().Set("Content-Type", "application/json")
-	if err := json.NewEncoder(w).Encode(map[string]any{
-		"success": true,
-		"data":    batch,
-	}); err != nil {
-		log.Error(err, "")
-	}
+	respond.JSON(w, http.StatusOK, batchDataResponse{
+		Success: true,
+		Data:    batch,
+	})
 }
 
 func createNotificationBatch(app *application.Runtime, w http.ResponseWriter, r *http.Request) {
@@ -107,23 +144,41 @@ func createNotificationBatch(app *application.Runtime, w http.ResponseWriter, r 
 		respond.BadRequest(w, "missing batch name")
 		return
 	}
-	if err := validate.ValidateJobId(name); err != nil {
+	if err := validate.ValidateJobID(name); err != nil {
 		respond.Error(w, http.StatusBadRequest, fmt.Errorf("invalid batch name: %w", err))
 		return
 	}
 
 	existing, err := app.CoreDB.GetNotificationBatch(name)
-	if err != nil {
-		log.Error(err, "")
+	if err != nil && !isBatchNotFound(err) {
+		respond.WriteErrorResponse(w, err)
+		return
 	}
-	if existing.Name != "" {
+	if err == nil && existing.Name != "" {
 		respond.Error(w, http.StatusConflict, errors.New("batch already exists"))
+		return
+	}
+
+	var jobList []batchJobRef
+	if jobs := r.FormValue("jobs"); jobs != "" {
+		if err := json.Unmarshal([]byte(jobs), &jobList); err != nil {
+			respond.BadRequest(w, "invalid jobs payload: %v", err)
+			return
+		}
+	}
+	batchJobs, err := validateBatchJobs(name, jobList)
+	if err != nil {
+		respond.Error(w, http.StatusBadRequest, err)
 		return
 	}
 
 	comment := r.FormValue("comment")
 	mode := r.FormValue("notification-mode")
-	timeoutSecs := formValueInt(r, "wait-timeout-secs", 300)
+	timeoutSecs, err := formValueInt(r, "wait-timeout-secs", defaultBatchWaitTimeoutSecs)
+	if err != nil {
+		respond.Error(w, http.StatusBadRequest, err)
+		return
+	}
 	sendOnTimeout := formValueBool(r, "send-on-timeout", true)
 
 	batch := coredb.NotificationBatch{
@@ -134,49 +189,41 @@ func createNotificationBatch(app *application.Runtime, w http.ResponseWriter, r 
 		SendOnTimeout:    sendOnTimeout,
 	}
 
-	if err := app.CoreDB.CreateNotificationBatch(batch); err != nil {
+	if err := app.CoreDB.CreateNotificationBatchWithJobs(batch, batchJobs); err != nil {
 		respond.WriteErrorResponse(w, err)
 		return
 	}
 
-	if jobs := r.FormValue("jobs"); jobs != "" {
-		var jobList []struct {
-			JobType string `json:"job-type"`
-			JobID   string `json:"job-id"`
-		}
-		if err := json.Unmarshal([]byte(jobs), &jobList); err == nil {
-			for _, j := range jobList {
-				if err := app.CoreDB.AddJobToBatch(name, j.JobType, j.JobID); err != nil {
-					log.Error(err, "")
-				}
-			}
-		}
-	}
-
 	created, err := app.CoreDB.GetNotificationBatch(name)
 	if err != nil {
-		log.Error(err, "")
+		respond.WriteErrorResponse(w, err)
+		return
 	}
 
-	w.Header().Set("Content-Type", "application/json")
-	if err := json.NewEncoder(w).Encode(map[string]any{
-		"success": true,
-		"data":    created,
-	}); err != nil {
-		log.Error(err, "")
-	}
+	respond.JSON(w, http.StatusOK, batchDataResponse{
+		Success: true,
+		Data:    created,
+	})
 }
 
 func updateNotificationBatch(app *application.Runtime, w http.ResponseWriter, r *http.Request) {
-	name := r.URL.Query().Get("batch")
+	name := r.URL.Query().Get(queryParamBatch)
 	if name == "" {
 		respond.BadRequest(w, "missing batch parameter")
 		return
 	}
 
 	existing, err := app.CoreDB.GetNotificationBatch(name)
-	if err != nil || existing.Name == "" {
-		respond.NotFound(w, "batch not found")
+	if err != nil {
+		if isBatchNotFound(err) {
+			respond.NotFound(w, errBatchNotFoundMsg)
+			return
+		}
+		respond.WriteErrorResponse(w, err)
+		return
+	}
+	if existing.Name == "" {
+		respond.NotFound(w, errBatchNotFoundMsg)
 		return
 	}
 
@@ -187,52 +234,57 @@ func updateNotificationBatch(app *application.Runtime, w http.ResponseWriter, r 
 		existing.NotificationMode = v
 	}
 	if v := r.FormValue("wait-timeout-secs"); v != "" {
-		if i, err := strconv.Atoi(v); err == nil {
-			existing.WaitTimeoutSecs = i
+		i, err := strconv.Atoi(v)
+		if err != nil {
+			respond.BadRequest(w, "invalid wait-timeout-secs %q: %v", v, err)
+			return
 		}
+		existing.WaitTimeoutSecs = i
 	}
 	if v := r.FormValue("send-on-timeout"); v != "" {
 		existing.SendOnTimeout = v == "1" || v == "true"
 	}
 
-	if err := app.CoreDB.UpdateNotificationBatch(existing); err != nil {
+	var batchJobs []coredb.NotificationBatchJob
+	hasJobs := false
+	if jobs := r.FormValue("jobs"); jobs != "" {
+		var jobList []batchJobRef
+		if err := json.Unmarshal([]byte(jobs), &jobList); err != nil {
+			respond.BadRequest(w, "invalid jobs payload: %v", err)
+			return
+		}
+		batchJobs, err = validateBatchJobs(name, jobList)
+		if err != nil {
+			respond.Error(w, http.StatusBadRequest, err)
+			return
+		}
+		hasJobs = true
+	}
+
+	if hasJobs {
+		err = app.CoreDB.UpdateNotificationBatchWithJobs(existing, batchJobs)
+	} else {
+		err = app.CoreDB.UpdateNotificationBatch(existing)
+	}
+	if err != nil {
 		respond.WriteErrorResponse(w, err)
 		return
 	}
 
-	if jobs := r.FormValue("jobs"); jobs != "" {
-		var jobList []struct {
-			JobType string `json:"job-type"`
-			JobID   string `json:"job-id"`
-		}
-		if err := json.Unmarshal([]byte(jobs), &jobList); err == nil {
-			if err := app.CoreDB.RemoveJobsByBatch(name); err != nil {
-				log.Error(err, "")
-			}
-			for _, j := range jobList {
-				if err := app.CoreDB.AddJobToBatch(name, j.JobType, j.JobID); err != nil {
-					log.Error(err, "")
-				}
-			}
-		}
-	}
-
 	updated, err := app.CoreDB.GetNotificationBatch(name)
 	if err != nil {
-		log.Error(err, "")
+		respond.WriteErrorResponse(w, err)
+		return
 	}
 
-	w.Header().Set("Content-Type", "application/json")
-	if err := json.NewEncoder(w).Encode(map[string]any{
-		"success": true,
-		"data":    updated,
-	}); err != nil {
-		log.Error(err, "")
-	}
+	respond.JSON(w, http.StatusOK, batchDataResponse{
+		Success: true,
+		Data:    updated,
+	})
 }
 
 func deleteNotificationBatch(app *application.Runtime, w http.ResponseWriter, r *http.Request) {
-	name := r.URL.Query().Get("batch")
+	name := r.URL.Query().Get(queryParamBatch)
 	if name == "" {
 		respond.BadRequest(w, "missing batch parameter")
 		return
@@ -243,13 +295,10 @@ func deleteNotificationBatch(app *application.Runtime, w http.ResponseWriter, r 
 		return
 	}
 
-	w.Header().Set("Content-Type", "application/json")
-	if err := json.NewEncoder(w).Encode(map[string]any{
-		"success": true,
-		"data":    nil,
-	}); err != nil {
-		log.Error(err, "")
-	}
+	respond.JSON(w, http.StatusOK, batchDataResponse{
+		Success: true,
+		Data:    nil,
+	})
 }
 
 func NotificationBatchJobsHandler(app *application.Runtime) http.HandlerFunc {
@@ -268,17 +317,14 @@ func NotificationBatchJobsHandler(app *application.Runtime) http.HandlerFunc {
 }
 
 func listBatchJobs(app *application.Runtime, w http.ResponseWriter, r *http.Request) {
-	batchName := r.URL.Query().Get("batch")
+	batchName := r.URL.Query().Get(queryParamBatch)
 	if batchName == "" {
 		allJobs, err := app.CoreDB.ListBatchJobs()
 		if err != nil {
 			respond.WriteErrorResponse(w, err)
 			return
 		}
-		w.Header().Set("Content-Type", "application/json")
-		if err := json.NewEncoder(w).Encode(map[string]any{"success": true, "data": allJobs}); err != nil {
-			log.Error(err, "")
-		}
+		respond.JSON(w, http.StatusOK, batchDataResponse{Success: true, Data: allJobs})
 		return
 	}
 
@@ -288,10 +334,7 @@ func listBatchJobs(app *application.Runtime, w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	w.Header().Set("Content-Type", "application/json")
-	if err := json.NewEncoder(w).Encode(map[string]any{"success": true, "data": jobs}); err != nil {
-		log.Error(err, "")
-	}
+	respond.JSON(w, http.StatusOK, batchDataResponse{Success: true, Data: jobs})
 }
 
 func addBatchJob(app *application.Runtime, w http.ResponseWriter, r *http.Request) {
@@ -304,7 +347,7 @@ func addBatchJob(app *application.Runtime, w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	if jobType != "backup" && jobType != "restore" && jobType != "verification" {
+	if !isValidBatchJobType(jobType) {
 		respond.BadRequest(w, "invalid job-type, must be backup, restore, or verification")
 		return
 	}
@@ -314,17 +357,14 @@ func addBatchJob(app *application.Runtime, w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	w.Header().Set("Content-Type", "application/json")
-	if err := json.NewEncoder(w).Encode(map[string]any{
-		"success": true,
-		"data": coredb.NotificationBatchJob{
+	respond.JSON(w, http.StatusOK, batchDataResponse{
+		Success: true,
+		Data: coredb.NotificationBatchJob{
 			BatchName: batchName,
 			JobType:   jobType,
 			JobID:     jobID,
 		},
-	}); err != nil {
-		log.Error(err, "")
-	}
+	})
 }
 
 func removeBatchJob(app *application.Runtime, w http.ResponseWriter, r *http.Request) {
@@ -342,10 +382,7 @@ func removeBatchJob(app *application.Runtime, w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	w.Header().Set("Content-Type", "application/json")
-	if err := json.NewEncoder(w).Encode(map[string]any{"success": true, "data": nil}); err != nil {
-		log.Error(err, "")
-	}
+	respond.JSON(w, http.StatusOK, batchDataResponse{Success: true, Data: nil})
 }
 
 func NotificationBatchStatusHandler(app *application.Runtime) http.HandlerFunc {
@@ -356,32 +393,25 @@ func NotificationBatchStatusHandler(app *application.Runtime) http.HandlerFunc {
 		}
 
 		if app.BatchTracker == nil {
-			w.Header().Set("Content-Type", "application/json")
-			if err := json.NewEncoder(w).Encode(map[string]any{"success": true, "data": map[string]int{}}); err != nil {
-				log.Error(err, "")
-			}
+			respond.JSON(w, http.StatusOK, batchDataResponse{Success: true, Data: map[string]int{}})
 			return
 		}
 
 		pending := app.BatchTracker.PendingBatches()
-
-		w.Header().Set("Content-Type", "application/json")
-		if err := json.NewEncoder(w).Encode(map[string]any{"success": true, "data": pending}); err != nil {
-			log.Error(err, "")
-		}
+		respond.JSON(w, http.StatusOK, batchDataResponse{Success: true, Data: pending})
 	}
 }
 
-func formValueInt(r *http.Request, key string, defaultVal int) int {
+func formValueInt(r *http.Request, key string, defaultVal int) (int, error) {
 	v := r.FormValue(key)
 	if v == "" {
-		return defaultVal
+		return defaultVal, nil
 	}
 	i, err := strconv.Atoi(v)
 	if err != nil {
-		return defaultVal
+		return 0, fmt.Errorf("invalid %s %q: %w", key, v, err)
 	}
-	return i
+	return i, nil
 }
 
 func formValueBool(r *http.Request, key string, defaultVal bool) bool {
@@ -401,9 +431,14 @@ func ApplyJobBatchAssignment(app *application.Runtime, jobType, jobID, batchName
 	}
 
 	if batchName != "" {
-		// Verify the batch exists before assigning
 		batch, err := app.CoreDB.GetNotificationBatch(batchName)
-		if err != nil || batch.Name == "" {
+		if err != nil {
+			if !isBatchNotFound(err) {
+				log.Error(err, "failed to load notification batch", queryParamBatch, batchName)
+			}
+			return
+		}
+		if batch.Name == "" {
 			return
 		}
 		if err := app.CoreDB.AddJobToBatch(batchName, jobType, jobID); err != nil {
@@ -416,9 +451,8 @@ func ApplyJobBatchAssignment(app *application.Runtime, jobType, jobID, batchName
 func GetJobBatchName(app *application.Runtime, jobType, jobID string) string {
 	batch, err := app.CoreDB.GetBatchForJob(jobType, jobID)
 	if err != nil {
+		log.Error(err, "failed to get batch for job", "jobType", jobType, "jobID", jobID)
 		return ""
 	}
 	return batch.Name
 }
-
-var _ = notification.SpoolDir

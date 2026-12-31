@@ -3,6 +3,7 @@
 package agentfs
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -56,11 +57,11 @@ func getStatFS(driveLetter string) (fswire.StatFS, error) {
 	}
 
 	ret, _, err := procGetDiskFreeSpace.Call(
-		uintptr(unsafe.Pointer(rootPath)),
-		uintptr(unsafe.Pointer(&sectorsPerCluster)),
-		uintptr(unsafe.Pointer(&bytesPerSector)),
-		uintptr(unsafe.Pointer(&numberOfFreeClusters)),
-		uintptr(unsafe.Pointer(&totalNumberOfClusters)),
+		uintptr(unsafe.Pointer(rootPath)),               //nolint:gosec
+		uintptr(unsafe.Pointer(&sectorsPerCluster)),     //nolint:gosec
+		uintptr(unsafe.Pointer(&bytesPerSector)),        //nolint:gosec
+		uintptr(unsafe.Pointer(&numberOfFreeClusters)),  //nolint:gosec
+		uintptr(unsafe.Pointer(&totalNumberOfClusters)), //nolint:gosec
 	)
 	if ret == 0 {
 		return fswire.StatFS{}, fmt.Errorf("GetDiskFreeSpaceW failed: %w", err)
@@ -84,15 +85,14 @@ func getStatFS(driveLetter string) (fswire.StatFS, error) {
 
 func getAllocGranularity() int {
 	var si systemInfo
-	// this cannot fail
-	procGetSystemInfo.Call(uintptr(unsafe.Pointer(&si)))
+	_, _, _ = procGetSystemInfo.Call(uintptr(unsafe.Pointer(&si))) //nolint:gosec
 	return int(si.AllocationGranularity)
 }
 
 func getFileStandardInfoByHandle(h windows.Handle, out *fileStandardInfo) error {
 	const fileStandardInfoClass = 1
 	size := uint32(unsafe.Sizeof(*out))
-	err := windows.GetFileInformationByHandleEx(h, fileStandardInfoClass, (*byte)(unsafe.Pointer(out)), size)
+	err := windows.GetFileInformationByHandleEx(h, fileStandardInfoClass, (*byte)(unsafe.Pointer(out)), size) //nolint:gosec
 	return err
 }
 
@@ -114,16 +114,16 @@ func sparseSeekAllocatedRanges(h windows.Handle, start int64, whence int, fileSi
 	err := windows.DeviceIoControl(
 		h,
 		windows.FSCTL_QUERY_ALLOCATED_RANGES,
-		(*byte)(unsafe.Pointer(&in)),
+		(*byte)(unsafe.Pointer(&in)), //nolint:gosec
 		uint32(unsafe.Sizeof(in)),
-		(*byte)(unsafe.Pointer(&out[0])),
+		(*byte)(unsafe.Pointer(&out[0])), //nolint:gosec
 		uint32(uintptr(len(out))*unsafe.Sizeof(out[0])),
 		&bytesReturned,
 		nil,
 	)
 
 	if err != nil && bytesReturned == 0 {
-		if err == windows.ERROR_INVALID_FUNCTION {
+		if errors.Is(err, windows.ERROR_INVALID_FUNCTION) {
 			if whence == SeekData {
 				return start, nil
 			}
@@ -132,8 +132,8 @@ func sparseSeekAllocatedRanges(h windows.Handle, start int64, whence int, fileSi
 		return 0, err
 	}
 
-	count := int(bytesReturned) / int(unsafe.Sizeof(out[0]))
-	if count == 0 {
+	count := min(int(bytesReturned)/int(unsafe.Sizeof(out[0])), len(out))
+	if count <= 0 {
 		if whence == SeekData {
 			return fileSize, windows.ERROR_NO_MORE_FILES
 		}
@@ -170,7 +170,7 @@ func sparseSeekAllocatedRanges(h windows.Handle, start int64, whence int, fileSi
 				}
 			}
 		}
-		last := out[count-1]
+		last := out[count-1] //nolint:gosec
 		if start >= last.FileOffset+last.Length {
 			return start, nil
 		}

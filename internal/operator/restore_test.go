@@ -286,53 +286,49 @@ func TestBuildDatabaseRestoreWorkerPodSeparateCredentialsAndBinaryInjection(t *t
 func TestSessionManagerStartRestoreRefusesInUseRWOPVCAndAllowsRWX(t *testing.T) {
 	ctx := context.Background()
 	rwoPVC := &corev1.PersistentVolumeClaim{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:        "rwo-vol",
-			Namespace:   "app",
-			Annotations: map[string]string{BackupAnnotation: "true"},
-		},
+		Name:        "rwo-vol",
+		Namespace:   "app",
+		Annotations: map[string]string{BackupAnnotation: "true"},
 		Spec: corev1.PersistentVolumeClaimSpec{
 			AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
 		},
 		Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound},
 	}
 	rwxPVC := &corev1.PersistentVolumeClaim{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:        "rwx-vol",
-			Namespace:   "app",
-			Annotations: map[string]string{BackupAnnotation: "true"},
-		},
+		Name:        "rwx-vol",
+		Namespace:   "app",
+		Annotations: map[string]string{BackupAnnotation: "true"},
 		Spec: corev1.PersistentVolumeClaimSpec{
 			AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteMany},
 		},
 		Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound},
 	}
 	runningRWOPod := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{Name: "web-0", Namespace: "app"},
+		Name: "web-0", Namespace: "app",
 		Spec: corev1.PodSpec{
 			Volumes: []corev1.Volume{{
-				Name:         "data",
-				VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: "rwo-vol"}},
+				Name:                  "data",
+				PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: "rwo-vol"},
 			}},
 		},
 		Status: corev1.PodStatus{Phase: corev1.PodRunning},
 	}
 	succeededRWOPod := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{Name: "init-seed", Namespace: "app"},
+		Name: "init-seed", Namespace: "app",
 		Spec: corev1.PodSpec{
 			Volumes: []corev1.Volume{{
-				Name:         "data",
-				VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: "rwo-vol"}},
+				Name:                  "data",
+				PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: "rwo-vol"},
 			}},
 		},
 		Status: corev1.PodStatus{Phase: corev1.PodSucceeded},
 	}
 	runningRWXPod := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{Name: "shared-reader", Namespace: "app"},
+		Name: "shared-reader", Namespace: "app",
 		Spec: corev1.PodSpec{
 			Volumes: []corev1.Volume{{
-				Name:         "data",
-				VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: "rwx-vol"}},
+				Name:                  "data",
+				PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: "rwx-vol"},
 			}},
 		},
 		Status: corev1.PodStatus{Phase: corev1.PodRunning},
@@ -388,11 +384,9 @@ func TestSessionManagerStartRestoreRefusesInUseRWOPVCAndAllowsRWX(t *testing.T) 
 
 	// Pending WaitForFirstConsumer RWO PVC is allowed for restore.
 	pendingPVC := &corev1.PersistentVolumeClaim{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:        "rwo-fresh",
-			Namespace:   "app",
-			Annotations: map[string]string{BackupAnnotation: "true"},
-		},
+		Name:        "rwo-fresh",
+		Namespace:   "app",
+		Annotations: map[string]string{BackupAnnotation: "true"},
 		Spec: corev1.PersistentVolumeClaimSpec{
 			AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
 		},
@@ -413,24 +407,20 @@ func TestSessionManagerStartRestoreRefusesInUseRWOPVCAndAllowsRWX(t *testing.T) 
 func TestTargetTrackerCheckRestoreStatus(t *testing.T) {
 	tracker := NewTargetTracker(nil, nil)
 	tracker.pvcs["app/pending"] = buildPVCInfo(&corev1.PersistentVolumeClaim{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:        "pending",
-			Namespace:   "app",
-			Annotations: map[string]string{BackupAnnotation: "true"},
-		},
+		Name:        "pending",
+		Namespace:   "app",
+		Annotations: map[string]string{BackupAnnotation: "true"},
 		Spec: corev1.PersistentVolumeClaimSpec{
 			AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
 		},
 		Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimPending},
 	})
 	tracker.pvcs["app/no-restore"] = buildPVCInfo(&corev1.PersistentVolumeClaim{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "no-restore",
-			Namespace: "app",
-			Annotations: map[string]string{
-				BackupAnnotation:  "true",
-				RestoreAnnotation: "false",
-			},
+		Name:      "no-restore",
+		Namespace: "app",
+		Annotations: map[string]string{
+			BackupAnnotation:  "true",
+			RestoreAnnotation: "false",
 		},
 		Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound},
 	})
@@ -461,13 +451,11 @@ func TestTargetTrackerCheckRestoreStatus(t *testing.T) {
 func TestSessionManagerStartRestoreRejectsOptOutPVCAndDatabase(t *testing.T) {
 	ctx := context.Background()
 	pvc := &corev1.PersistentVolumeClaim{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "no-restore",
-			Namespace: "app",
-			Annotations: map[string]string{
-				BackupAnnotation:  "true",
-				RestoreAnnotation: "false",
-			},
+		Name:      "no-restore",
+		Namespace: "app",
+		Annotations: map[string]string{
+			BackupAnnotation:  "true",
+			RestoreAnnotation: "false",
 		},
 		Spec: corev1.PersistentVolumeClaimSpec{
 			AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
@@ -571,52 +559,44 @@ func TestSweepOrphansIncludesRestoreWorkersAndPVCs(t *testing.T) {
 	oldTime := metav1.NewTime(time.Now().Add(-15 * time.Minute))
 
 	orphanPod := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:              "pbs-rs-orphan",
-			Namespace:         "app",
-			CreationTimestamp: oldTime,
-			Labels: map[string]string{
-				ManagedByLabel: ManagedByValue,
-				ComponentLabel: "restore-worker",
-			},
-			Annotations: map[string]string{RestoreIDAnnotation: "gone-job"},
+		Name:              "pbs-rs-orphan",
+		Namespace:         "app",
+		CreationTimestamp: oldTime,
+		Labels: map[string]string{
+			ManagedByLabel: ManagedByValue,
+			ComponentLabel: "restore-worker",
 		},
+		Annotations: map[string]string{RestoreIDAnnotation: "gone-job"},
 	}
 	activePod := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:              "pbs-rs-active",
-			Namespace:         "app",
-			CreationTimestamp: oldTime,
-			Labels: map[string]string{
-				ManagedByLabel: ManagedByValue,
-				ComponentLabel: "restore-worker",
-			},
-			Annotations: map[string]string{RestoreIDAnnotation: "active-job"},
+		Name:              "pbs-rs-active",
+		Namespace:         "app",
+		CreationTimestamp: oldTime,
+		Labels: map[string]string{
+			ManagedByLabel: ManagedByValue,
+			ComponentLabel: "restore-worker",
 		},
+		Annotations: map[string]string{RestoreIDAnnotation: "active-job"},
 	}
 	orphanPVC := &corev1.PersistentVolumeClaim{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:              "pbs-rstage-orphan",
-			Namespace:         "app",
-			CreationTimestamp: oldTime,
-			Labels: map[string]string{
-				ManagedByLabel: ManagedByValue,
-				ComponentLabel: "restore-pvc",
-			},
-			Annotations: map[string]string{RestoreIDAnnotation: "gone-job"},
+		Name:              "pbs-rstage-orphan",
+		Namespace:         "app",
+		CreationTimestamp: oldTime,
+		Labels: map[string]string{
+			ManagedByLabel: ManagedByValue,
+			ComponentLabel: "restore-pvc",
 		},
+		Annotations: map[string]string{RestoreIDAnnotation: "gone-job"},
 	}
 	activePVC := &corev1.PersistentVolumeClaim{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:              "pbs-rstage-active",
-			Namespace:         "app",
-			CreationTimestamp: oldTime,
-			Labels: map[string]string{
-				ManagedByLabel: ManagedByValue,
-				ComponentLabel: "restore-pvc",
-			},
-			Annotations: map[string]string{RestoreIDAnnotation: "active-job"},
+		Name:              "pbs-rstage-active",
+		Namespace:         "app",
+		CreationTimestamp: oldTime,
+		Labels: map[string]string{
+			ManagedByLabel: ManagedByValue,
+			ComponentLabel: "restore-pvc",
 		},
+		Annotations: map[string]string{RestoreIDAnnotation: "active-job"},
 	}
 
 	cs := fake.NewSimpleClientset(orphanPod, activePod, orphanPVC, activePVC)
@@ -648,7 +628,7 @@ type restoreTestHarness struct {
 	tokenFile string
 }
 
-func newRestoreLoopbackHarness(t *testing.T, ctx context.Context, restoreID, ns, podName string) *restoreTestHarness {
+func newRestoreLoopbackHarness(ctx context.Context, t *testing.T, restoreID, ns, podName string) *restoreTestHarness {
 	t.Helper()
 	certDir := t.TempDir()
 	srvCertPath, srvKeyPath, caCertPath, caKeyPath, err := mtls.EnsureLocalCAAndServerCert(certDir, "PBS Test", "PBS Test CA", 2048, 30)
@@ -678,7 +658,8 @@ func newRestoreLoopbackHarness(t *testing.T, ctx context.Context, restoreID, ns,
 	streamID := "test-cluster|" + restoreID + "|restore"
 	agentsMgr.Expect(streamID)
 
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	var lc net.ListenConfig
+	ln, err := lc.Listen(ctx, "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -690,7 +671,8 @@ func newRestoreLoopbackHarness(t *testing.T, ctx context.Context, restoreID, ns,
 
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
-		c, dErr := net.DialTimeout("tcp", arpcAddr, 100*time.Millisecond)
+		dialer := net.Dialer{Timeout: 100 * time.Millisecond}
+		c, dErr := dialer.DialContext(ctx, "tcp", arpcAddr)
 		if dErr == nil {
 			_ = c.Close()
 			break
@@ -809,7 +791,7 @@ func TestRunPVCRestoreWorkerLoopback(t *testing.T) {
 	defer cancel()
 
 	restoreID := "pvc-rs-loopback"
-	h := newRestoreLoopbackHarness(t, ctx, restoreID, "app", "pbs-rs-0123456789abcdef")
+	h := newRestoreLoopbackHarness(ctx, t, restoreID, "app", "pbs-rs-0123456789abcdef")
 	destRoot := t.TempDir()
 
 	fs := buildNestedPxarFS(t, map[string][]byte{
@@ -819,7 +801,7 @@ func TestRunPVCRestoreWorkerLoopback(t *testing.T) {
 			"secret.txt": []byte("nested-secret\n"),
 		},
 	})
-	defer fs.Close()
+	defer func() { _ = fs.Close() }()
 
 	workerDone := make(chan error, 1)
 	go func() {
@@ -845,7 +827,7 @@ func TestRunPVCRestoreWorkerLoopback(t *testing.T) {
 	defer pipe.Close()
 
 	remoteSrv, _ := pxar.NewRemoteServer(pxar.NewPxarReaderFromFS(fs, testTaskWriter{}))
-	defer remoteSrv.Close()
+	defer func() { _ = remoteSrv.Close() }()
 	pipe.SetRouter(*remoteSrv.Router())
 
 	if _, err := pipe.CallMessage(ctx, "server_ready", &fswire.RestoreReq{RestoreID: restoreID}); err != nil {
@@ -897,7 +879,7 @@ func TestRunDatabaseRestoreWorkerLoopback(t *testing.T) {
 		defer cancel()
 
 		restoreID := "db-rs-ok"
-		h := newRestoreLoopbackHarness(t, ctx, restoreID, "databases", "pbs-dbrs-0123456789abcdef")
+		h := newRestoreLoopbackHarness(ctx, t, restoreID, "databases", "pbs-dbrs-0123456789abcdef")
 
 		binDir := t.TempDir()
 		capturedSQL := filepath.Join(t.TempDir(), "captured.sql")
@@ -916,7 +898,7 @@ func TestRunDatabaseRestoreWorkerLoopback(t *testing.T) {
 			"manifest.json": manifestBytes,
 			"dump.sql":      sqlPayload,
 		}, nil)
-		defer fs.Close()
+		defer func() { _ = fs.Close() }()
 
 		workerDone := make(chan error, 1)
 		go func() {
@@ -958,7 +940,7 @@ func TestRunDatabaseRestoreWorkerLoopback(t *testing.T) {
 		defer pipe.Close()
 
 		remoteSrv, _ := pxar.NewRemoteServer(pxar.NewPxarReaderFromFS(fs, testTaskWriter{}))
-		defer remoteSrv.Close()
+		defer func() { _ = remoteSrv.Close() }()
 		pipe.SetRouter(*remoteSrv.Router())
 
 		if _, err := pipe.CallMessage(ctx, "server_ready", &fswire.RestoreReq{RestoreID: restoreID}); err != nil {
@@ -986,7 +968,7 @@ func TestRunDatabaseRestoreWorkerLoopback(t *testing.T) {
 		defer cancel()
 
 		restoreID := "db-rs-err"
-		h := newRestoreLoopbackHarness(t, ctx, restoreID, "databases", "pbs-dbrs-fedcba9876543210")
+		h := newRestoreLoopbackHarness(ctx, t, restoreID, "databases", "pbs-dbrs-fedcba9876543210")
 
 		binDir := t.TempDir()
 		termLog := filepath.Join(t.TempDir(), "term.log")
@@ -1005,7 +987,7 @@ func TestRunDatabaseRestoreWorkerLoopback(t *testing.T) {
 			"manifest.json": manifestBytes,
 			"dump.sql":      sqlPayload,
 		}, nil)
-		defer fs.Close()
+		defer func() { _ = fs.Close() }()
 
 		workerDone := make(chan error, 1)
 		go func() {
@@ -1047,7 +1029,7 @@ func TestRunDatabaseRestoreWorkerLoopback(t *testing.T) {
 		defer pipe.Close()
 
 		remoteSrv, _ := pxar.NewRemoteServer(pxar.NewPxarReaderFromFS(fs, testTaskWriter{}))
-		defer remoteSrv.Close()
+		defer func() { _ = remoteSrv.Close() }()
 		pipe.SetRouter(*remoteSrv.Router())
 
 		if _, err := pipe.CallMessage(ctx, "server_ready", &fswire.RestoreReq{RestoreID: restoreID}); err != nil {
@@ -1131,7 +1113,7 @@ func TestEdgeCasesSeccompCleanupReasonSubpathAndFailFast(t *testing.T) {
 	smFast.mountFailGrace = 20 * time.Millisecond
 
 	_, err := cs.CoreV1().Pods("app").Create(ctx, &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{Name: "unsched-pod", Namespace: "app"},
+		Name: "unsched-pod", Namespace: "app",
 		Status: corev1.PodStatus{
 			Phase: corev1.PodPending,
 			Conditions: []corev1.PodCondition{{
@@ -1155,14 +1137,14 @@ func TestEdgeCasesSeccompCleanupReasonSubpathAndFailFast(t *testing.T) {
 	}
 
 	_, err = cs.CoreV1().Pods("app").Create(ctx, &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{Name: "mount-pod", Namespace: "app"},
-		Status:     corev1.PodStatus{Phase: corev1.PodPending},
+		Name: "mount-pod", Namespace: "app",
+		Status: corev1.PodStatus{Phase: corev1.PodPending},
 	}, metav1.CreateOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	_, err = cs.CoreV1().Events("app").Create(ctx, &corev1.Event{
-		ObjectMeta:     metav1.ObjectMeta{Name: "ev-1", Namespace: "app"},
+		Name: "ev-1", Namespace: "app",
 		InvolvedObject: corev1.ObjectReference{Name: "mount-pod", Namespace: "app"},
 		Reason:         "FailedMount",
 		Message:        `secret "missing-db-secret" not found`,

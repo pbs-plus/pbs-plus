@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -28,7 +29,7 @@ func TestDownloadAndVerifyCoalescesConcurrentRequests(t *testing.T) {
 
 	filename := "test-singleflight-coalesce.bin"
 	cachePath := filepath.Join(getCacheDir(), filename)
-	defer os.Remove(cachePath)
+	defer func() { _ = os.Remove(cachePath) }()
 
 	targetURL := srv.URL + "/" + filename
 	expectedSum := sha256.Sum256(payload)
@@ -45,7 +46,7 @@ func TestDownloadAndVerifyCoalescesConcurrentRequests(t *testing.T) {
 			defer wg.Done()
 			<-start
 			_, err, _ := downloadFlight.Do(filename, func() (any, error) {
-				return nil, downloadAndVerify(targetURL, cachePath, filename, expectedChecksum)
+				return nil, downloadAndVerify(t.Context(), targetURL, cachePath, filename, expectedChecksum)
 			})
 			errs[idx] = err
 		}(i)
@@ -83,7 +84,7 @@ func TestDownloadAndVerifyErrorPropagatesToAllCallers(t *testing.T) {
 
 	filename := "test-singleflight-error.bin"
 	cachePath := filepath.Join(getCacheDir(), filename)
-	defer os.Remove(cachePath)
+	defer func() { _ = os.Remove(cachePath) }()
 
 	targetURL := srv.URL + "/" + filename
 
@@ -98,7 +99,7 @@ func TestDownloadAndVerifyErrorPropagatesToAllCallers(t *testing.T) {
 			defer wg.Done()
 			<-start
 			_, err, _ := downloadFlight.Do(filename, func() (any, error) {
-				return nil, downloadAndVerify(targetURL, cachePath, filename, "")
+				return nil, downloadAndVerify(t.Context(), targetURL, cachePath, filename, "")
 			})
 			errs[idx] = err
 		}(i)
@@ -114,8 +115,8 @@ func TestDownloadAndVerifyErrorPropagatesToAllCallers(t *testing.T) {
 		if err == nil {
 			t.Fatalf("caller %d: expected error, got nil", i)
 		}
-		fe, ok := err.(*fetchError)
-		if !ok {
+		var fe *fetchError
+		if !errors.As(err, &fe) {
 			t.Fatalf("caller %d: expected *fetchError, got %T (%v)", i, err, err)
 		}
 		if fe.status != http.StatusNotFound {
@@ -133,11 +134,11 @@ func TestDownloadAndVerifyChecksumMismatchDeletesTempFile(t *testing.T) {
 
 	filename := "test-checksum-mismatch.bin"
 	cachePath := filepath.Join(getCacheDir(), filename)
-	defer os.Remove(cachePath)
+	defer func() { _ = os.Remove(cachePath) }()
 
 	wrongChecksum := "0000000000000000000000000000000000000000000000000000000000000000"
 
-	err := downloadAndVerify(srv.URL+"/"+filename, cachePath, filename, wrongChecksum)
+	err := downloadAndVerify(t.Context(), srv.URL+"/"+filename, cachePath, filename, wrongChecksum)
 	if err == nil {
 		t.Fatal("expected checksum mismatch error, got nil")
 	}

@@ -4,14 +4,12 @@ package restoreapi
 
 import (
 	"cmp"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"slices"
 	"strings"
 
-	"github.com/pbs-plus/pbs-plus/internal/log"
 	"github.com/pbs-plus/pbs-plus/internal/proxmox"
 	"github.com/pbs-plus/pbs-plus/internal/proxmox/pbsapi"
 	"github.com/pbs-plus/pbs-plus/internal/server/application"
@@ -176,9 +174,12 @@ func D2DRestoreSnapshotsHandler(app *application.Runtime, client *pbsapi.Client)
 			return
 		}
 
-		w.Header().Set("Content-Type", "application/json")
-		if err := json.NewEncoder(w).Encode(map[string]any{"data": restoreSnapshots(snapshots, targets, dest), "success": true}); err != nil {
-			log.Error(err, "")
-		}
+		respond.JSON(w, http.StatusOK, struct {
+			Data    []RestoreSnapshot `json:"data"`
+			Success bool              `json:"success"`
+		}{
+			Data:    restoreSnapshots(snapshots, targets, dest),
+			Success: true,
+		})
 	}
 }

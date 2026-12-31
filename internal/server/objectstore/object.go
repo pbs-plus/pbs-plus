@@ -26,6 +26,7 @@ import (
 
 	"github.com/pbs-plus/pbs-plus/internal/proxmox"
 	"github.com/pbs-plus/pbs-plus/internal/proxmox/cli"
+	"github.com/pbs-plus/pbs-plus/internal/server/pbspublish"
 )
 
 const objectArchiveName = "s3-object.didx"
@@ -50,8 +51,8 @@ type manifestUnprotected struct {
 	Object manifestObject `json:"pbs-plus-s3"`
 }
 
-func resolveDatastoreRoot(name string) (string, error) {
-	info, err := cli.GetDatastoreInfo(name)
+func resolveDatastoreRoot(ctx context.Context, name string) (string, error) {
+	info, err := cli.GetDatastoreInfoContext(ctx, name)
 	if err != nil {
 		return "", fmt.Errorf("resolve datastore %q: %w", name, err)
 	}
@@ -67,7 +68,7 @@ func resolveDatastoreRoot(name string) (string, error) {
 func (h *Handler) putObject(r *http.Request, bucket Bucket, credential Credential, key string) (etag string, err error) {
 	payload, decodedLength, err := newVerifiedPayload(r, credential)
 	if err != nil {
-		return "", fmt.Errorf("%w: %v", errInvalidPayload, err)
+		return "", fmt.Errorf("%w: %w", errInvalidPayload, err)
 	}
 	defer func() { err = errors.Join(err, payload.Close()) }()
 
@@ -102,7 +103,7 @@ type objectUpload struct {
 
 // publishObject streams one object body through a locked PBS snapshot publication.
 func (h *Handler) publishObject(ctx context.Context, bucket Bucket, credential Credential, key string, upload objectUpload) (err error) {
-	storeRoot, err := h.datastoreRoot(bucket.Datastore)
+	storeRoot, err := h.datastoreRoot(ctx, bucket.Datastore)
 	if err != nil {
 		return err
 	}
@@ -110,7 +111,7 @@ func (h *Handler) publishObject(ctx context.Context, bucket Bucket, credential C
 	if err != nil {
 		return fmt.Errorf("parse backup type: %w", err)
 	}
-	publication, err := beginPublication(ctx, bucket.Datastore, storeRoot, bucket, credential.AuthID, h.now().UTC())
+	publication, err := beginPublication(bucket.Datastore, storeRoot, bucket, credential.AuthID, h.now().UTC())
 	if err != nil {
 		return err
 	}
@@ -124,7 +125,7 @@ func (h *Handler) publishObject(ctx context.Context, bucket Bucket, credential C
 	if os.Geteuid() != 0 {
 		uid, gid = os.Getuid(), os.Getgid()
 	}
-	store, err := backupproxy.NewDatastoreStore(storeRoot, publication.snapshotDir, chunkConfig, backupproxy.DatastoreStoreOptions{
+	store, err := backupproxy.NewDatastoreStore(storeRoot, publication.SnapshotDir, chunkConfig, backupproxy.DatastoreStoreOptions{
 		Compress: true,
 		UID:      uid,
 		GID:      gid,
@@ -135,7 +136,7 @@ func (h *Handler) publishObject(ctx context.Context, bucket Bucket, credential C
 	session, err := store.StartSession(ctx, backupproxy.BackupConfig{
 		BackupType: backupType,
 		BackupID:   bucket.BackupID,
-		BackupTime: publication.backupTime,
+		BackupTime: publication.BackupTime,
 		Namespace:  bucket.Namespace,
 		CryptMode:  datastore.CryptModeNone,
 	})
@@ -151,7 +152,7 @@ func (h *Handler) publishObject(ctx context.Context, bucket Bucket, credential C
 	if result.Size != uint64(upload.Size) {
 		return fmt.Errorf("uploaded object size %d does not match decoded length %d", result.Size, upload.Size)
 	}
-	if err := verifyObjectIndex(filepath.Join(publication.snapshotDir, objectArchiveName), result); err != nil {
+	if err := verifyObjectIndex(filepath.Join(publication.SnapshotDir, objectArchiveName), result); err != nil {
 		return err
 	}
 
@@ -166,13 +167,13 @@ func (h *Handler) publishObject(ctx context.Context, bucket Bucket, credential C
 		Namespace:    bucket.Namespace,
 		BackupType:   bucket.BackupType,
 		BackupID:     bucket.BackupID,
-		SnapshotTime: publication.backupTime,
+		SnapshotTime: publication.BackupTime,
 		Size:         upload.Size,
 		ETag:         upload.ETag(),
 		ContentType:  upload.ContentType,
 		UserMetadata: upload.Metadata,
 	}
-	if err := writeObjectManifest(publication.snapshotDir, manifest, object); err != nil {
+	if err := writeObjectManifest(publication.SnapshotDir, manifest, object); err != nil {
 		return err
 	}
 	if h.index != nil {
@@ -222,7 +223,7 @@ func writeObjectManifest(snapshotDir string, manifest *datastore.Manifest, objec
 	if err != nil {
 		return fmt.Errorf("encode object manifest blob: %w", err)
 	}
-	if err := replaceObjectstoreOwnedFile(filepath.Join(snapshotDir, "index.json.blob"), blob, 0o644); err != nil {
+	if err := pbspublish.ReplaceOwnedFile(filepath.Join(snapshotDir, "index.json.blob"), blob, 0o644); err != nil {
 		return fmt.Errorf("publish object manifest: %w", err)
 	}
 	return nil
@@ -247,7 +248,7 @@ func objectUserMetadata(header http.Header) map[string]string {
 }
 
 func (h *Handler) locateObject(ctx context.Context, bucket Bucket, key string) (indexedObject, string, error) {
-	storeRoot, err := h.datastoreRoot(bucket.Datastore)
+	storeRoot, err := h.datastoreRoot(ctx, bucket.Datastore)
 	if err != nil {
 		return indexedObject{}, "", err
 	}
@@ -458,7 +459,7 @@ func parseObjectRange(value string, size uint64) (start, length uint64, partial 
 }
 
 func (h *Handler) deleteObject(ctx context.Context, bucket Bucket, credential Credential, key string) (err error) {
-	storeRoot, err := h.datastoreRoot(bucket.Datastore)
+	storeRoot, err := h.datastoreRoot(ctx, bucket.Datastore)
 	if err != nil {
 		return err
 	}
@@ -471,17 +472,23 @@ func (h *Handler) deleteObject(ctx context.Context, bucket Bucket, credential Cr
 	} else if err != nil {
 		return fmt.Errorf("stat object group: %w", err)
 	}
-	releaseActive, err := beginObjectstoreActiveWrite(bucket.Datastore)
+	releaseActive, err := pbspublish.BeginActiveWrite(bucket.Datastore)
 	if err != nil {
 		return fmt.Errorf("register active datastore write: %w", err)
 	}
 	defer func() { err = errors.Join(err, releaseActive()) }()
-	groupLock, err := acquireObjectstoreBackupLock(bucket.Datastore, bucket.Namespace, filepath.Join(bucket.BackupType, bucket.BackupID), groupDir, false, true)
+	groupLock, err := pbspublish.AcquireBackupLock(
+		bucket.Datastore,
+		bucket.Namespace,
+		filepath.Join(bucket.BackupType, bucket.BackupID),
+		groupDir,
+		pbspublish.LockExclusive,
+	)
 	if err != nil {
 		return fmt.Errorf("lock object group: %w", err)
 	}
 	defer func() { err = errors.Join(err, groupLock.Close()) }()
-	if err := ensureObjectstoreGroupOwner(groupDir, credential.AuthID, false); err != nil {
+	if err := pbspublish.EnsureGroupOwner(groupDir, credential.AuthID, false); err != nil {
 		return err
 	}
 	versions, err := scanObjectVersions(storeRoot, bucket, key)
@@ -495,13 +502,12 @@ func (h *Handler) deleteObject(ctx context.Context, bucket Bucket, credential Cr
 		}
 	}()
 	for _, version := range versions {
-		lock, err := acquireObjectstoreBackupLock(
+		lock, err := pbspublish.AcquireBackupLock(
 			bucket.Datastore,
 			bucket.Namespace,
 			filepath.Join(bucket.BackupType, bucket.BackupID, filepath.Base(version)),
 			version,
-			false,
-			true,
+			pbspublish.LockExclusive,
 		)
 		if err != nil {
 			return fmt.Errorf("lock object snapshot: %w", err)

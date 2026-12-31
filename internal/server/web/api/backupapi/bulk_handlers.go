@@ -3,15 +3,13 @@
 package backupapi
 
 import (
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
-	"strconv"
 
-	"github.com/pbs-plus/pbs-plus/internal/log"
 	"github.com/pbs-plus/pbs-plus/internal/server/application"
 	"github.com/pbs-plus/pbs-plus/internal/server/coredb"
+	"github.com/pbs-plus/pbs-plus/internal/server/web/api/extjs"
 	"github.com/pbs-plus/pbs-plus/internal/server/web/api/respond"
 	"github.com/pbs-plus/pbs-plus/internal/validate"
 )
@@ -19,13 +17,6 @@ import (
 type backupChange func(*coredb.Backup)
 
 type bulkBackupField func(value string) (backupChange, error)
-
-func optionalInt(value string, fallback int) (int, error) {
-	if value == "" {
-		return fallback, nil
-	}
-	return strconv.Atoi(value)
-}
 
 var bulkBackupFields = map[string]bulkBackupField{
 	"schedule": func(v string) (backupChange, error) {
@@ -49,14 +40,14 @@ var bulkBackupFields = map[string]bulkBackupField{
 		return func(b *coredb.Backup) { b.Namespace = v }, nil
 	},
 	"retry": func(v string) (backupChange, error) {
-		n, err := optionalInt(v, 0)
+		n, err := extjs.OptionalInt(v, 0)
 		if err != nil || n < 0 {
 			return nil, fmt.Errorf("invalid retry count %q", v)
 		}
 		return func(b *coredb.Backup) { b.Retry = n }, nil
 	},
 	"retry-interval": func(v string) (backupChange, error) {
-		n, err := optionalInt(v, 1)
+		n, err := extjs.OptionalInt(v, 1)
 		if err != nil || n < 1 {
 			return nil, fmt.Errorf("invalid retry interval %q", v)
 		}
@@ -158,10 +149,7 @@ func ExtJsBackupBulkHandler(app *application.Runtime) http.HandlerFunc {
 			return
 		}
 
-		w.Header().Set("Content-Type", "application/json")
 		response := BackupConfigResponse{Status: http.StatusOK, Success: true, Data: map[string]int{"updated": len(ids)}}
-		if err := json.NewEncoder(w).Encode(response); err != nil {
-			log.Error(err, "")
-		}
+		respond.JSON(w, http.StatusOK, response)
 	}
 }

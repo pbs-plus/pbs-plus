@@ -3,6 +3,7 @@
 package mtfapi
 
 import (
+	"context"
 	"strconv"
 	"strings"
 
@@ -36,7 +37,7 @@ type flatMtfJob struct {
 	ProcessingSpeedHuman  string                 `json:"processing_speed_human"`
 }
 
-func flattenMtfJob(j mtfdb.MTFJob) flatMtfJob {
+func flattenMtfJob(ctx context.Context, j mtfdb.MTFJob) flatMtfJob {
 	f := flatMtfJob{
 		MTFJob:                j,
 		LastRunUpid:           j.History.LastRunUpid,
@@ -51,7 +52,7 @@ func flattenMtfJob(j mtfdb.MTFJob) flatMtfJob {
 		StatusParsed:          extjs.ParseTaskStatus(j.History.LastRunState),
 	}
 	if j.History.LastRunUpid != "" && (int(j.History.LastRunStatus) == 0 || j.History.LastRunState == "") {
-		if r, ok := tasklog.ResolveHistoryFields(j.History.LastRunUpid); ok {
+		if r, ok := tasklog.ResolveHistoryFields(ctx, j.History.LastRunUpid); ok {
 			tasklog.ApplyResolved(r, &f.LastRunStarttime, &f.LastRunEndtime, &f.Duration, &f.LastRunState)
 			if f.LastRunState != "" {
 				f.StatusParsed = extjs.ParseTaskStatus(f.LastRunState)

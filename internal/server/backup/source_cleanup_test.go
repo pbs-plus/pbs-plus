@@ -15,6 +15,7 @@ import (
 	"github.com/pbs-plus/pbs-plus/internal/server/coredb"
 	"github.com/pbs-plus/pbs-plus/internal/server/jobs"
 	"github.com/pbs-plus/pbs-plus/internal/server/rpc/mountrpc"
+	"github.com/pbs-plus/pbs-plus/internal/sockettest"
 )
 
 type emptyMountRPC struct {
@@ -48,7 +49,7 @@ func TestEmptySourceReleasesOwnedMount(t *testing.T) {
 	app, job := raceTestHarness(t, nil)
 	base, socket := conf.AgentMountBasePath, conf.MountSocketPath
 	conf.AgentMountBasePath = t.TempDir()
-	conf.MountSocketPath = filepath.Join(conf.AgentMountBasePath, "mount.sock")
+	conf.MountSocketPath = sockettest.Path(t, "m.sock")
 	t.Cleanup(func() { conf.AgentMountBasePath, conf.MountSocketPath = base, socket })
 	if err := os.Mkdir(filepath.Join(conf.AgentMountBasePath, job.ID), 0700); err != nil {
 		t.Fatal(err)
@@ -58,7 +59,8 @@ func TestEmptySourceReleasesOwnedMount(t *testing.T) {
 	if err := srv.RegisterName(mountrpc.ServiceName, m); err != nil {
 		t.Fatal(err)
 	}
-	ln, err := net.Listen("unix", conf.MountSocketPath)
+	var lc net.ListenConfig
+	ln, err := lc.Listen(t.Context(), "unix", conf.MountSocketPath)
 	if err != nil {
 		t.Fatal(err)
 	}

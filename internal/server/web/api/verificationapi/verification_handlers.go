@@ -10,7 +10,6 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/pbs-plus/pbs-plus/internal/server/web/api/digest"
 	"github.com/pbs-plus/pbs-plus/internal/server/web/api/extjs"
 	"github.com/pbs-plus/pbs-plus/internal/server/web/api/notificationapi"
 	"github.com/pbs-plus/pbs-plus/internal/server/web/api/respond"
@@ -21,6 +20,12 @@ import (
 	"github.com/pbs-plus/pbs-plus/internal/server/jobs"
 	"github.com/pbs-plus/pbs-plus/internal/validate"
 )
+
+type verificationDataResponse struct {
+	Status  int  `json:"status"`
+	Success bool `json:"success"`
+	Data    any  `json:"data"`
+}
 
 type VerificationJobConfigResponse struct {
 	Errors  map[string]string      `json:"errors"`
@@ -52,23 +57,7 @@ func D2DVerificationHandler(app *application.Runtime) http.HandlerFunc {
 		}
 
 		flatJobs := extjs.FlattenVerificationJobs(verificationJobs, extjs.LoadActiveJobs(r.Context(), app.Engine, jobs.WorkflowVerification))
-
-		digest, err := digest.Calculate(flatJobs)
-		if err != nil {
-			respond.WriteErrorResponse(w, err)
-			return
-		}
-
-		toReturn := map[string]any{
-			"data":    flatJobs,
-			"digest":  digest,
-			"success": true,
-		}
-
-		w.Header().Set("Content-Type", "application/json")
-		if err := json.NewEncoder(w).Encode(toReturn); err != nil {
-			log.Error(err, "")
-		}
+		respond.DigestEnvelope(w, flatJobs)
 	}
 }
 
@@ -88,7 +77,7 @@ func ExtJsVerificationRunHandler(app *application.Runtime) http.HandlerFunc {
 		decodedJobIDs := []string{}
 		for _, jobID := range jobIDs {
 			decoded := validate.DecodePath(jobID)
-			if err := validate.ValidateJobId(decoded); err != nil {
+			if err := validate.ValidateJobID(decoded); err != nil {
 				respond.WriteErrorResponse(w, err)
 				return
 			}
@@ -126,14 +115,11 @@ func ExtJsVerificationRunHandler(app *application.Runtime) http.HandlerFunc {
 			}
 		}()
 
-		w.Header().Set("Content-Type", "application/json")
 		response := VerificationRunResponse{
 			Status:  http.StatusOK,
 			Success: true,
 		}
-		if err := json.NewEncoder(w).Encode(response); err != nil {
-			log.Error(err, "")
-		}
+		respond.JSON(w, http.StatusOK, response)
 	}
 }
 
@@ -294,20 +280,16 @@ func ExtJsVerificationConfigHandler(app *application.Runtime) http.HandlerFunc {
 			Status:  http.StatusOK,
 			Success: true,
 		}
-		if err := json.NewEncoder(w).Encode(response); err != nil {
-			log.Error(err, "")
-		}
+		respond.JSON(w, http.StatusOK, response)
 	}
 }
 
 // ExtJsVerificationConfigSingleHandler handles GET/PUT/DELETE for a single verification job.
 func ExtJsVerificationConfigSingleHandler(app *application.Runtime) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-
 		if r.Method == http.MethodGet {
 			jobID := validate.DecodePath(r.PathValue("id"))
-			if err := validate.ValidateJobId(jobID); err != nil {
+			if err := validate.ValidateJobID(jobID); err != nil {
 				respond.WriteErrorResponse(w, err)
 				return
 			}
@@ -316,11 +298,6 @@ func ExtJsVerificationConfigSingleHandler(app *application.Runtime) http.Handler
 			if err != nil {
 				respond.WriteErrorResponse(w, err)
 				return
-			}
-
-			response := VerificationJobConfigResponse{
-				Status:  http.StatusOK,
-				Success: true,
 			}
 
 			jobBytes, err := json.Marshal(job)
@@ -332,22 +309,18 @@ func ExtJsVerificationConfigSingleHandler(app *application.Runtime) http.Handler
 				log.Error(err, "")
 			}
 			jobMap["notification-batch"] = notificationapi.GetJobBatchName(app, "verification", jobID)
-			response.Data = job // keep struct for type compatibility
 
-			w.Header().Set("Content-Type", "application/json")
-			if err := json.NewEncoder(w).Encode(map[string]any{
-				"status":  http.StatusOK,
-				"success": true,
-				"data":    jobMap,
-			}); err != nil {
-				log.Error(err, "")
-			}
+			respond.JSON(w, http.StatusOK, verificationDataResponse{
+				Status:  http.StatusOK,
+				Success: true,
+				Data:    jobMap,
+			})
 			return
 		}
 
 		if r.Method == http.MethodPut {
 			jobID := validate.DecodePath(r.PathValue("id"))
-			if err := validate.ValidateJobId(jobID); err != nil {
+			if err := validate.ValidateJobID(jobID); err != nil {
 				respond.WriteErrorResponse(w, err)
 				return
 			}
@@ -458,15 +431,13 @@ func ExtJsVerificationConfigSingleHandler(app *application.Runtime) http.Handler
 				Status:  http.StatusOK,
 				Success: true,
 			}
-			if err := json.NewEncoder(w).Encode(response); err != nil {
-				log.Error(err, "")
-			}
+			respond.JSON(w, http.StatusOK, response)
 			return
 		}
 
 		if r.Method == http.MethodDelete {
 			jobID := validate.DecodePath(r.PathValue("id"))
-			if err := validate.ValidateJobId(jobID); err != nil {
+			if err := validate.ValidateJobID(jobID); err != nil {
 				respond.WriteErrorResponse(w, err)
 				return
 			}
@@ -480,9 +451,7 @@ func ExtJsVerificationConfigSingleHandler(app *application.Runtime) http.Handler
 				Status:  http.StatusOK,
 				Success: true,
 			}
-			if err := json.NewEncoder(w).Encode(response); err != nil {
-				log.Error(err, "")
-			}
+			respond.JSON(w, http.StatusOK, response)
 			return
 		}
 
@@ -496,8 +465,6 @@ func VerificationAggregateHandler(app *application.Runtime) http.HandlerFunc {
 			respond.MethodNotAllowed(w, r)
 			return
 		}
-
-		w.Header().Set("Content-Type", "application/json")
 
 		results, err := app.Verification.GetAllVerificationResults()
 		if err != nil {
@@ -514,14 +481,11 @@ func VerificationAggregateHandler(app *application.Runtime) http.HandlerFunc {
 		agg := extjs.ComputeAggregate(results)
 		agg.TotalJobs = len(jobs)
 
-		response := map[string]any{
-			"status":  http.StatusOK,
-			"success": true,
-			"data":    agg,
-		}
-		if err := json.NewEncoder(w).Encode(response); err != nil {
-			log.Error(err, "")
-		}
+		respond.JSON(w, http.StatusOK, verificationDataResponse{
+			Status:  http.StatusOK,
+			Success: true,
+			Data:    agg,
+		})
 	}
 }
 
@@ -532,10 +496,8 @@ func ExtJsVerificationResultsHandler(app *application.Runtime) http.HandlerFunc 
 			return
 		}
 
-		w.Header().Set("Content-Type", "application/json")
-
 		jobID := validate.DecodePath(r.PathValue("id"))
-		if err := validate.ValidateJobId(jobID); err != nil {
+		if err := validate.ValidateJobID(jobID); err != nil {
 			respond.WriteErrorResponse(w, err)
 			return
 		}
@@ -554,14 +516,11 @@ func ExtJsVerificationResultsHandler(app *application.Runtime) http.HandlerFunc 
 
 		flatResults := extjs.FlattenVerificationResults(results, job.Namespace)
 
-		response := map[string]any{
-			"status":  http.StatusOK,
-			"success": true,
-			"data":    flatResults,
-		}
-		if err := json.NewEncoder(w).Encode(response); err != nil {
-			log.Error(err, "")
-		}
+		respond.JSON(w, http.StatusOK, verificationDataResponse{
+			Status:  http.StatusOK,
+			Success: true,
+			Data:    flatResults,
+		})
 	}
 }
 
@@ -573,7 +532,7 @@ func VerificationResultsExportHandler(app *application.Runtime) http.HandlerFunc
 		}
 
 		jobID := validate.DecodePath(r.PathValue("id"))
-		if err := validate.ValidateJobId(jobID); err != nil {
+		if err := validate.ValidateJobID(jobID); err != nil {
 			respond.WriteErrorResponse(w, err)
 			return
 		}

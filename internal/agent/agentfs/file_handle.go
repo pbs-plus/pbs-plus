@@ -1,6 +1,7 @@
 package agentfs
 
 import (
+	"errors"
 	"os"
 	"sync"
 	"syscall"
@@ -50,10 +51,10 @@ func (fh *FileHandle) acquireOp() bool {
 }
 
 func wrapPathError(op, path string, err error) error {
-	if _, ok := err.(*os.PathError); ok {
+	if _, ok := errors.AsType[*os.PathError](err); ok {
 		return err
 	}
-	if errno, ok := err.(syscall.Errno); ok {
+	if errno, ok := errors.AsType[syscall.Errno](err); ok {
 		return &os.PathError{Op: op, Path: path, Err: errno}
 	}
 	return &os.PathError{Op: op, Path: path, Err: err}

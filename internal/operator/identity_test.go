@@ -106,10 +106,8 @@ func TestIdentityManagerBootstrapPersistReloadAndSync(t *testing.T) {
 	}
 
 	cs := fake.NewSimpleClientset(&corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "pbs-plus-bootstrap",
-			Namespace: "pbs-plus-operator",
-		},
+		Name:      "pbs-plus-bootstrap",
+		Namespace: "pbs-plus-operator",
 		Data: map[string][]byte{
 			secretKeyServerURL:     []byte("https://" + host + ":8008"),
 			secretKeyBootstrapTok:  []byte("test-token"),
@@ -173,7 +171,7 @@ func TestIdentityManagerBootstrapPersistReloadAndSync(t *testing.T) {
 	}
 
 	if _, err := cs.CoreV1().Secrets("pbs-plus-operator").Create(ctx, &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: "pbs-plus-bootstrap", Namespace: "pbs-plus-operator"},
+		Name: "pbs-plus-bootstrap", Namespace: "pbs-plus-operator",
 		Data: map[string][]byte{
 			secretKeyServerURL:     []byte("https://" + host + ":8008"),
 			secretKeyBootstrapTok:  []byte("test-token"),
@@ -315,10 +313,8 @@ func TestIdentityManagerRenewValidatesCredentialsAndKeepsLegacyCA(t *testing.T) 
 		t.Fatal(err)
 	}
 	cs := fake.NewSimpleClientset(&corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "pbs-plus-bootstrap",
-			Namespace: "pbs-plus-operator",
-		},
+		Name:      "pbs-plus-bootstrap",
+		Namespace: "pbs-plus-operator",
 		Data: map[string][]byte{
 			secretKeyServerURL:    []byte("https://" + host + ":8008"),
 			secretKeyBootstrapTok: []byte("test-token"),
@@ -415,4 +411,41 @@ func mustReadFile(t *testing.T, path string) []byte {
 		t.Fatal(err)
 	}
 	return b
+}
+
+func TestDoAgentHTTPReturnsTypedHTTPStatusError(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "restore job missing", http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	host, port, err := net.SplitHostPort(srv.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	idMgr := &IdentityManager{
+		cfg: IdentityConfig{
+			ClusterName:  "test-cluster",
+			AgentAPIPort: ":" + port,
+			Version:      "v1.0.0",
+		},
+		httpClient: srv.Client(),
+		serverHost: host,
+	}
+
+	_, err = idMgr.GetAgentRestoreStatus(context.Background(), "rr-missing")
+	if err == nil {
+		t.Fatal("expected error for 404 response, got nil")
+	}
+	if !isHTTPStatus(err, http.StatusNotFound) {
+		t.Fatalf("expected 404 HTTPStatusError, got %T: %v", err, err)
+	}
+	statusErr, ok := errors.AsType[*HTTPStatusError](err)
+	if !ok {
+		t.Fatalf("expected *HTTPStatusError, got %T", err)
+	}
+	if statusErr.StatusCode != http.StatusNotFound || statusErr.Body != "restore job missing" {
+		t.Fatalf("unexpected HTTPStatusError: %+v", statusErr)
+	}
 }

@@ -12,24 +12,22 @@ import (
 	"github.com/pbs-plus/pxar/vfs"
 )
 
-func (v *verificationJob) walkDir(fs *vfs.LocalFS, entry *pxar.FileInfo, prefix string, files []fileEntry, cfg coredb.SpotCheckConfig) ([]fileEntry, error) {
+func (v *verificationJob) walkDir(fs *vfs.LocalFS, entry *pxar.FileInfo, prefix string, files []fileEntry, cfg coredb.SpotCheckConfig) []fileEntry {
 	if entry.IsDir() {
 		children, err := fs.ReadDir(entry.EntryRangeStart)
 		if err != nil {
-			return files, nil
+			v.logger.Error(err, "failed to read archive directory", "path", prefix)
+			return files
 		}
 		for _, child := range children {
 			childPath := prefix + "/" + child.Name()
-			files, err = v.walkDir(fs, &child, childPath, files, cfg)
-			if err != nil {
-				return files, err
-			}
+			files = v.walkDir(fs, &child, childPath, files, cfg)
 		}
 	} else if entry.IsFile() && len(entry.ContentRange) == 2 {
 		filePath := prefix
 
 		if !v.matchesFilters(filePath, entry, cfg) {
-			return files, nil
+			return files
 		}
 
 		files = append(files, fileEntry{
@@ -40,7 +38,7 @@ func (v *verificationJob) walkDir(fs *vfs.LocalFS, entry *pxar.FileInfo, prefix 
 		})
 	}
 
-	return files, nil
+	return files
 }
 
 // matchesFilters checks if a file matches the spot check filter criteria.
@@ -94,10 +92,8 @@ func filterMatchesFile(path string, entry *pxar.FileInfo, filter coredb.SpotChec
 			if !matched {
 				return false
 			}
-		} else {
-			if !strings.HasPrefix(path, filter.PathPattern) {
-				return false
-			}
+		} else if !strings.HasPrefix(path, filter.PathPattern) {
+			return false
 		}
 	}
 

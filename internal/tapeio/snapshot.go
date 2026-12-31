@@ -2,13 +2,13 @@ package tapeio
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"path/filepath"
 	"time"
 
 	mtf "github.com/pbs-plus/go-mtf"
-	_ "github.com/pbs-plus/go-mtf/besetmap"
 
 	"github.com/pbs-plus/pbs-plus/internal/log"
 )
@@ -130,7 +130,7 @@ func scanSnapshots(r *mtf.Reader, source string, out *[]Snapshot) error {
 	var cur *Snapshot
 	for {
 		b, err := r.Next()
-		if err == io.EOF {
+		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {
@@ -161,6 +161,7 @@ func scanSnapshots(r *mtf.Reader, source string, out *[]Snapshot) error {
 				}
 				cur.VolumeName += b.Header.Name
 			}
+		case mtf.KindMedia, mtf.KindSetEnd:
 		}
 	}
 	if cur != nil {
@@ -183,8 +184,8 @@ func (c *converter) finishSnapshot() error {
 	}
 	writer, session := c.writer, c.session
 	c.writer, c.session = nil, nil
-	defer writer.Close()
-	defer session.Close()
+	defer func() { _ = writer.Close() }()
+	defer func() { _ = session.Close() }()
 
 	for len(c.dirStack) > 0 {
 		if err := writer.EndDirectory(); err != nil {

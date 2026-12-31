@@ -378,15 +378,16 @@ func updateMetrics(m *metrics, app *application.Runtime, now int64) {
 		// Consider successful if LastRunEndtime == LastSuccessfulEndtime OR if LastRunState == "OK"
 		successValue := float64(-1)
 		isSuccess := false
-		if backup.History.LastRunEndtime > 0 && backup.History.LastSuccessfulEndtime > 0 && backup.History.LastRunEndtime == backup.History.LastSuccessfulEndtime {
+		switch {
+		case backup.History.LastRunEndtime > 0 && backup.History.LastSuccessfulEndtime > 0 && backup.History.LastRunEndtime == backup.History.LastSuccessfulEndtime:
 			successValue = 1
 			successCount++
 			isSuccess = true
-		} else if backup.History.LastRunState == "OK" {
+		case backup.History.LastRunState == "OK":
 			successValue = 1
 			successCount++
 			isSuccess = true
-		} else if backup.History.LastRunEndtime > 0 || backup.History.LastRunState != "" {
+		case backup.History.LastRunEndtime > 0 || backup.History.LastRunState != "":
 			successValue = 0
 			failedCount++
 		}

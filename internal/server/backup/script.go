@@ -102,7 +102,7 @@ func (b *backupJob) runTargetMountScript(ctx context.Context, target coredb.Targ
 	return nil
 }
 
-func (b *backupJob) runPostScript(success bool, warningsNum int) {
+func (b *backupJob) runPostScript(ctx context.Context, success bool, warningsNum int) {
 	b.mu.RLock()
 	job := b.job
 	workerID := b.workerID
@@ -114,7 +114,11 @@ func (b *backupJob) runPostScript(success bool, warningsNum int) {
 		return
 	}
 
-	task, taskErr := tasklog.NewQueuedTask("backup", workerID, false)
+	postCtx := context.WithoutCancel(ctx) //nolint:contextcheck
+	if b.app != nil && b.app.Ctx != nil {
+		postCtx = b.app.Ctx
+	}
+	task, taskErr := tasklog.NewQueuedTask(postCtx, "backup", workerID, false)
 	if taskErr != nil {
 		b.logger.Error(taskErr, "failed to create post-backup script task")
 	} else {
@@ -122,8 +126,10 @@ func (b *backupJob) runPostScript(success bool, warningsNum int) {
 		b.mu.Lock()
 		b.scriptTask = task
 		b.mu.Unlock()
-		if err := updateBackupStatus(false, 0, job, proxmox.Task{UPID: task.UPID()}, executionID, workflowStart, 0, b.app); err != nil {
-			b.logger.Error(err, "failed to assign post-backup script task to backup job")
+		if b.app != nil && b.app.CoreDB != nil {
+			if err := updateBackupStatus(postCtx, false, 0, job, proxmox.Task{UPID: task.UPID()}, executionID, workflowStart, 0, b.app); err != nil {
+				b.logger.Error(err, "failed to assign post-backup script task to backup job")
+			}
 		}
 		defer func() {
 			task.Close()
@@ -144,10 +150,10 @@ func (b *backupJob) runPostScript(success bool, warningsNum int) {
 	envVars = append(envVars, fmt.Sprintf("PBS_PLUS__JOB_SUCCESS=%t", success))
 	envVars = append(envVars, fmt.Sprintf("PBS_PLUS__JOB_WARNINGS=%d", warningsNum))
 
-	ctx, cancel := context.WithTimeout(b.app.Ctx, 5*time.Minute)
+	scriptCtx, cancel := context.WithTimeout(postCtx, 5*time.Minute)
 	defer cancel()
 
-	_, _, err = jobs.RunShellScriptWithOutput(ctx, job.PostScript, envVars, func(line string) {
+	_, _, err = jobs.RunShellScriptWithOutput(scriptCtx, job.PostScript, envVars, func(line string) {
 		b.logScriptLine(job.PostScript, line)
 	})
 	if err != nil {

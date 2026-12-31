@@ -46,7 +46,7 @@ func (f *ARPCFile) Close(ctx context.Context) error {
 
 			"handleID", f.handleID, "path", f.name)
 
-		return nil
+		return err
 	}
 	f.isClosed.Store(true)
 	log.Debug("close RPC completed",
@@ -81,7 +81,7 @@ func (f *ARPCFile) Lseek(ctx context.Context, off int64, whence int) (uint64, er
 
 	req := fswire.LseekReq{
 		HandleID: f.handleID,
-		Offset:   int64(off),
+		Offset:   off,
 		Whence:   whence,
 	}
 
@@ -159,7 +159,7 @@ func (fs *ARPCFS) fetchRemote(ctx context.Context, handle fswire.FileHandleID, p
 	if fs.remoteReadAt != nil {
 		return fs.remoteReadAt(ctx, handle, p, off)
 	}
-	pipe, ok := fs.agentManager.GetStreamPipe(fs.sessionId)
+	pipe, ok := fs.agentManager.GetStreamPipe(fs.sessionID)
 	if !ok {
 		return 0, ErrSessionLost
 	}
@@ -173,7 +173,7 @@ func (fs *ARPCFS) readRemote(ctx context.Context, handle fswire.FileHandleID, p 
 	if fs.remoteReadAt != nil {
 		return fs.remoteReadAt(ctx, handle, p, off)
 	}
-	pipe, err := fs.getPipe(ctx)
+	pipe, err := fs.getPipe(fs.Ctx) //nolint:contextcheck
 	if err != nil {
 		return 0, fs.sessionLost(err)
 	}
@@ -182,7 +182,7 @@ func (fs *ARPCFS) readRemote(ctx context.Context, handle fswire.FileHandleID, p 
 		Offset:   off,
 		Length:   len(p),
 	}
-	n, err := pipe.CallBinary(fs.Ctx, "ReadAt", &req, p)
+	n, err := pipe.CallBinary(fs.Ctx, "ReadAt", &req, p) //nolint:contextcheck
 	if err != nil {
 		if _, remote := errors.AsType[*arpc.RemoteError](err); remote {
 			return 0, err
