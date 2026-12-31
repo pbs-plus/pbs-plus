@@ -158,3 +158,31 @@ func TestDownloadAndVerifyChecksumMismatchDeletesTempFile(t *testing.T) {
 		}
 	}
 }
+
+func TestDownloadArtifactFilenames(t *testing.T) {
+	linuxPlatform := PlatformInfo{OS: "linux", Arch: "amd64"}
+	winPlatform := PlatformInfo{OS: "windows", Arch: "amd64", Ext: ".exe"}
+
+	cases := []struct {
+		name     string
+		fn       func(string, PlatformInfo) string
+		platform PlatformInfo
+		want     string
+	}{
+		{"msi", msiFilename, winPlatform, "pbs-plus-agent-1.2.3-windows-amd64.msi"},
+		{"binary linux", binaryFilename, linuxPlatform, "pbs-plus-agent-1.2.3-linux-amd64"},
+		{"binary windows", binaryFilename, winPlatform, "pbs-plus-agent-1.2.3-windows-amd64.exe"},
+		{"sig", sigFilename, linuxPlatform, "pbs-plus-agent-1.2.3-linux-amd64.sig"},
+		{"ecdsa sig", ecdsaSigFilename, linuxPlatform, "pbs-plus-agent-1.2.3-linux-amd64.ecdsa-sig"},
+		{"checksum linux", checksumFilename, linuxPlatform, "pbs-plus-agent-1.2.3-linux-amd64.sha256"},
+		{"checksum windows", checksumFilename, winPlatform, "pbs-plus-agent-1.2.3-windows-amd64.exe.sha256"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.fn("1.2.3", tc.platform); got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

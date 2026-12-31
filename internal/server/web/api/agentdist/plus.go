@@ -368,34 +368,44 @@ func downloadAgentArtifactHandler(version string, filenameFor func(version strin
 	}
 }
 
+func msiFilename(version string, platform PlatformInfo) string {
+	return fmt.Sprintf("pbs-plus-agent-%s-%s-%s.msi", version, platform.OS, platform.Arch)
+}
+
+func binaryFilename(version string, platform PlatformInfo) string {
+	return buildFilename("pbs-plus-agent", version, platform)
+}
+
+func sigFilename(version string, platform PlatformInfo) string {
+	return fmt.Sprintf("pbs-plus-agent-%s-%s-%s.sig", version, platform.OS, platform.Arch)
+}
+
+func ecdsaSigFilename(version string, platform PlatformInfo) string {
+	return fmt.Sprintf("pbs-plus-agent-%s-%s-%s.ecdsa-sig", version, platform.OS, platform.Arch)
+}
+
+func checksumFilename(version string, platform PlatformInfo) string {
+	return buildFilename("pbs-plus-agent", version, platform) + ".sha256"
+}
+
 func DownloadMsiHandler(app *application.Runtime, version string) http.HandlerFunc {
-	return downloadAgentArtifactHandler(version, func(version string, platform PlatformInfo) string {
-		return fmt.Sprintf("pbs-plus-agent-%s-%s-%s.msi", version, platform.OS, platform.Arch)
-	})
+	return downloadAgentArtifactHandler(version, msiFilename)
 }
 
 func DownloadBinaryHandler(app *application.Runtime, version string) http.HandlerFunc {
-	return downloadAgentArtifactHandler(version, func(version string, platform PlatformInfo) string {
-		return buildFilename("pbs-plus-agent", version, platform)
-	})
+	return downloadAgentArtifactHandler(version, binaryFilename)
 }
 
 func DownloadSigHandler(app *application.Runtime, version string) http.HandlerFunc {
-	return downloadAgentArtifactHandler(version, func(version string, platform PlatformInfo) string {
-		return fmt.Sprintf("pbs-plus-agent-%s-%s-%s.sig", version, platform.OS, platform.Arch)
-	})
+	return downloadAgentArtifactHandler(version, sigFilename)
 }
 
 func DownloadECDSASigHandler(app *application.Runtime, version string) http.HandlerFunc {
-	return downloadAgentArtifactHandler(version, func(version string, platform PlatformInfo) string {
-		return fmt.Sprintf("pbs-plus-agent-%s-%s-%s.ecdsa-sig", version, platform.OS, platform.Arch)
-	})
+	return downloadAgentArtifactHandler(version, ecdsaSigFilename)
 }
 
 func DownloadChecksumHandler(app *application.Runtime, version string) http.HandlerFunc {
-	return downloadAgentArtifactHandler(version, func(version string, platform PlatformInfo) string {
-		return buildFilename("pbs-plus-agent", version, platform) + ".sha256"
-	})
+	return downloadAgentArtifactHandler(version, checksumFilename)
 }
 
 func CAFingerprintHandler(app *application.Runtime) http.HandlerFunc {

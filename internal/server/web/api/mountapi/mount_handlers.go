@@ -522,6 +522,7 @@ func ExtJsUnmountAllHandler(app *application.Runtime) http.HandlerFunc {
 			if snapshotmount.IsMounted(s.MountPoint) {
 				if err := snapshotmount.UnmountPath(ctx, s.MountPoint); err != nil {
 					log.Error(err, "")
+					continue
 				}
 			}
 			if s.OverlayDir != "" {
