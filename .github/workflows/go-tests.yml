@@ -25,13 +25,13 @@ jobs:
         if: matrix.os == 'ubuntu-24.04'
         uses: golangci/golangci-lint-action@v7
         with:
-          version: latest
+          version: v2.16.0
       - name: Lint (Windows)
         shell: bash
         if: matrix.os == 'ubuntu-24.04'
         env:
           GOOS: windows
-        run: golangci-lint run ./cmd/agent/... ./internal/agent/... ./internal/outpostwire/... ./internal/log/... ./internal/pxar/...
+        run: golangci-lint run ./cmd/agent/... ./internal/agent/... ./internal/outpostwire/... ./internal/log/... ./internal/pxar/... ./internal/server/jobs/...
       - name: Check formatting
         shell: bash
         if: matrix.os == 'ubuntu-24.04'

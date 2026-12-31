@@ -430,6 +430,7 @@ func rollbackVFSMount(ctx context.Context, session Session) {
 	}
 	if err := RemoveUnmounted(session.MountPoint); err != nil && !os.IsNotExist(err) {
 		log.Error(err, "")
+		return
 	}
 	if err := DeleteSession(session.ServiceKey); err != nil {
 		log.Error(err, "")
