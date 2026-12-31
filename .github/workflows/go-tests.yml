@@ -21,14 +21,27 @@ jobs:
           go-version: ${{ inputs.go-version }}
           cache: true
       - run: go mod download
-      - name: Check naming conventions
+      - name: Lint
+        if: matrix.os == 'ubuntu-24.04'
+        uses: golangci/golangci-lint-action@v7
+        with:
+          version: latest
+      - name: Lint (Windows)
         shell: bash
         if: matrix.os == 'ubuntu-24.04'
-        run: ./scripts/check-conventions.sh
+        env:
+          GOOS: windows
+        run: golangci-lint run ./cmd/agent/... ./internal/agent/... ./internal/outpostwire/... ./internal/log/... ./internal/pxar/...
+      - name: Check formatting
+        shell: bash
+        if: matrix.os == 'ubuntu-24.04'
+        run: golangci-lint fmt --diff
       - name: Run Linux tests
         shell: bash
         if: matrix.os == 'ubuntu-24.04'
-        run: go test -race ./... -count=1 -timeout 5m
+        run: |
+          go test -race ./... -count=1 -timeout 5m
+          go test -race -tags agent ./cmd/agent/... -count=1
       - name: Run Windows tests
         if: matrix.os == 'windows-2025'
         shell: pwsh

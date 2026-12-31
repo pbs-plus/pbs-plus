@@ -1,0 +1,121 @@
+version: "2"
+
+run:
+  build-tags:
+    - agent
+
+linters:
+  default: none
+  enable:
+    - bodyclose
+    - contextcheck
+    - errcheck
+    - errorlint
+    - exhaustive
+    - gocritic
+    - gosec
+    - govet
+    - importas
+    - ineffassign
+    - misspell
+    - modernize
+    - nilerr
+    - noctx
+    - revive
+    - sqlclosecheck
+    - staticcheck
+    - unconvert
+    - unparam
+    - unused
+  settings:
+    errcheck:
+      check-type-assertions: true
+    exhaustive:
+      default-signifies-exhaustive: true
+    gosec:
+      excludes:
+        - G104
+        - G115
+        - G204
+        - G304
+      config:
+        G301: "0755"
+        G302: "0644"
+        G306: "0644"
+    importas:
+      alias:
+        - pkg: github\.com/pbs-plus/pbs-plus/(.+/)?([^/]+)$
+          alias: ""
+    revive:
+      rules:
+        - name: package-directory-mismatch
+        - name: package-naming
+          arguments:
+            - check-extra-bad-name: true
+              user-defined-bad-names:
+                - types
+                - store
+                - common
+                - shared
+                - util
+                - utils
+                - helpers
+                - misc
+                - base
+                - core
+                - lib
+                - data
+        - name: var-naming
+        - name: blank-imports
+        - name: context-as-argument
+        - name: dot-imports
+        - name: error-return
+        - name: error-strings
+        - name: error-naming
+        - name: increment-decrement
+        - name: var-declaration
+        - name: range
+        - name: receiver-naming
+        - name: time-naming
+        - name: unexported-return
+        - name: indent-error-flow
+        - name: errorf
+        - name: empty-block
+        - name: superfluous-else
+        - name: unreachable-code
+        - name: redefines-builtin-id
+  exclusions:
+    generated: lax
+    paths:
+      - ^internal/server/coredb/corequery/
+      - ^internal/server/jobs/jobdb/jobquery/
+      - ^internal/server/mtf/mtfdb/mtfquery/
+      - ^internal/server/objectstore/objectstorequery/
+      - ^internal/sevenzip/
+    rules:
+      # internal/log intentionally writes via package-level ctxNone without taking context.Context,
+      # which makes contextcheck flag every log.* call inside context-bearing functions.
+      - linters:
+          - contextcheck
+        text: "write->writePlatform"
+      - path: ^internal/log/
+        linters:
+          - revive
+        text: "package-naming"
+      - path: _test\.go
+        linters:
+          - gosec
+          - unparam
+          - bodyclose
+
+formatters:
+  enable:
+    - gofmt
+  exclusions:
+    generated: lax
+    paths:
+      - ^internal/server/coredb/corequery/
+      - ^internal/server/jobs/jobdb/jobquery/
+      - ^internal/server/mtf/mtfdb/mtfquery/
+      - ^internal/server/objectstore/objectstorequery/
+      - ^internal/sevenzip/
