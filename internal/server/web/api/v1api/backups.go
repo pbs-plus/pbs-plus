@@ -62,10 +62,6 @@ type JobRunsView struct {
 }
 
 func backupToView(ctx context.Context, b coredb.Backup, activeExecID string, includeRecent bool) BackupView {
-	parsed := extjs.ParseTaskStatus(b.History.LastRunState)
-	running := activeExecID != "" || parsed.Category == "queued" || (b.History.LastRunUpid != "" && b.History.LastRunEndtime == 0)
-	jobStatus := extjs.ClassifyJob(running, b.History, parsed)
-
 	v := BackupView{
 		ID:                    b.ID,
 		Store:                 b.Store,
@@ -84,7 +80,7 @@ func backupToView(ctx context.Context, b coredb.Backup, activeExecID string, inc
 		DovecotScope:          b.DovecotScope,
 		DovecotUsername:       b.DovecotUsername,
 		DovecotMailbox:        b.DovecotMailbox,
-		JobStatus:             jobStatus,
+		JobStatus:             jobStatus(activeExecID, b.History),
 		ActiveExecutionID:     activeExecID,
 		LastRunUPID:           b.History.LastRunUpid,
 		LastRunState:          b.History.LastRunState,
@@ -98,6 +94,19 @@ func backupToView(ctx context.Context, b coredb.Backup, activeExecID string, inc
 		v.RecentRuns = taskSummariesFromCoreTasks(b.RecentTasks(ctx, extjs.RecentRunCount))
 	}
 	return v
+}
+
+func (a *API) getBackup(_ context.Context, id string) (coredb.Backup, error) {
+	return a.app.Backup.GetBackup(id)
+}
+
+func (a *API) readBackupLookup() jobLookup[coredb.Backup] {
+	return jobLookup[coredb.Backup]{
+		method:       http.MethodGet,
+		fetch:        a.getBackup,
+		allowed:      func(c Caller, b coredb.Backup) bool { return c.CanReadStore(b.Store) },
+		forbiddenMsg: "insufficient PBS permissions for backup datastore",
+	}
 }
 
 // BackupsHandler serves GET and POST /api/v1/backups.
@@ -123,87 +132,52 @@ func (a *API) BackupsHandler() http.HandlerFunc {
 			writeDomainError(w, err)
 			return
 		}
-		activeMap := loadActiveExecutionMap(r.Context(), a.app.Engine, jobs.WorkflowBackup)
 
 		q := r.URL.Query()
-		filterStore := strings.TrimSpace(q.Get("store"))
 		filterTarget := strings.TrimSpace(q.Get("target"))
 		filterNS := strings.TrimSpace(q.Get("ns"))
-		filterStatus := strings.TrimSpace(q.Get("status"))
 
-		out := make([]BackupView, 0, len(all))
-		for _, b := range all {
-			if !caller.CanReadStore(b.Store) {
-				continue
-			}
-			if filterStore != "" && b.Store != filterStore {
-				continue
-			}
-			if filterTarget != "" && b.Target.Name != filterTarget {
-				continue
-			}
-			if filterNS != "" && b.Namespace != filterNS {
-				continue
-			}
-			view := backupToView(r.Context(), b, activeMap[b.ID], false)
-			if filterStatus != "" && !strings.EqualFold(view.JobStatus, filterStatus) {
-				continue
-			}
-			out = append(out, view)
-		}
-		writeJSON(w, http.StatusOK, out)
+		writeFilteredJobList(a, w, r, caller, jobListSpec[coredb.Backup, BackupView]{
+			workflowKind: jobs.WorkflowBackup,
+			items:        all,
+			id:           func(b coredb.Backup) string { return b.ID },
+			store:        func(b coredb.Backup) string { return b.Store },
+			match: func(b coredb.Backup) bool {
+				return (filterTarget == "" || b.Target.Name == filterTarget) &&
+					(filterNS == "" || b.Namespace == filterNS)
+			},
+			toView: func(ctx context.Context, b coredb.Backup, activeExecID string) (BackupView, string) {
+				v := backupToView(ctx, b, activeExecID, false)
+				return v, v.JobStatus
+			},
+		})
 	}
 }
 
 // BackupSingleHandler serves GET /api/v1/backups/{id}.
 func (a *API) BackupSingleHandler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		caller, id, ok := a.guardJobRequest(w, r, http.MethodGet, false)
+		job, ok := loadAuthorizedJob(a, w, r, a.readBackupLookup())
 		if !ok {
 			return
 		}
 
-		job, err := a.app.Backup.GetBackup(id)
-		if err != nil {
-			writeDomainError(w, err)
-			return
-		}
-		if !requireScope(w, caller.CanReadStore(job.Store), "insufficient PBS permissions for backup datastore") {
-			return
-		}
-
-		activeID := a.activeExecutionID(r.Context(), jobs.WorkflowBackup, job.ID)
-		writeJSON(w, http.StatusOK, backupToView(r.Context(), job, activeID, true))
+		writeSingleJobView(a, w, r, jobs.WorkflowBackup, job.ID, func(ctx context.Context, activeID string) BackupView {
+			return backupToView(ctx, job, activeID, true)
+		})
 	}
 }
 
 // BackupRunsHandler serves GET /api/v1/backups/{id}/runs.
 func (a *API) BackupRunsHandler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		caller, id, ok := a.guardJobRequest(w, r, http.MethodGet, false)
+		job, ok := loadAuthorizedJob(a, w, r, a.readBackupLookup())
 		if !ok {
 			return
 		}
 
-		job, err := a.app.Backup.GetBackup(id)
-		if err != nil {
-			writeDomainError(w, err)
-			return
-		}
-		if !requireScope(w, caller.CanReadStore(job.Store), "insufficient PBS permissions for backup datastore") {
-			return
-		}
-
-		execViews, err := a.listJobExecutions(r.Context(), jobs.WorkflowBackup, job.ID)
-		if err != nil {
-			writeDomainError(w, err)
-			return
-		}
-
-		writeJSON(w, http.StatusOK, JobRunsView{
-			JobID:      job.ID,
-			Tasks:      taskSummariesFromCoreTasks(job.GetAllUPIDs(r.Context())),
-			Executions: execViews,
+		a.writeJobRuns(w, r, jobs.WorkflowBackup, job.ID, func(ctx context.Context) []TaskSummary {
+			return taskSummariesFromCoreTasks(job.GetAllUPIDs(ctx))
 		})
 	}
 }
@@ -211,17 +185,14 @@ func (a *API) BackupRunsHandler() http.HandlerFunc {
 // BackupRunHandler serves POST /api/v1/backups/{id}/run.
 func (a *API) BackupRunHandler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		caller, id, ok := a.guardJobRequest(w, r, http.MethodPost, true)
+		job, ok := loadAuthorizedJob(a, w, r, jobLookup[coredb.Backup]{
+			method:       http.MethodPost,
+			needEngine:   true,
+			fetch:        a.getBackup,
+			allowed:      func(c Caller, b coredb.Backup) bool { return c.CanTriggerBackup(b.Store) },
+			forbiddenMsg: "insufficient PBS permissions to trigger backup",
+		})
 		if !ok {
-			return
-		}
-
-		job, err := a.app.Backup.GetBackup(id)
-		if err != nil {
-			writeDomainError(w, err)
-			return
-		}
-		if !requireScope(w, caller.CanTriggerBackup(job.Store), "insufficient PBS permissions to trigger backup") {
 			return
 		}
 
@@ -268,17 +239,14 @@ func (a *API) BackupRunHandler() http.HandlerFunc {
 // BackupStopHandler serves POST /api/v1/backups/{id}/stop.
 func (a *API) BackupStopHandler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		caller, id, ok := a.guardJobRequest(w, r, http.MethodPost, true)
+		job, ok := loadAuthorizedJob(a, w, r, jobLookup[coredb.Backup]{
+			method:       http.MethodPost,
+			needEngine:   true,
+			fetch:        a.getBackup,
+			allowed:      func(c Caller, b coredb.Backup) bool { return c.CanTriggerBackup(b.Store) },
+			forbiddenMsg: "insufficient PBS permissions to stop backup",
+		})
 		if !ok {
-			return
-		}
-
-		job, err := a.app.Backup.GetBackup(id)
-		if err != nil {
-			writeDomainError(w, err)
-			return
-		}
-		if !requireScope(w, caller.CanTriggerBackup(job.Store), "insufficient PBS permissions to stop backup") {
 			return
 		}
 

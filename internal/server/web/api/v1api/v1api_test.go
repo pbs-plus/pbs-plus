@@ -10,12 +10,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/pbs-plus/pbs-plus/internal/arpc"
+	"github.com/pbs-plus/pbs-plus/internal/conf"
 	"github.com/pbs-plus/pbs-plus/internal/proxmox/pbsapi"
 	"github.com/pbs-plus/pbs-plus/internal/proxmox/tasklog"
 	"github.com/pbs-plus/pbs-plus/internal/server/application"
@@ -210,7 +212,7 @@ func newTestEnv(t *testing.T, registerAll bool) *testEnv {
 	}
 
 	api := New(app, pbsapi.New(pbsSrv.URL, nil))
-	api.SetAuthRequestFactory(func(ctx context.Context, _ *http.Request) (*http.Request, error) {
+	api.setAuthRequestFactory(func(ctx context.Context, _ *http.Request) (*http.Request, error) {
 		return http.NewRequestWithContext(ctx, http.MethodGet, "/", nil)
 	})
 
@@ -1121,5 +1123,305 @@ func TestV1BackupCreate(t *testing.T) {
 	rec = doReq(t, env.mux, adminCaller(), http.MethodPost, "/api/v1/backups/mod-job/run", nil, nil)
 	if rec.Code != http.StatusAccepted {
 		t.Fatalf("run created backup = %d (%s)", rec.Code, rec.Body.String())
+	}
+}
+
+func TestV1JobListQueryFilters(t *testing.T) {
+	env := newTestEnv(t, false)
+
+	if err := env.app.Backup.CreateBackup(coredb.Backup{
+		ID:        "bkp-ns",
+		Store:     "store-a",
+		Namespace: "ns-a",
+		Target:    coredb.Target{Name: "local-src"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.app.Restore.CreateRestore(&coredb.Restore{
+		ID:         "rst-ns",
+		Store:      "store-a",
+		Namespace:  "ns-r",
+		Snapshot:   "host/bkp-a/1700000200",
+		SrcPath:    "/",
+		DestTarget: coredb.Target{Name: "other-src"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.app.Verification.CreateVerificationJob(coredb.VerificationJob{
+		ID:          "ver-b",
+		BackupJobID: "bkp-b",
+		Store:       "store-a",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	backupViewID := func(v BackupView) string { return v.ID }
+	restoreViewID := func(v RestoreView) string { return v.ID }
+	verificationViewID := func(v VerificationView) string { return v.ID }
+	mtfJobViewID := func(v MtfJobView) string { return v.ID }
+
+	assertFilteredListIDs(t, env.mux, "/api/v1/backups", "target=local-src", backupViewID, []string{"bkp-a", "bkp-ns"})
+	assertFilteredListIDs(t, env.mux, "/api/v1/backups", "target=missing-target", backupViewID, nil)
+	assertFilteredListIDs(t, env.mux, "/api/v1/backups", "ns=ns-a", backupViewID, []string{"bkp-ns"})
+	assertFilteredListIDs(t, env.mux, "/api/v1/backups", "ns=missing-ns", backupViewID, nil)
+	assertFilteredListIDs(t, env.mux, "/api/v1/backups", "status=NEVER", backupViewID, []string{"bkp-a", "bkp-b", "bkp-ns"})
+	assertFilteredListIDs(t, env.mux, "/api/v1/backups", "status=running", backupViewID, nil)
+
+	assertFilteredListIDs(t, env.mux, "/api/v1/restores", "dest_target=other-src", restoreViewID, []string{"rst-ns"})
+	assertFilteredListIDs(t, env.mux, "/api/v1/restores", "dest_target=missing-target", restoreViewID, nil)
+	assertFilteredListIDs(t, env.mux, "/api/v1/restores", "ns=ns-r", restoreViewID, []string{"rst-ns"})
+	assertFilteredListIDs(t, env.mux, "/api/v1/restores", "ns=missing-ns", restoreViewID, nil)
+	assertFilteredListIDs(t, env.mux, "/api/v1/restores", "status=NEVER", restoreViewID, []string{"rst-a", "rst-ns"})
+	assertFilteredListIDs(t, env.mux, "/api/v1/restores", "status=running", restoreViewID, nil)
+
+	assertFilteredListIDs(t, env.mux, "/api/v1/verifications", "backup_job_id=bkp-b", verificationViewID, []string{"ver-b"})
+	assertFilteredListIDs(t, env.mux, "/api/v1/verifications", "backup_job_id=missing-job", verificationViewID, nil)
+	assertFilteredListIDs(t, env.mux, "/api/v1/verifications", "status=NEVER", verificationViewID, []string{"ver-a", "ver-b"})
+	assertFilteredListIDs(t, env.mux, "/api/v1/verifications", "status=running", verificationViewID, nil)
+
+	assertFilteredListIDs(t, env.mux, "/api/v1/mtf-jobs", "status=NEVER", mtfJobViewID, []string{"mtf-a"})
+	assertFilteredListIDs(t, env.mux, "/api/v1/mtf-jobs", "status=running", mtfJobViewID, nil)
+}
+
+func assertFilteredListIDs[T any](t *testing.T, mux *http.ServeMux, endpoint, query string, idOf func(T) string, want []string) {
+	t.Helper()
+	rec := doReq(t, mux, adminCaller(), http.MethodGet, endpoint+"?"+query, nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET %s?%s = %d (%s)", endpoint, query, rec.Code, rec.Body.String())
+	}
+	var got []T
+	decodeData(t, rec, &got)
+	if len(got) != len(want) {
+		t.Fatalf("GET %s?%s count = %d, want %d (%+v)", endpoint, query, len(got), len(want), got)
+	}
+	seen := make(map[string]bool, len(got))
+	for _, item := range got {
+		seen[idOf(item)] = true
+	}
+	for _, id := range want {
+		if !seen[id] {
+			t.Fatalf("GET %s?%s missing %q in %+v", endpoint, query, id, got)
+		}
+	}
+}
+
+func TestV1SingleJobAndRestoreRuns(t *testing.T) {
+	env := newTestEnv(t, true)
+
+	rec := doReq(t, env.mux, adminCaller(), http.MethodGet, "/api/v1/verifications/ver-a", nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/verifications/ver-a = %d (%s)", rec.Code, rec.Body.String())
+	}
+	var ver VerificationView
+	decodeData(t, rec, &ver)
+	if ver.ID != "ver-a" || ver.Store != "store-a" || ver.BackupJobID != "bkp-a" {
+		t.Fatalf("verification view = %+v", ver)
+	}
+
+	rec = doReq(t, env.mux, adminCaller(), http.MethodGet, "/api/v1/mtf-jobs/mtf-a", nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/mtf-jobs/mtf-a = %d (%s)", rec.Code, rec.Body.String())
+	}
+	var mtfView MtfJobView
+	decodeData(t, rec, &mtfView)
+	if mtfView.ID != "mtf-a" || mtfView.Datastore != "store-a" || mtfView.SourceRef != "cart-1" {
+		t.Fatalf("mtf view = %+v", mtfView)
+	}
+
+	rec = doReq(t, env.mux, adminCaller(), http.MethodPost, "/api/v1/restores/rst-a/run", RestoreRunRequest{
+		Wait:               true,
+		WaitTimeoutSeconds: 5,
+	}, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/v1/restores/rst-a/run = %d (%s)", rec.Code, rec.Body.String())
+	}
+	var trig TriggerResponse
+	decodeData(t, rec, &trig)
+
+	rec = doReq(t, env.mux, adminCaller(), http.MethodGet, "/api/v1/restores/rst-a/runs", nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/restores/rst-a/runs = %d (%s)", rec.Code, rec.Body.String())
+	}
+	var runs JobRunsView
+	decodeData(t, rec, &runs)
+	if runs.JobID != "rst-a" || len(runs.Executions) == 0 || runs.Executions[0].ID != trig.Execution.ID {
+		t.Fatalf("restore runs = %+v, want execution %q", runs, trig.Execution.ID)
+	}
+}
+
+func TestV1JobRunsTasks(t *testing.T) {
+	oldBackupLogsPath, oldRestoreLogsPath := conf.BackupLogsBasePath, conf.RestoreLogsBasePath
+	logsRoot := t.TempDir()
+	conf.BackupLogsBasePath = filepath.Join(logsRoot, "backups")
+	conf.RestoreLogsBasePath = filepath.Join(logsRoot, "restores")
+	t.Cleanup(func() {
+		conf.BackupLogsBasePath = oldBackupLogsPath
+		conf.RestoreLogsBasePath = oldRestoreLogsPath
+	})
+
+	env := newTestEnv(t, true)
+
+	linkTaskLog := func(baseDir, jobID, upid string) {
+		t.Helper()
+		dir := filepath.Join(baseDir, jobID)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", dir, err)
+		}
+		orig, err := tasklog.UPIDLogPath(upid)
+		if err != nil {
+			t.Fatalf("resolve log path for %s: %v", upid, err)
+		}
+		if err := os.Symlink(orig, filepath.Join(dir, upid)); err != nil {
+			t.Fatalf("symlink task log %s: %v", upid, err)
+		}
+	}
+
+	rec := doReq(t, env.mux, adminCaller(), http.MethodPost, "/api/v1/backups/bkp-a/run", BackupRunRequest{
+		Wait:               true,
+		WaitTimeoutSeconds: 5,
+	}, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/v1/backups/bkp-a/run = %d (%s)", rec.Code, rec.Body.String())
+	}
+	var bkpTrig TriggerResponse
+	decodeData(t, rec, &bkpTrig)
+	if bkpTrig.Execution.UPID == "" {
+		t.Fatal("expected backup execution UPID to be populated")
+	}
+	linkTaskLog(conf.BackupLogsBasePath, "bkp-a", bkpTrig.Execution.UPID)
+
+	rec = doReq(t, env.mux, adminCaller(), http.MethodGet, "/api/v1/backups/bkp-a/runs", nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/backups/bkp-a/runs = %d (%s)", rec.Code, rec.Body.String())
+	}
+	var bkpRuns JobRunsView
+	decodeData(t, rec, &bkpRuns)
+	if bkpRuns.JobID != "bkp-a" || len(bkpRuns.Executions) != 1 || bkpRuns.Executions[0].ID != bkpTrig.Execution.ID {
+		t.Fatalf("backup runs executions = %+v, want execution %q", bkpRuns, bkpTrig.Execution.ID)
+	}
+	if len(bkpRuns.Tasks) != 1 || bkpRuns.Tasks[0].UPID != bkpTrig.Execution.UPID {
+		t.Fatalf("backup runs tasks = %+v, want single task with UPID %q", bkpRuns.Tasks, bkpTrig.Execution.UPID)
+	}
+
+	rec = doReq(t, env.mux, adminCaller(), http.MethodPost, "/api/v1/restores/rst-a/run", RestoreRunRequest{
+		Wait:               true,
+		WaitTimeoutSeconds: 5,
+	}, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/v1/restores/rst-a/run = %d (%s)", rec.Code, rec.Body.String())
+	}
+	var rstTrig TriggerResponse
+	decodeData(t, rec, &rstTrig)
+	if rstTrig.Execution.UPID == "" {
+		t.Fatal("expected restore execution UPID to be populated")
+	}
+	linkTaskLog(conf.RestoreLogsBasePath, "rst-a", rstTrig.Execution.UPID)
+
+	rec = doReq(t, env.mux, adminCaller(), http.MethodGet, "/api/v1/restores/rst-a/runs", nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/restores/rst-a/runs = %d (%s)", rec.Code, rec.Body.String())
+	}
+	var rstRuns JobRunsView
+	decodeData(t, rec, &rstRuns)
+	if rstRuns.JobID != "rst-a" || len(rstRuns.Executions) != 1 || rstRuns.Executions[0].ID != rstTrig.Execution.ID {
+		t.Fatalf("restore runs executions = %+v, want execution %q", rstRuns, rstTrig.Execution.ID)
+	}
+	if len(rstRuns.Tasks) != 1 || rstRuns.Tasks[0].UPID != rstTrig.Execution.UPID {
+		t.Fatalf("restore runs tasks = %+v, want single task with UPID %q", rstRuns.Tasks, rstTrig.Execution.UPID)
+	}
+
+	rec = doReq(t, env.mux, adminCaller(), http.MethodPost, "/api/v1/mtf-jobs/mtf-a/run", MtfRunRequest{
+		Wait:               true,
+		WaitTimeoutSeconds: 5,
+	}, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/v1/mtf-jobs/mtf-a/run = %d (%s)", rec.Code, rec.Body.String())
+	}
+	var mtfTrig TriggerResponse
+	decodeData(t, rec, &mtfTrig)
+
+	mtfTask, err := tasklog.NewWorkerTask("pbsplus", "mtf", "mtf-a")
+	if err != nil {
+		t.Fatalf("create mtf worker task: %v", err)
+	}
+	mtfUPID := mtfTask.UPID()
+	mtfTask.CloseOK()
+	if err := env.app.MtfDB.UpdateMtfJobHistory(t.Context(), "mtf-a", mtfdb.JobHistory{
+		LastRunUpid:      mtfUPID,
+		LastRunStarttime: 1700000200,
+		LastRunEndtime:   1700000210,
+		LastRunStatus:    coredb.JobStatusSuccess,
+	}, ""); err != nil {
+		t.Fatalf("update mtf job history: %v", err)
+	}
+
+	rec = doReq(t, env.mux, adminCaller(), http.MethodGet, "/api/v1/mtf-jobs/mtf-a/runs", nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/mtf-jobs/mtf-a/runs = %d (%s)", rec.Code, rec.Body.String())
+	}
+	var mtfRuns JobRunsView
+	decodeData(t, rec, &mtfRuns)
+	if mtfRuns.JobID != "mtf-a" || len(mtfRuns.Executions) != 1 || mtfRuns.Executions[0].ID != mtfTrig.Execution.ID {
+		t.Fatalf("mtf runs executions = %+v, want execution %q", mtfRuns, mtfTrig.Execution.ID)
+	}
+	if len(mtfRuns.Tasks) != 1 || mtfRuns.Tasks[0].UPID != mtfUPID {
+		t.Fatalf("mtf runs tasks = %+v, want single task with UPID %q", mtfRuns.Tasks, mtfUPID)
+	}
+}
+
+func TestV1MtfJobSingleUnavailable(t *testing.T) {
+	env := newTestEnv(t, false)
+	env.app.MtfDB = nil
+
+	rec := doReq(t, env.mux, adminCaller(), http.MethodGet, "/api/v1/mtf-jobs/mtf-a", nil, nil)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("GET /api/v1/mtf-jobs/mtf-a without MtfDB = %d (%s), want 503", rec.Code, rec.Body.String())
+	}
+}
+
+func TestV1JobLookupNotFoundAndForbiddenMessage(t *testing.T) {
+	env := newTestEnv(t, false)
+
+	for _, path := range []string{
+		"/api/v1/backups/missing-job",
+		"/api/v1/restores/missing-job",
+		"/api/v1/verifications/missing-job",
+		"/api/v1/mtf-jobs/missing-job",
+	} {
+		rec := doReq(t, env.mux, adminCaller(), http.MethodGet, path, nil, nil)
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("GET %s = %d (%s), want 404", path, rec.Code, rec.Body.String())
+		}
+	}
+
+	storeBOnly := Caller{
+		Identity:    "bot@pbs!store-b",
+		Permissions: map[string]map[string]bool{"/datastore/store-b": {"Datastore.Audit": false}},
+	}
+	forbiddenCases := []struct {
+		path string
+		want string
+	}{
+		{path: "/api/v1/backups/bkp-a", want: "insufficient PBS permissions for backup datastore"},
+		{path: "/api/v1/restores/rst-a", want: "insufficient PBS permissions for restore datastore"},
+		{path: "/api/v1/verifications/ver-a", want: "insufficient PBS permissions for verification datastore"},
+		{path: "/api/v1/mtf-jobs/mtf-a", want: "insufficient PBS permissions for MTF job datastore"},
+	}
+	for _, tc := range forbiddenCases {
+		rec := doReq(t, env.mux, storeBOnly, http.MethodGet, tc.path, nil, nil)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("GET %s = %d (%s), want 403", tc.path, rec.Code, rec.Body.String())
+		}
+		var errResp struct {
+			Success bool   `json:"success"`
+			Status  int    `json:"status"`
+			Message string `json:"message"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &errResp); err != nil {
+			t.Fatalf("decode 403 body for %s: %v (%s)", tc.path, err, rec.Body.String())
+		}
+		if errResp.Message != tc.want {
+			t.Fatalf("GET %s error message = %q, want %q", tc.path, errResp.Message, tc.want)
+		}
 	}
 }

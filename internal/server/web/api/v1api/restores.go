@@ -85,10 +85,6 @@ type RestoreTriggerRequest struct {
 }
 
 func restoreToView(ctx context.Context, r coredb.Restore, activeExecID string, includeRecent bool) RestoreView {
-	parsed := extjs.ParseTaskStatus(r.History.LastRunState)
-	running := activeExecID != "" || parsed.Category == "queued" || (r.History.LastRunUpid != "" && r.History.LastRunEndtime == 0)
-	jobStatus := extjs.ClassifyJob(running, r.History, parsed)
-
 	v := RestoreView{
 		ID:                  r.ID,
 		Store:               r.Store,
@@ -103,7 +99,7 @@ func restoreToView(ctx context.Context, r coredb.Restore, activeExecID string, i
 		DestinationDatabase: r.DestinationDatabase,
 		ReplaceExisting:     r.ReplaceExisting,
 		RemoveOnSuccess:     r.RemoveOnSuccess,
-		JobStatus:           jobStatus,
+		JobStatus:           jobStatus(activeExecID, r.History),
 		ActiveExecutionID:   activeExecID,
 		LastRunUPID:         r.History.LastRunUpid,
 		LastRunState:        r.History.LastRunState,
@@ -114,6 +110,19 @@ func restoreToView(ctx context.Context, r coredb.Restore, activeExecID string, i
 		v.RecentRuns = taskSummariesFromCoreTasks(r.RecentTasks(ctx, extjs.RecentRunCount))
 	}
 	return v
+}
+
+func (a *API) getRestore(_ context.Context, id string) (coredb.Restore, error) {
+	return a.app.Restore.GetRestore(id)
+}
+
+func (a *API) readRestoreLookup() jobLookup[coredb.Restore] {
+	return jobLookup[coredb.Restore]{
+		method:       http.MethodGet,
+		fetch:        a.getRestore,
+		allowed:      func(c Caller, item coredb.Restore) bool { return c.CanReadStore(item.Store) },
+		forbiddenMsg: "insufficient PBS permissions for restore datastore",
+	}
 }
 
 // RestoresHandler serves GET /api/v1/restores.
@@ -129,87 +138,52 @@ func (a *API) RestoresHandler() http.HandlerFunc {
 			writeDomainError(w, err)
 			return
 		}
-		activeMap := loadActiveExecutionMap(r.Context(), a.app.Engine, jobs.WorkflowRestore)
 
 		q := r.URL.Query()
-		filterStore := strings.TrimSpace(q.Get("store"))
 		filterTarget := strings.TrimSpace(q.Get("dest_target"))
 		filterNS := strings.TrimSpace(q.Get("ns"))
-		filterStatus := strings.TrimSpace(q.Get("status"))
 
-		out := make([]RestoreView, 0, len(all))
-		for _, item := range all {
-			if !caller.CanReadStore(item.Store) {
-				continue
-			}
-			if filterStore != "" && item.Store != filterStore {
-				continue
-			}
-			if filterTarget != "" && item.DestTarget.Name != filterTarget {
-				continue
-			}
-			if filterNS != "" && item.Namespace != filterNS {
-				continue
-			}
-			view := restoreToView(r.Context(), item, activeMap[item.ID], false)
-			if filterStatus != "" && !strings.EqualFold(view.JobStatus, filterStatus) {
-				continue
-			}
-			out = append(out, view)
-		}
-		writeJSON(w, http.StatusOK, out)
+		writeFilteredJobList(a, w, r, caller, jobListSpec[coredb.Restore, RestoreView]{
+			workflowKind: jobs.WorkflowRestore,
+			items:        all,
+			id:           func(item coredb.Restore) string { return item.ID },
+			store:        func(item coredb.Restore) string { return item.Store },
+			match: func(item coredb.Restore) bool {
+				return (filterTarget == "" || item.DestTarget.Name == filterTarget) &&
+					(filterNS == "" || item.Namespace == filterNS)
+			},
+			toView: func(ctx context.Context, item coredb.Restore, activeExecID string) (RestoreView, string) {
+				v := restoreToView(ctx, item, activeExecID, false)
+				return v, v.JobStatus
+			},
+		})
 	}
 }
 
 // RestoreSingleHandler serves GET /api/v1/restores/{id}.
 func (a *API) RestoreSingleHandler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		caller, id, ok := a.guardJobRequest(w, r, http.MethodGet, false)
+		job, ok := loadAuthorizedJob(a, w, r, a.readRestoreLookup())
 		if !ok {
 			return
 		}
 
-		job, err := a.app.Restore.GetRestore(id)
-		if err != nil {
-			writeDomainError(w, err)
-			return
-		}
-		if !requireScope(w, caller.CanReadStore(job.Store), "insufficient PBS permissions for restore datastore") {
-			return
-		}
-
-		activeID := a.activeExecutionID(r.Context(), jobs.WorkflowRestore, job.ID)
-		writeJSON(w, http.StatusOK, restoreToView(r.Context(), job, activeID, true))
+		writeSingleJobView(a, w, r, jobs.WorkflowRestore, job.ID, func(ctx context.Context, activeID string) RestoreView {
+			return restoreToView(ctx, job, activeID, true)
+		})
 	}
 }
 
 // RestoreRunsHandler serves GET /api/v1/restores/{id}/runs.
 func (a *API) RestoreRunsHandler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		caller, id, ok := a.guardJobRequest(w, r, http.MethodGet, false)
+		job, ok := loadAuthorizedJob(a, w, r, a.readRestoreLookup())
 		if !ok {
 			return
 		}
 
-		job, err := a.app.Restore.GetRestore(id)
-		if err != nil {
-			writeDomainError(w, err)
-			return
-		}
-		if !requireScope(w, caller.CanReadStore(job.Store), "insufficient PBS permissions for restore datastore") {
-			return
-		}
-
-		execViews, err := a.listJobExecutions(r.Context(), jobs.WorkflowRestore, job.ID)
-		if err != nil {
-			writeDomainError(w, err)
-			return
-		}
-
-		writeJSON(w, http.StatusOK, JobRunsView{
-			JobID:      job.ID,
-			Tasks:      taskSummariesFromCoreTasks(job.GetAllUPIDs(r.Context())),
-			Executions: execViews,
+		a.writeJobRuns(w, r, jobs.WorkflowRestore, job.ID, func(ctx context.Context) []TaskSummary {
+			return taskSummariesFromCoreTasks(job.GetAllUPIDs(ctx))
 		})
 	}
 }
@@ -219,17 +193,14 @@ const logKeyRestoreID = "restoreID"
 // RestoreRunHandler serves POST /api/v1/restores/{id}/run.
 func (a *API) RestoreRunHandler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		caller, id, ok := a.guardJobRequest(w, r, http.MethodPost, true)
+		job, ok := loadAuthorizedJob(a, w, r, jobLookup[coredb.Restore]{
+			method:       http.MethodPost,
+			needEngine:   true,
+			fetch:        a.getRestore,
+			allowed:      func(c Caller, item coredb.Restore) bool { return c.CanTriggerRestore(item.Store) },
+			forbiddenMsg: "insufficient PBS permissions to trigger restore",
+		})
 		if !ok {
-			return
-		}
-
-		job, err := a.app.Restore.GetRestore(id)
-		if err != nil {
-			writeDomainError(w, err)
-			return
-		}
-		if !requireScope(w, caller.CanTriggerRestore(job.Store), "insufficient PBS permissions to trigger restore") {
 			return
 		}
 
@@ -268,17 +239,14 @@ func (a *API) RestoreRunHandler() http.HandlerFunc {
 // RestoreStopHandler serves POST /api/v1/restores/{id}/stop.
 func (a *API) RestoreStopHandler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		caller, id, ok := a.guardJobRequest(w, r, http.MethodPost, true)
+		job, ok := loadAuthorizedJob(a, w, r, jobLookup[coredb.Restore]{
+			method:       http.MethodPost,
+			needEngine:   true,
+			fetch:        a.getRestore,
+			allowed:      func(c Caller, item coredb.Restore) bool { return c.CanTriggerRestore(item.Store) },
+			forbiddenMsg: "insufficient PBS permissions to stop restore",
+		})
 		if !ok {
-			return
-		}
-
-		job, err := a.app.Restore.GetRestore(id)
-		if err != nil {
-			writeDomainError(w, err)
-			return
-		}
-		if !requireScope(w, caller.CanTriggerRestore(job.Store), "insufficient PBS permissions to stop restore") {
 			return
 		}
 

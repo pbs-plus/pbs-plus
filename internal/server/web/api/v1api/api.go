@@ -22,6 +22,7 @@ import (
 	"github.com/pbs-plus/pbs-plus/internal/server/coredb"
 	"github.com/pbs-plus/pbs-plus/internal/server/jobs"
 	"github.com/pbs-plus/pbs-plus/internal/server/jobs/jobdb"
+	"github.com/pbs-plus/pbs-plus/internal/server/web/api/extjs"
 	"github.com/pbs-plus/pbs-plus/internal/server/web/api/respond"
 	"github.com/pbs-plus/pbs-plus/internal/validate"
 )
@@ -53,8 +54,7 @@ func New(app *application.Runtime, pbsClient *pbsapi.Client) *API {
 	}
 }
 
-// SetAuthRequestFactory overrides how outgoing PBS API requests inherit caller credentials (for tests).
-func (a *API) SetAuthRequestFactory(fn func(context.Context, *http.Request) (*http.Request, error)) {
+func (a *API) setAuthRequestFactory(fn func(context.Context, *http.Request) (*http.Request, error)) {
 	if fn == nil {
 		a.authReqFactory = defaultAuthReqFactory
 		return
@@ -319,12 +319,16 @@ func writeActiveConflict(w http.ResponseWriter, jobKind, jobID, activeExecID str
 	)
 }
 
+var errMtfStoreUnavailable = errors.New("MTF store is unavailable")
+
 func writeDomainError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, coredb.ErrValidationFailed):
 		respond.Error(w, http.StatusBadRequest, err)
 	case errors.Is(err, coredb.ErrNotFound), errors.Is(err, jobdb.ErrNotFound), errors.Is(err, os.ErrNotExist):
 		respond.Error(w, http.StatusNotFound, err)
+	case errors.Is(err, errMtfStoreUnavailable):
+		respond.Error(w, http.StatusServiceUnavailable, err)
 	default:
 		respond.WriteErrorResponse(w, err)
 	}
@@ -558,4 +562,93 @@ func (a *API) listJobExecutions(ctx context.Context, workflowKind, jobID string)
 		return nil, err
 	}
 	return a.executionsToViews(ctx, execs), nil
+}
+
+func jobStatus(activeExecID string, hist coredb.JobHistory) string {
+	parsed := extjs.ParseTaskStatus(hist.LastRunState)
+	running := activeExecID != "" || parsed.Category == "queued" || (hist.LastRunUpid != "" && hist.LastRunEndtime == 0)
+	return extjs.ClassifyJob(running, hist, parsed)
+}
+
+type jobListSpec[T, V any] struct {
+	workflowKind string
+	items        []T
+	id           func(T) string
+	store        func(T) string
+	match        func(T) bool
+	toView       func(ctx context.Context, item T, activeExecID string) (V, string)
+}
+
+func writeFilteredJobList[T, V any](a *API, w http.ResponseWriter, r *http.Request, caller Caller, spec jobListSpec[T, V]) {
+	ctx := r.Context()
+	activeMap := loadActiveExecutionMap(ctx, a.app.Engine, spec.workflowKind)
+
+	q := r.URL.Query()
+	filterStore := strings.TrimSpace(q.Get("store"))
+	filterStatus := strings.TrimSpace(q.Get("status"))
+
+	out := make([]V, 0, len(spec.items))
+	for _, item := range spec.items {
+		store := spec.store(item)
+		if !caller.CanReadStore(store) {
+			continue
+		}
+		if filterStore != "" && store != filterStore {
+			continue
+		}
+		if spec.match != nil && !spec.match(item) {
+			continue
+		}
+		view, status := spec.toView(ctx, item, activeMap[spec.id(item)])
+		if filterStatus != "" && !strings.EqualFold(status, filterStatus) {
+			continue
+		}
+		out = append(out, view)
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+type jobLookup[T any] struct {
+	method       string
+	needEngine   bool
+	fetch        func(context.Context, string) (T, error)
+	allowed      func(Caller, T) bool
+	forbiddenMsg string
+}
+
+func loadAuthorizedJob[T any](a *API, w http.ResponseWriter, r *http.Request, spec jobLookup[T]) (T, bool) {
+	var zero T
+	caller, id, ok := a.guardJobRequest(w, r, spec.method, spec.needEngine)
+	if !ok {
+		return zero, false
+	}
+	job, err := spec.fetch(r.Context(), id)
+	if err != nil {
+		writeDomainError(w, err)
+		return zero, false
+	}
+	if !requireScope(w, spec.allowed(caller, job), spec.forbiddenMsg) {
+		return zero, false
+	}
+	return job, true
+}
+
+func writeSingleJobView[V any](a *API, w http.ResponseWriter, r *http.Request, workflowKind, jobID string, toView func(ctx context.Context, activeExecID string) V) {
+	ctx := r.Context()
+	activeID := a.activeExecutionID(ctx, workflowKind, jobID)
+	writeJSON(w, http.StatusOK, toView(ctx, activeID))
+}
+
+func (a *API) writeJobRuns(w http.ResponseWriter, r *http.Request, workflowKind, jobID string, loadTasks func(context.Context) []TaskSummary) {
+	ctx := r.Context()
+	execViews, err := a.listJobExecutions(ctx, workflowKind, jobID)
+	if err != nil {
+		writeDomainError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, JobRunsView{
+		JobID:      jobID,
+		Tasks:      loadTasks(ctx),
+		Executions: execViews,
+	})
 }
