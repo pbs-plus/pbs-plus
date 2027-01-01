@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"math"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -19,7 +18,6 @@ import (
 	"github.com/fxamacker/cbor/v2"
 	"github.com/pbs-plus/pbs-plus/internal/agent/agentfs/fswire"
 	"github.com/pbs-plus/pbs-plus/internal/arpc"
-	"github.com/pbs-plus/pbs-plus/internal/conf"
 	"github.com/pbs-plus/pbs-plus/internal/log"
 	"github.com/pbs-plus/pbs-plus/internal/server/coredb"
 	"github.com/pbs-plus/pbs-plus/internal/server/vfs"
@@ -127,35 +125,15 @@ func NewARPCFS(ctx context.Context, agentManager *arpc.AgentsManager, sessionID 
 
 		"backupMode", backupMode, "backupID", backup.ID, "hostname", hostname)
 
-	ctxFs, cancel := context.WithCancel(ctx)
-
-	memcachePath := filepath.Join(conf.MemcachedSocketPath,
-		fmt.Sprintf("%s-%d.sock", backup.ID, vfs.NextMemcachedInstance()))
-	log.Debug("starting local memcached",
-
-		"backupID", backup.ID, "socketPath", memcachePath)
-
-	stopMemLocal, err := vfs.StartMemcachedOnUnixSocket(ctxFs, vfs.MemcachedConfig{
-		SocketPath:     memcachePath,
-		MemoryMB:       1024,
-		MaxConnections: 0,
-	})
+	base, cleanupDone, err := vfs.StartBaseWithMemcache(ctx, backup)
 	if err != nil {
 		log.Error(err, "failed to run memcached server")
-		cancel()
 		return nil
 	}
 
 	fs := &ARPCFS{
-		VFSBase: vfs.InjectBase(vfs.VFSBase{
-			BasePath: "/",
-			Ctx:      ctxFs,
-			Cancel:   cancel,
-			Backup:   backup,
-			Memcache: memcache.New(memcachePath),
-		}),
+		VFSBase:          base,
 		Hostname:         hostname,
-		backupMode:       backupMode,
 		expandArchives:   backup.ExpandArchives,
 		expandZip:        backup.ExpandZip,
 		expandSevenZip:   backup.ExpandSevenZip,
@@ -164,33 +142,11 @@ func NewARPCFS(ctx context.Context, agentManager *arpc.AgentsManager, sessionID 
 		agentManager:     agentManager,
 		sessionID:        sessionID,
 		jobLog:           log.WithScope(log.Scope{JobID: backup.ID}),
+		cleanupDone:      cleanupDone,
 	}
 	log.Debug("aRPCFS initialized",
 
 		"basePath", fs.BasePath, "hostname", fs.Hostname, "backupID", fs.Backup.ID)
-
-	fs.cleanupDone = make(chan struct{})
-	go func() {
-		defer close(fs.cleanupDone)
-		<-ctxFs.Done()
-		log.Debug("context done, cleaning up memcache and memlocal",
-			"backupID", fs.Backup.ID)
-
-		if err := fs.Memcache.DeleteAll(); err != nil {
-			log.Error(err, "failed to flush the attribute cache", "backupID", fs.Backup.ID)
-		}
-		if err := fs.Memcache.Close(); err != nil {
-			log.Error(err, "failed to close the attribute cache", "backupID", fs.Backup.ID)
-		}
-
-		fs.TotalBytes.Reset()
-		fs.FolderCount.Reset()
-		fs.FileCount.Reset()
-		fs.StatCacheHits.Reset()
-		if err := stopMemLocal(); err != nil {
-			log.Error(err, "failed to stop the attribute cache process", "backupID", fs.Backup.ID)
-		}
-	}()
 
 	return fs
 }
@@ -250,14 +206,6 @@ func (fs *ARPCFS) getPipe(ctx context.Context) (*arpc.StreamPipe, error) {
 }
 
 func (fs *ARPCFS) Context() context.Context { return fs.Ctx }
-
-func (fs *ARPCFS) GetBackupMode() string {
-	log.Debug("getBackupMode called",
-
-		"backupMode", fs.backupMode, "backupID", fs.Backup.ID)
-
-	return fs.backupMode
-}
 
 func (fs *ARPCFS) Open(ctx context.Context, filename string) (*ARPCFile, error) {
 	log.Debug("open called",
@@ -642,7 +590,6 @@ type ARPCFS struct {
 	agentManager *arpc.AgentsManager
 	sessionID    string
 	Hostname     string
-	backupMode   string
 
 	mountpoint      string
 	unmountMu       sync.Mutex

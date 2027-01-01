@@ -5,12 +5,10 @@ package s3fs
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net"
 	"net/http"
 	"os"
 	"path"
-	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
@@ -21,7 +19,6 @@ import (
 	"github.com/minio/minio-go/v7"
 	"github.com/minio/minio-go/v7/pkg/credentials"
 	"github.com/pbs-plus/pbs-plus/internal/agent/agentfs/fswire"
-	"github.com/pbs-plus/pbs-plus/internal/conf"
 	"github.com/pbs-plus/pbs-plus/internal/log"
 	"github.com/pbs-plus/pbs-plus/internal/server/coredb"
 	"github.com/pbs-plus/pbs-plus/internal/server/vfs"
@@ -75,60 +72,19 @@ func NewS3FS(
 		prefix += "/"
 	}
 
-	s3ctx, cancel := context.WithCancel(ctx)
-	memcachePath := filepath.Join(conf.MemcachedSocketPath,
-		fmt.Sprintf("%s-%d.sock", backup.ID, vfs.NextMemcachedInstance()))
-	log.Debug("starting local memcached",
-
-		"backupID", backup.ID, "socketPath", memcachePath)
-
-	stopMemLocal, err := vfs.StartMemcachedOnUnixSocket(s3ctx, vfs.MemcachedConfig{
-		SocketPath:     memcachePath,
-		MemoryMB:       1024,
-		MaxConnections: 0,
-	})
+	base, cleanupDone, err := vfs.StartBaseWithMemcache(ctx, backup)
 	if err != nil {
 		log.Error(err, "failed to run memcached server")
-		cancel()
 		return nil
 	}
 
-	fs := &S3FS{
-		VFSBase: vfs.InjectBase(vfs.VFSBase{
-			BasePath: "/",
-			Ctx:      s3ctx,
-			Cancel:   cancel,
-			Backup:   backup,
-			Memcache: memcache.New(memcachePath),
-		}),
-		client: client,
-		bucket: bucket,
-		prefix: prefix,
+	return &S3FS{
+		VFSBase:     base,
+		client:      client,
+		bucket:      bucket,
+		prefix:      prefix,
+		cleanupDone: cleanupDone,
 	}
-
-	fs.cleanupDone = make(chan struct{})
-	go func() {
-		defer close(fs.cleanupDone)
-		<-s3ctx.Done()
-		log.Debug("context done, cleaning up memcache and memlocal",
-			"backupID", fs.Backup.ID)
-
-		if err := fs.Memcache.DeleteAll(); err != nil {
-			log.Error(err, "failed to flush the attribute cache", "backupID", fs.Backup.ID)
-		}
-		if err := fs.Memcache.Close(); err != nil {
-			log.Error(err, "failed to close the attribute cache", "backupID", fs.Backup.ID)
-		}
-		fs.TotalBytes.Reset()
-		fs.FolderCount.Reset()
-		fs.FileCount.Reset()
-		fs.StatCacheHits.Reset()
-		if err := stopMemLocal(); err != nil {
-			log.Error(err, "failed to stop the attribute cache process", "backupID", fs.Backup.ID)
-		}
-	}()
-
-	return fs
 }
 
 func (fs *S3FS) fullKey(fpath string) string {
