@@ -88,14 +88,6 @@ func (d DatabaseTargetInfo) Key() string {
 	return "db/" + d.Namespace + "/" + d.Name
 }
 
-// DatabaseEngine returns the internal/database engine identifier ("postgresql" or "mysql").
-func (d DatabaseTargetInfo) DatabaseEngine() string {
-	if d.Engine == DBEnginePostgreSQL {
-		return database.EnginePostgreSQL
-	}
-	return database.EngineMySQL
-}
-
 // ClientFamily returns the internal/database client family ("postgresql", "mysql", or "mariadb").
 func (d DatabaseTargetInfo) ClientFamily() string {
 	switch d.Engine {

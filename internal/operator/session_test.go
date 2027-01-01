@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -505,4 +506,152 @@ type staticTokenVerifier func(token string) (VerifiedWorkerIdentity, error)
 
 func (f staticTokenVerifier) VerifyWorkerToken(_ context.Context, token string) (VerifiedWorkerIdentity, error) {
 	return f(token)
+}
+
+func TestShouldSweepOrphan(t *testing.T) {
+	now := time.Date(2026, 1, 2, 12, 0, 0, 0, time.UTC)
+	oldTime := now.Add(-10 * time.Minute)
+	recentTime := now.Add(-1 * time.Minute)
+	grace := 5 * time.Minute
+
+	sessMgr := NewSessionManager(fake.NewSimpleClientset(), nil, func() WorkerPodConfig { return WorkerPodConfig{} })
+	sessMgr.sessions["active-backup"] = &backupSession{backupID: "active-backup"}
+	sessMgr.sessions[restoreSessionKey("active-restore")] = &backupSession{restoreID: "active-restore", isRestore: true}
+
+	tests := []struct {
+		name        string
+		labels      map[string]string
+		annotations map[string]string
+		createdAt   time.Time
+		gracePeriod time.Duration
+		want        bool
+	}{
+		{
+			name:        "unknown component is skipped",
+			labels:      map[string]string{ComponentLabel: "other"},
+			annotations: map[string]string{BackupIDAnnotation: "orphan-backup"},
+			createdAt:   oldTime,
+			gracePeriod: grace,
+			want:        false,
+		},
+		{
+			name:        "active backup session is preserved",
+			labels:      map[string]string{ComponentLabel: "backup-worker"},
+			annotations: map[string]string{BackupIDAnnotation: "active-backup"},
+			createdAt:   oldTime,
+			gracePeriod: grace,
+			want:        false,
+		},
+		{
+			name:        "inactive old backup is swept",
+			labels:      map[string]string{ComponentLabel: "backup-worker"},
+			annotations: map[string]string{BackupIDAnnotation: "orphan-backup"},
+			createdAt:   oldTime,
+			gracePeriod: grace,
+			want:        true,
+		},
+		{
+			name:        "active restore session is preserved",
+			labels:      map[string]string{ComponentLabel: "restore-worker"},
+			annotations: map[string]string{RestoreIDAnnotation: "active-restore"},
+			createdAt:   oldTime,
+			gracePeriod: grace,
+			want:        false,
+		},
+		{
+			name:        "inactive old restore is swept",
+			labels:      map[string]string{ComponentLabel: "restore-worker"},
+			annotations: map[string]string{RestoreIDAnnotation: "orphan-restore"},
+			createdAt:   oldTime,
+			gracePeriod: grace,
+			want:        true,
+		},
+		{
+			name:        "restore with missing annotation is swept after grace",
+			labels:      map[string]string{ComponentLabel: "restore-worker"},
+			annotations: map[string]string{},
+			createdAt:   oldTime,
+			gracePeriod: grace,
+			want:        true,
+		},
+		{
+			name:        "recent orphan within grace period is preserved",
+			labels:      map[string]string{ComponentLabel: "backup-worker"},
+			annotations: map[string]string{BackupIDAnnotation: "orphan-backup"},
+			createdAt:   recentTime,
+			gracePeriod: grace,
+			want:        false,
+		},
+		{
+			name:        "zero grace period sweeps recent orphan",
+			labels:      map[string]string{ComponentLabel: "backup-worker"},
+			annotations: map[string]string{BackupIDAnnotation: "orphan-backup"},
+			createdAt:   recentTime,
+			gracePeriod: 0,
+			want:        true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := sessMgr.shouldSweepOrphan(tc.labels, tc.annotations, tc.createdAt, "backup-worker", "restore-worker", now, tc.gracePeriod)
+			if got != tc.want {
+				t.Fatalf("shouldSweepOrphan() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestStartDatabaseRestoreRecordsFailureStatusOnPodCreateError(t *testing.T) {
+	cs := fake.NewSimpleClientset()
+	cs.PrependReactor("create", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, errors.New("quota exceeded")
+	})
+
+	sessMgr := NewSessionManager(cs, nil, func() WorkerPodConfig {
+		return WorkerPodConfig{
+			Image:              "worker:latest",
+			RelayAdvertiseAddr: "127.0.0.1:1",
+			RelayCAFingerprint: "aa",
+		}
+	})
+
+	target := DatabaseTargetInfo{
+		Namespace:      "app",
+		Name:           "pg",
+		Engine:         "postgres",
+		Host:           "pg.app.svc",
+		Port:           5432,
+		SecretName:     "pg-secret",
+		RestoreEnabled: true,
+	}
+	sessMgr.ConfigureDatabase(func(drive string) (DatabaseTargetInfo, bool) {
+		if drive == "db/app/pg" {
+			return target, true
+		}
+		return DatabaseTargetInfo{}, false
+	}, nil)
+
+	var gotStatus, gotMsg string
+	sessMgr.ConfigureDatabaseRestore(func(_ context.Context, _ DatabaseTargetInfo, status, msg string) {
+		gotStatus = status
+		gotMsg = msg
+	})
+
+	err := sessMgr.StartRestore(context.Background(), fswire.RestoreReq{
+		Drive:     "db/app/pg",
+		RestoreID: "restore-pod-fail",
+	})
+	if err == nil {
+		t.Fatal("StartRestore returned nil error, want pod create failure")
+	}
+	if gotStatus != "Failed" {
+		t.Fatalf("restore status = %q, want %q", gotStatus, "Failed")
+	}
+	if !strings.Contains(gotMsg, "create database restore worker pod") {
+		t.Fatalf("restore status message = %q, want substring %q", gotMsg, "create database restore worker pod")
+	}
+	if sessMgr.ActiveCount() != 0 {
+		t.Fatalf("active session count = %d, want 0 after rollback", sessMgr.ActiveCount())
+	}
 }
