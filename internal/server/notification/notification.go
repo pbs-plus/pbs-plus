@@ -121,37 +121,10 @@ func Send(mode string, jobType JobType, jobID, datastore string, jobErr error, d
 			tmplData[k] = v
 		}
 	}
-	tmplJSON, err := json.Marshal(tmplData)
+	n, err := buildTemplateNotification(templateName, tmplData, severity, ts.Unix(), fields)
 	if err != nil {
-		log.Error(err, "")
-	}
-
-	tc := templateContent{
-		TemplateName: templateName,
-		Data:         tmplJSON,
-	}
-	tcJSON, err := json.Marshal(tc)
-	if err != nil {
-		log.Error(err, "failed to marshal template content")
+		log.Error(err, "failed to build template notification")
 		return
-	}
-
-	wrappedContent, err := json.Marshal(map[string]json.RawMessage{
-		"template": tcJSON,
-	})
-	if err != nil {
-		log.Error(err, "failed to wrap template content")
-		return
-	}
-
-	n := notification{
-		Content: wrappedContent,
-		Metadata: metadata{
-			Severity:         severity,
-			Timestamp:        ts.Unix(),
-			AdditionalFields: fields,
-		},
-		ID: uuid.New().String(),
 	}
 
 	switch nm {
@@ -160,6 +133,38 @@ func Send(mode string, jobType JobType, jobID, datastore string, jobErr error, d
 	default:
 		sendViaSpool(n)
 	}
+}
+
+func buildTemplateNotification(templateName string, tmplData any, severity string, timestamp int64, fields map[string]string) (notification, error) {
+	tmplJSON, err := json.Marshal(tmplData)
+	if err != nil {
+		return notification{}, fmt.Errorf("marshal template data: %w", err)
+	}
+
+	tcJSON, err := json.Marshal(templateContent{
+		TemplateName: templateName,
+		Data:         tmplJSON,
+	})
+	if err != nil {
+		return notification{}, fmt.Errorf("marshal template content: %w", err)
+	}
+
+	wrappedContent, err := json.Marshal(map[string]json.RawMessage{
+		"template": tcJSON,
+	})
+	if err != nil {
+		return notification{}, fmt.Errorf("wrap template content: %w", err)
+	}
+
+	return notification{
+		Content: wrappedContent,
+		Metadata: metadata{
+			Severity:         severity,
+			Timestamp:        timestamp,
+			AdditionalFields: fields,
+		},
+		ID: uuid.New().String(),
+	}, nil
 }
 
 // /var/lib/proxmox-backup/notifications/ every 5 seconds and calls

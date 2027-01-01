@@ -1,13 +1,11 @@
 package notification
 
 import (
-	"encoding/json"
 	"fmt"
 	"maps"
 	"time"
 
 	"github.com/pbs-plus/pbs-plus/internal/log"
-	"uuid"
 )
 
 type AlertType string
@@ -50,37 +48,10 @@ func sendAlertWithData(alertType AlertType, severity string, details map[string]
 		maps.Copy(m, extraData)
 		return m
 	}()
-	tmplJSON, err := json.Marshal(tmplData)
+	n, err := buildTemplateNotification(templateName, tmplData, severity, ts.Unix(), fields)
 	if err != nil {
-		log.Error(err, "")
-	}
-
-	tc := templateContent{
-		TemplateName: templateName,
-		Data:         tmplJSON,
-	}
-	tcJSON, err := json.Marshal(tc)
-	if err != nil {
-		log.Error(err, "failed to marshal alert template content")
+		log.Error(err, "failed to build alert template notification")
 		return
-	}
-
-	wrappedContent, err := json.Marshal(map[string]json.RawMessage{
-		"template": tcJSON,
-	})
-	if err != nil {
-		log.Error(err, "failed to wrap alert template content")
-		return
-	}
-
-	n := notification{
-		Content: wrappedContent,
-		Metadata: metadata{
-			Severity:         severity,
-			Timestamp:        ts.Unix(),
-			AdditionalFields: fields,
-		},
-		ID: uuid.New().String(),
 	}
 
 	sendViaSpool(n)
