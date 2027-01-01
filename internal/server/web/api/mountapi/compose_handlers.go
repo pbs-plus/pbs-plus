@@ -149,30 +149,30 @@ func ExtJsComposeHandler(app *application.Runtime) http.HandlerFunc {
 		}
 
 		key := snapshotmount.Key(f.Datastore, f.TargetNS, f.TargetType, f.TargetID, "compose")
-		task, err := newTask("compose", f.Datastore, key)
-		if err != nil {
-			respond.WriteErrorResponse(w, err)
-			return
-		}
-		upid, ok := submitSnapshotWorkflow(w, r, app, jobs.WorkflowSnapshotCompose, key, "snapshot-compose:"+key, jobs.SnapshotComposeInput{
-			Datastore:  f.Datastore,
-			SourceNS:   f.SourceNS,
-			SourceType: f.SourceType,
-			SourceID:   f.SourceID,
-			SourceTime: f.SourceTime,
-			SourceFile: f.SourceFile,
-			TargetNS:   f.TargetNS,
-			TargetType: f.TargetType,
-			TargetID:   f.TargetID,
-			Paths:      f.Paths,
-			StripRoot:  f.StripRoot,
-			UPID:       upidTask(task),
-			Web:        true,
-		}, 10*time.Minute)
-		if !ok {
-			task.CloseErr(fmt.Errorf("workflow submit failed"))
-			return
-		}
-		writeRunResponse(w, upid)
+		runSnapshotTask(w, r, app, snapshotTaskSpec{
+			workerType: "compose",
+			datastore:  f.Datastore,
+			workflow:   jobs.WorkflowSnapshotCompose,
+			key:        key,
+			lockPrefix: snapshotComposeLockPrefix,
+			timeout:    snapshotLongTaskTimeout,
+			buildInput: func(upid string) any {
+				return jobs.SnapshotComposeInput{
+					Datastore:  f.Datastore,
+					SourceNS:   f.SourceNS,
+					SourceType: f.SourceType,
+					SourceID:   f.SourceID,
+					SourceTime: f.SourceTime,
+					SourceFile: f.SourceFile,
+					TargetNS:   f.TargetNS,
+					TargetType: f.TargetType,
+					TargetID:   f.TargetID,
+					Paths:      f.Paths,
+					StripRoot:  f.StripRoot,
+					UPID:       upid,
+					Web:        true,
+				}
+			},
+		})
 	}
 }

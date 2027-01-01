@@ -169,6 +169,36 @@ func submitSnapshotWorkflow(w http.ResponseWriter, r *http.Request, app *applica
 	return upid, true
 }
 
+const (
+	snapshotMountLockPrefix   = "snapshot-mount:"
+	snapshotComposeLockPrefix = "snapshot-compose:"
+	snapshotLongTaskTimeout   = 10 * time.Minute
+)
+
+type snapshotTaskSpec struct {
+	workerType string
+	datastore  string
+	workflow   string
+	key        string
+	lockPrefix string
+	timeout    time.Duration
+	buildInput func(upid string) any
+}
+
+func runSnapshotTask(w http.ResponseWriter, r *http.Request, app *application.Runtime, spec snapshotTaskSpec) {
+	task, err := newTask(spec.workerType, spec.datastore, spec.key)
+	if err != nil {
+		respond.WriteErrorResponse(w, err)
+		return
+	}
+	upid, ok := submitSnapshotWorkflow(w, r, app, spec.workflow, spec.key, spec.lockPrefix+spec.key, spec.buildInput(upidTask(task)), spec.timeout)
+	if !ok {
+		task.CloseErr(fmt.Errorf("workflow submit failed"))
+		return
+	}
+	writeRunResponse(w, upid)
+}
+
 func ExtJsMountHandler(app *application.Runtime) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
@@ -194,32 +224,31 @@ func ExtJsMountHandler(app *application.Runtime) http.HandlerFunc {
 			return
 		}
 		key := snapshotmount.Key(f.Datastore, f.Namespace, f.BackupType, f.BackupID, safeTime)
-
-		task, err := newTask("mount", f.Datastore, key)
-		if err != nil {
-			respond.WriteErrorResponse(w, err)
-			return
-		}
-		upid, ok := submitSnapshotWorkflow(w, r, app, jobs.WorkflowSnapshotMount, key, "snapshot-mount:"+key, jobs.SnapshotMountInput{
-			Datastore:  f.Datastore,
-			Namespace:  f.Namespace,
-			BackupType: f.BackupType,
-			BackupID:   f.BackupID,
-			BackupTime: f.BackupTime,
-			FileName:   f.FileName,
-			Mode:       f.Mode,
-			Backend:    f.Backend,
-			Outpost:    f.Outpost,
-			ShareName:  f.ShareName,
-			MountPath:  f.MountPath,
-			UPID:       upidTask(task),
-			Web:        true,
-		}, time.Minute)
-		if !ok {
-			task.CloseErr(fmt.Errorf("workflow submit failed"))
-			return
-		}
-		writeRunResponse(w, upid)
+		runSnapshotTask(w, r, app, snapshotTaskSpec{
+			workerType: "mount",
+			datastore:  f.Datastore,
+			workflow:   jobs.WorkflowSnapshotMount,
+			key:        key,
+			lockPrefix: snapshotMountLockPrefix,
+			timeout:    time.Minute,
+			buildInput: func(upid string) any {
+				return jobs.SnapshotMountInput{
+					Datastore:  f.Datastore,
+					Namespace:  f.Namespace,
+					BackupType: f.BackupType,
+					BackupID:   f.BackupID,
+					BackupTime: f.BackupTime,
+					FileName:   f.FileName,
+					Mode:       f.Mode,
+					Backend:    f.Backend,
+					Outpost:    f.Outpost,
+					ShareName:  f.ShareName,
+					MountPath:  f.MountPath,
+					UPID:       upid,
+					Web:        true,
+				}
+			},
+		})
 	}
 }
 
@@ -261,19 +290,18 @@ func ExtJsInitHandler(app *application.Runtime) http.HandlerFunc {
 		}
 
 		key := snapshotmount.Key(in.Datastore, in.Namespace, in.BackupType, in.BackupID, "init")
-		task, err := newTask("init", in.Datastore, key)
-		if err != nil {
-			respond.WriteErrorResponse(w, err)
-			return
-		}
-		in.UPID = upidTask(task)
-
-		upid, ok := submitSnapshotWorkflow(w, r, app, jobs.WorkflowSnapshotInit, key, "snapshot-mount:"+key, in, time.Minute)
-		if !ok {
-			task.CloseErr(fmt.Errorf("workflow submit failed"))
-			return
-		}
-		writeRunResponse(w, upid)
+		runSnapshotTask(w, r, app, snapshotTaskSpec{
+			workerType: "init",
+			datastore:  in.Datastore,
+			workflow:   jobs.WorkflowSnapshotInit,
+			key:        key,
+			lockPrefix: snapshotMountLockPrefix,
+			timeout:    time.Minute,
+			buildInput: func(upid string) any {
+				in.UPID = upid
+				return in
+			},
+		})
 	}
 }
 
@@ -316,29 +344,28 @@ func ExtJsUnmountHandler(app *application.Runtime) http.HandlerFunc {
 			key = snapshotmount.Key(f.Datastore, f.Namespace, f.BackupType, f.BackupID, safeTime)
 		}
 
-		task, err := newTask("unmount", f.Datastore, key)
-		if err != nil {
-			respond.WriteErrorResponse(w, err)
-			return
-		}
-		lockKey := "snapshot-mount:" + key
-		upid, ok := submitSnapshotWorkflow(w, r, app, jobs.WorkflowSnapshotUnmount, key, lockKey, jobs.SnapshotUnmountInput{
-			Datastore:  f.Datastore,
-			Namespace:  f.Namespace,
-			BackupType: f.BackupType,
-			BackupID:   f.BackupID,
-			BackupTime: f.BackupTime,
-			FileName:   f.FileName,
-			MountPath:  f.MountPath,
-			Force:      f.Force,
-			UPID:       upidTask(task),
-			Web:        true,
-		}, time.Minute)
-		if !ok {
-			task.CloseErr(fmt.Errorf("workflow submit failed"))
-			return
-		}
-		writeRunResponse(w, upid)
+		runSnapshotTask(w, r, app, snapshotTaskSpec{
+			workerType: "unmount",
+			datastore:  f.Datastore,
+			workflow:   jobs.WorkflowSnapshotUnmount,
+			key:        key,
+			lockPrefix: snapshotMountLockPrefix,
+			timeout:    time.Minute,
+			buildInput: func(upid string) any {
+				return jobs.SnapshotUnmountInput{
+					Datastore:  f.Datastore,
+					Namespace:  f.Namespace,
+					BackupType: f.BackupType,
+					BackupID:   f.BackupID,
+					BackupTime: f.BackupTime,
+					FileName:   f.FileName,
+					MountPath:  f.MountPath,
+					Force:      f.Force,
+					UPID:       upid,
+					Web:        true,
+				}
+			},
+		})
 	}
 }
 
@@ -391,27 +418,26 @@ func ExtJsCommitHandler(app *application.Runtime) http.HandlerFunc {
 			return
 		}
 		key := session.ServiceKey
-
-		task, err := newTask("commit", session.Datastore, key)
-		if err != nil {
-			respond.WriteErrorResponse(w, err)
-			return
-		}
-		upid, ok := submitSnapshotWorkflow(w, r, app, jobs.WorkflowSnapshotCommit, key, "snapshot-mount:"+key, jobs.SnapshotCommitInput{
-			Datastore:  session.Datastore,
-			Namespace:  session.Namespace,
-			BackupType: session.BackupType,
-			BackupID:   session.BackupID,
-			BackupTime: session.BackupTime,
-			MountPath:  session.MountPoint,
-			UPID:       upidTask(task),
-			Web:        true,
-		}, 10*time.Minute)
-		if !ok {
-			task.CloseErr(fmt.Errorf("workflow submit failed"))
-			return
-		}
-		writeRunResponse(w, upid)
+		runSnapshotTask(w, r, app, snapshotTaskSpec{
+			workerType: "commit",
+			datastore:  session.Datastore,
+			workflow:   jobs.WorkflowSnapshotCommit,
+			key:        key,
+			lockPrefix: snapshotMountLockPrefix,
+			timeout:    snapshotLongTaskTimeout,
+			buildInput: func(upid string) any {
+				return jobs.SnapshotCommitInput{
+					Datastore:  session.Datastore,
+					Namespace:  session.Namespace,
+					BackupType: session.BackupType,
+					BackupID:   session.BackupID,
+					BackupTime: session.BackupTime,
+					MountPath:  session.MountPoint,
+					UPID:       upid,
+					Web:        true,
+				}
+			},
+		})
 	}
 }
 
