@@ -58,23 +58,33 @@ func FlattenBackup(b coredb.Backup) FlatBackup {
 		CurrentBytesTotal:  b.CurrentStats.CurrentBytesTotal,
 	}
 
-	if b.Target.Name != "" && (b.Target.VolumeTotalBytes > 0 || b.Target.VolumeUsedBytes > 0) {
-		fb.ExpectedSize = b.Target.VolumeUsedBytes
-		fb.TargetSizeHuman = HumanReadableBytes(b.Target.VolumeUsedBytes)
-	}
-
-	FillSpeedFields(&LiveStats{
-		FileCount:   int64(b.CurrentStats.CurrentFileCount),
-		FolderCount: int64(b.CurrentStats.CurrentFolderCount),
-		FilesSpeed:  b.CurrentStats.CurrentFilesSpeed,
-		BytesSpeed:  b.CurrentStats.CurrentBytesSpeed,
-		BytesTotal:  int64(b.CurrentStats.CurrentBytesTotal),
-	}, &fb.ReadSpeedHuman, &fb.ReadTotalHuman, &fb.ProcessingSpeedHuman)
-
-	fb.StatusParsed = ParseTaskStatus(b.History.LastRunState)
-	fb.JobStatus = ActiveJobs{}.Classify(b.ID, b.History, fb.StatusParsed)
+	fb.ExpectedSize, fb.TargetSizeHuman = flattenTargetSize(b.Target)
+	fillJobSpeedFields(b.CurrentStats, &fb.ReadSpeedHuman, &fb.ReadTotalHuman, &fb.ProcessingSpeedHuman)
+	fb.StatusParsed, fb.JobStatus = flattenJobStatus(b.ID, b.History)
 
 	return fb
+}
+
+func flattenTargetSize(target coredb.Target) (int, string) {
+	if target.Name == "" || (target.VolumeTotalBytes <= 0 && target.VolumeUsedBytes <= 0) {
+		return 0, ""
+	}
+	return target.VolumeUsedBytes, HumanReadableBytes(target.VolumeUsedBytes)
+}
+
+func fillJobSpeedFields(stats coredb.JobStats, readSpeedHuman, readTotalHuman, processingSpeedHuman *string) {
+	FillSpeedFields(&LiveStats{
+		FileCount:   int64(stats.CurrentFileCount),
+		FolderCount: int64(stats.CurrentFolderCount),
+		FilesSpeed:  stats.CurrentFilesSpeed,
+		BytesSpeed:  stats.CurrentBytesSpeed,
+		BytesTotal:  int64(stats.CurrentBytesTotal),
+	}, readSpeedHuman, readTotalHuman, processingSpeedHuman)
+}
+
+func flattenJobStatus(id string, history coredb.JobHistory) (ParsedTaskStatus, string) {
+	statusParsed := ParseTaskStatus(history.LastRunState)
+	return statusParsed, ActiveJobs{}.Classify(id, history, statusParsed)
 }
 
 // If staleDays > 0, sets Stale=true for jobs whose last-successful-endtime
@@ -148,21 +158,9 @@ func FlattenRestore(r coredb.Restore) FlatRestore {
 		CurrentBytesTotal:  r.CurrentStats.CurrentBytesTotal,
 	}
 
-	if r.DestTarget.Name != "" && (r.DestTarget.VolumeTotalBytes > 0 || r.DestTarget.VolumeUsedBytes > 0) {
-		fr.ExpectedSize = r.DestTarget.VolumeUsedBytes
-		fr.TargetSizeHuman = HumanReadableBytes(r.DestTarget.VolumeUsedBytes)
-	}
-
-	FillSpeedFields(&LiveStats{
-		FileCount:   int64(r.CurrentStats.CurrentFileCount),
-		FolderCount: int64(r.CurrentStats.CurrentFolderCount),
-		FilesSpeed:  r.CurrentStats.CurrentFilesSpeed,
-		BytesSpeed:  r.CurrentStats.CurrentBytesSpeed,
-		BytesTotal:  int64(r.CurrentStats.CurrentBytesTotal),
-	}, &fr.ReadSpeedHuman, &fr.ReadTotalHuman, &fr.ProcessingSpeedHuman)
-
-	fr.StatusParsed = ParseTaskStatus(r.History.LastRunState)
-	fr.JobStatus = ActiveJobs{}.Classify(r.ID, r.History, fr.StatusParsed)
+	fr.ExpectedSize, fr.TargetSizeHuman = flattenTargetSize(r.DestTarget)
+	fillJobSpeedFields(r.CurrentStats, &fr.ReadSpeedHuman, &fr.ReadTotalHuman, &fr.ProcessingSpeedHuman)
+	fr.StatusParsed, fr.JobStatus = flattenJobStatus(r.ID, r.History)
 
 	return fr
 }
@@ -221,8 +219,7 @@ func FlattenVerificationJob(vj coredb.VerificationJob) FlatVerificationJob {
 		})
 	}
 
-	fvj.StatusParsed = ParseTaskStatus(vj.History.LastRunState)
-	fvj.JobStatus = ActiveJobs{}.Classify(vj.ID, vj.History, fvj.StatusParsed)
+	fvj.StatusParsed, fvj.JobStatus = flattenJobStatus(vj.ID, vj.History)
 
 	return fvj
 }
@@ -414,17 +411,7 @@ func BuildTargetTree(targets []coredb.Target, statuses map[string]application.St
 	}
 
 	var rootChildren []TargetTreeNode
-
-	if len(localTargets) > 0 {
-		rootChildren = append(rootChildren, TargetTreeNode{
-			Text:      "Local Targets",
-			IconCls:   "fa fa-desktop",
-			IsGroup:   true,
-			GroupType: "local",
-			Expanded:  true,
-			Children:  localTargets,
-		})
-	}
+	rootChildren = appendTargetGroup(rootChildren, "Local Targets", "fa fa-desktop", "local", localTargets)
 
 	if len(agentGroups) > 0 {
 		var agentChildren []TargetTreeNode
@@ -436,56 +423,30 @@ func BuildTargetTree(targets []coredb.Target, statuses map[string]application.St
 		for _, name := range hostnames {
 			agentChildren = append(agentChildren, *agentGroups[name])
 		}
-		rootChildren = append(rootChildren, TargetTreeNode{
-			Text:      "Agent Targets",
-			IconCls:   "fa fa-sitemap",
-			IsGroup:   true,
-			GroupType: "agent-root",
-			Expanded:  true,
-			Children:  agentChildren,
-		})
+		rootChildren = appendTargetGroup(rootChildren, "Agent Targets", "fa fa-sitemap", "agent-root", agentChildren)
 	}
 
-	if len(s3Targets) > 0 {
-		rootChildren = append(rootChildren, TargetTreeNode{
-			Text:      "S3 Targets",
-			IconCls:   "fa fa-cloud",
-			IsGroup:   true,
-			GroupType: "s3",
-			Expanded:  true,
-			Children:  s3Targets,
-		})
-	}
-
-	if len(postgreSQLTargets) > 0 {
-		rootChildren = append(rootChildren, TargetTreeNode{
-			Text: "PostgreSQL Targets", IconCls: "fa fa-database", IsGroup: true,
-			GroupType: "postgresql", Expanded: true, Children: postgreSQLTargets,
-		})
-	}
-
-	if len(mysqlTargets) > 0 {
-		rootChildren = append(rootChildren, TargetTreeNode{
-			Text: "MySQL / MariaDB Targets", IconCls: "fa fa-database", IsGroup: true,
-			GroupType: "mysql", Expanded: true, Children: mysqlTargets,
-		})
-	}
-
-	if len(ldapTargets) > 0 {
-		rootChildren = append(rootChildren, TargetTreeNode{
-			Text: "LDAP / Active Directory Targets", IconCls: "fa fa-sitemap", IsGroup: true,
-			GroupType: "ldap", Expanded: true, Children: ldapTargets,
-		})
-	}
-
-	if len(dovecotTargets) > 0 {
-		rootChildren = append(rootChildren, TargetTreeNode{
-			Text: "Dovecot Targets", IconCls: "fa fa-envelope", IsGroup: true,
-			GroupType: "dovecot", Expanded: true, Children: dovecotTargets,
-		})
-	}
+	rootChildren = appendTargetGroup(rootChildren, "S3 Targets", "fa fa-cloud", "s3", s3Targets)
+	rootChildren = appendTargetGroup(rootChildren, "PostgreSQL Targets", "fa fa-database", "postgresql", postgreSQLTargets)
+	rootChildren = appendTargetGroup(rootChildren, "MySQL / MariaDB Targets", "fa fa-database", "mysql", mysqlTargets)
+	rootChildren = appendTargetGroup(rootChildren, "LDAP / Active Directory Targets", "fa fa-sitemap", "ldap", ldapTargets)
+	rootChildren = appendTargetGroup(rootChildren, "Dovecot Targets", "fa fa-envelope", "dovecot", dovecotTargets)
 
 	return rootChildren
+}
+
+func appendTargetGroup(root []TargetTreeNode, text, iconCls, groupType string, children []TargetTreeNode) []TargetTreeNode {
+	if len(children) == 0 {
+		return root
+	}
+	return append(root, TargetTreeNode{
+		Text:      text,
+		IconCls:   iconCls,
+		IsGroup:   true,
+		GroupType: groupType,
+		Expanded:  true,
+		Children:  children,
+	})
 }
 
 func renderFileStatusHuman(status string) string {
