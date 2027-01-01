@@ -40,23 +40,16 @@ type waitResult struct {
 // Register keeps workflow version 1 available for existing executions and
 // registers database-aware version 2 for new executions.
 func Register(engine *jobs.Engine, app *application.Runtime) error {
-	register := func(version string, databaseAware bool) error {
-		return engine.RegisterVersion(jobs.WorkflowBackup, version, func(w *jobs.WorkflowContext) error {
-			var input jobs.BackupInput
-			if err := json.Unmarshal(w.Execution.Payload, &input); err != nil {
-				return jobs.NonRetryable(fmt.Errorf("decoding backup workflow input: %w", err))
-			}
-			job, err := app.CoreDB.GetBackup(w.Execution.DefinitionID)
-			if err != nil {
-				return jobs.NonRetryable(fmt.Errorf("getting backup workflow definition: %w", err))
-			}
+	return jobs.RegisterDatabaseAwareVersions(
+		engine,
+		jobs.WorkflowBackup,
+		func(id string) (coredb.Backup, error) {
+			return app.CoreDB.GetBackup(id)
+		},
+		func(w *jobs.WorkflowContext, job coredb.Backup, input jobs.BackupInput, databaseAware bool) error {
 			return runWorkflow(w, app, job, input, databaseAware)
-		})
-	}
-	if err := register("1", false); err != nil {
-		return err
-	}
-	return register("2", true)
+		},
+	)
 }
 
 func runWorkflow(w *jobs.WorkflowContext, app *application.Runtime, job coredb.Backup, input jobs.BackupInput, databaseAware bool) error {

@@ -606,35 +606,6 @@ func TestDatabase_ClaimsResourceOnce(t *testing.T) {
 	}
 }
 
-func TestDatabase_ResourceLockHolderNamesBlocker(t *testing.T) {
-	ctx := context.Background()
-	_, db := newTestEngine(t)
-	first := testWorkflowSubmit("test.lock", "first")
-	first.Resources = []string{"target:test"}
-	if _, _, err := db.Submit(ctx, first); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.ResourceLockHolder(ctx, "target:test"); !errors.Is(err, jobdb.ErrNotFound) {
-		t.Fatalf("holder before claim = %v, want ErrNotFound", err)
-	}
-	now := time.Now()
-	if _, ok, err := db.Claim(ctx, "worker-a", now, now.Add(3*time.Second)); err != nil {
-		t.Fatal(err)
-	} else if !ok {
-		t.Fatal("first execution was not claimed")
-	}
-	holder, err := db.ResourceLockHolder(ctx, "target:test")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if holder.ID != first.ID || holder.DefinitionID != first.DefinitionID {
-		t.Fatalf("holder = %q/%q, want %q/%q", holder.ID, holder.DefinitionID, first.ID, first.DefinitionID)
-	}
-	if _, err := db.ResourceLockHolder(ctx, "target:other"); !errors.Is(err, jobdb.ErrNotFound) {
-		t.Fatalf("unrelated resource holder = %v, want ErrNotFound", err)
-	}
-}
-
 func newTestEngine(t *testing.T) (*Engine, *jobdb.Store) {
 	t.Helper()
 	db, err := jobdb.Open(t.Context(), filepath.Join(t.TempDir(), "jobs.db"))
@@ -797,5 +768,153 @@ func TestUpdateJobHistoryWritesWithCanceledContext(t *testing.T) {
 	}
 	if gotHistory.LastRunUpid != upid {
 		t.Fatalf("LastRunUpid = %q, want %q", gotHistory.LastRunUpid, upid)
+	}
+}
+
+func TestRegisterDatabaseAwareVersions_RegistersV1AndV2(t *testing.T) {
+	engine, _ := newTestEngine(t)
+
+	type sampleDef struct {
+		Name string
+	}
+	type sampleInput struct {
+		SkipCheck bool `json:"skip_check"`
+	}
+
+	var gotDef sampleDef
+	var gotInput sampleInput
+	var gotDatabaseAware bool
+
+	err := RegisterDatabaseAwareVersions(
+		engine,
+		"sample",
+		func(id string) (sampleDef, error) {
+			return sampleDef{Name: id}, nil
+		},
+		func(_ *WorkflowContext, def sampleDef, input sampleInput, databaseAware bool) error {
+			gotDef = def
+			gotInput = input
+			gotDatabaseAware = databaseAware
+			return nil
+		},
+	)
+	if err != nil {
+		t.Fatalf("RegisterDatabaseAwareVersions returned %v, want nil", err)
+	}
+
+	v1 := engine.runners["sample"]["1"]
+	if v1 == nil {
+		t.Fatal("version 1 runner was not registered")
+	}
+	v2 := engine.runners["sample"]["2"]
+	if v2 == nil {
+		t.Fatal("version 2 runner was not registered")
+	}
+	if engine.current["sample"] != "2" {
+		t.Fatalf("current version = %q, want %q", engine.current["sample"], "2")
+	}
+
+	wctx := &WorkflowContext{
+		Context: t.Context(),
+		Execution: jobdb.Execution{
+			DefinitionID: "job-1",
+			Payload:      json.RawMessage(`{"skip_check":true}`),
+		},
+	}
+
+	if err := v1(wctx); err != nil {
+		t.Fatalf("version 1 runner returned %v, want nil", err)
+	}
+	if gotDatabaseAware {
+		t.Fatal("version 1 passed databaseAware=true, want false")
+	}
+	if gotDef.Name != "job-1" || !gotInput.SkipCheck {
+		t.Fatalf("version 1 got def=%+v input=%+v, want Name=job-1 SkipCheck=true", gotDef, gotInput)
+	}
+
+	if err := v2(wctx); err != nil {
+		t.Fatalf("version 2 runner returned %v, want nil", err)
+	}
+	if !gotDatabaseAware {
+		t.Fatal("version 2 passed databaseAware=false, want true")
+	}
+}
+
+func TestRegisterDatabaseAwareVersions_InvalidPayloadIsNonRetryable(t *testing.T) {
+	engine, _ := newTestEngine(t)
+
+	err := RegisterDatabaseAwareVersions(
+		engine,
+		"sample",
+		func(id string) (string, error) {
+			return id, nil
+		},
+		func(_ *WorkflowContext, _ string, _ BackupInput, _ bool) error {
+			return nil
+		},
+	)
+	if err != nil {
+		t.Fatalf("RegisterDatabaseAwareVersions returned %v, want nil", err)
+	}
+
+	runErr := engine.runners["sample"]["2"](&WorkflowContext{
+		Context: t.Context(),
+		Execution: jobdb.Execution{
+			DefinitionID: "job-1",
+			Payload:      json.RawMessage(`{invalid`),
+		},
+	})
+	if runErr == nil {
+		t.Fatal("runner returned nil for invalid JSON payload, want non-retryable error")
+	}
+	if _, ok := errors.AsType[nonRetryableError](runErr); !ok {
+		t.Fatalf("error %T is retryable, want nonRetryableError", runErr)
+	}
+	if _, ok := errors.AsType[*json.SyntaxError](runErr); !ok {
+		t.Fatalf("error = %v, want wrapped *json.SyntaxError", runErr)
+	}
+	const wantPrefix = "decoding sample workflow input:"
+	if !strings.HasPrefix(runErr.Error(), wantPrefix) {
+		t.Fatalf("error = %q, want prefix %q", runErr.Error(), wantPrefix)
+	}
+}
+
+func TestRegisterDatabaseAwareVersions_LoadErrorIsNonRetryable(t *testing.T) {
+	engine, _ := newTestEngine(t)
+	loadErr := errors.New("definition missing")
+
+	err := RegisterDatabaseAwareVersions(
+		engine,
+		"sample",
+		func(string) (string, error) {
+			return "", loadErr
+		},
+		func(_ *WorkflowContext, _ string, _ BackupInput, _ bool) error {
+			return nil
+		},
+	)
+	if err != nil {
+		t.Fatalf("RegisterDatabaseAwareVersions returned %v, want nil", err)
+	}
+
+	runErr := engine.runners["sample"]["1"](&WorkflowContext{
+		Context: t.Context(),
+		Execution: jobdb.Execution{
+			DefinitionID: "missing-job",
+			Payload:      json.RawMessage(`{}`),
+		},
+	})
+	if runErr == nil {
+		t.Fatal("runner returned nil for load error, want non-retryable error")
+	}
+	if _, ok := errors.AsType[nonRetryableError](runErr); !ok {
+		t.Fatalf("error %T is retryable, want nonRetryableError", runErr)
+	}
+	if !errors.Is(runErr, loadErr) {
+		t.Fatalf("error = %v, want wrapped %v", runErr, loadErr)
+	}
+	const wantPrefix = "getting sample workflow definition:"
+	if !strings.HasPrefix(runErr.Error(), wantPrefix) {
+		t.Fatalf("error = %q, want prefix %q", runErr.Error(), wantPrefix)
 	}
 }

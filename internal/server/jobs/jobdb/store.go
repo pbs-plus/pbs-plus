@@ -336,20 +336,6 @@ func (d *Store) ExecutionUPID(ctx context.Context, executionID string) (string, 
 	return "", nil
 }
 
-func (d *Store) ResourceLockHolder(ctx context.Context, resourceKey string) (Execution, error) {
-	id, err := d.read.GetResourceLockHolder(ctx, jobquery.GetResourceLockHolderParams{
-		ResourceKey: resourceKey,
-		LeaseUntil:  time.Now().Unix(),
-	})
-	if errors.Is(err, sql.ErrNoRows) {
-		return Execution{}, ErrNotFound
-	}
-	if err != nil {
-		return Execution{}, fmt.Errorf("getting resource lock holder: %w", err)
-	}
-	return d.GetExecution(ctx, id)
-}
-
 func (d *Store) ActiveDefinitionIDs(ctx context.Context, kind string) (map[string]bool, error) {
 	ids, err := d.read.ListActiveDefinitionIDs(ctx, kind)
 	if err != nil {

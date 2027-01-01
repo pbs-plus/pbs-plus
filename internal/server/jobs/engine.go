@@ -170,6 +170,31 @@ func (e *Engine) RegisterVersion(kind, version string, workflow Workflow) error 
 	return nil
 }
 
+func RegisterDatabaseAwareVersions[TDef, TInput any](
+	engine *Engine,
+	kind string,
+	load func(string) (TDef, error),
+	run func(*WorkflowContext, TDef, TInput, bool) error,
+) error {
+	register := func(version string, databaseAware bool) error {
+		return engine.RegisterVersion(kind, version, func(w *WorkflowContext) error {
+			var input TInput
+			if err := json.Unmarshal(w.Execution.Payload, &input); err != nil {
+				return NonRetryable(fmt.Errorf("decoding %s workflow input: %w", kind, err))
+			}
+			def, err := load(w.Execution.DefinitionID)
+			if err != nil {
+				return NonRetryable(fmt.Errorf("getting %s workflow definition: %w", kind, err))
+			}
+			return run(w, def, input, databaseAware)
+		})
+	}
+	if err := register("1", false); err != nil {
+		return err
+	}
+	return register("2", true)
+}
+
 func (e *Engine) Start(ctx context.Context) error {
 	e.runnersMu.Lock()
 	defer e.runnersMu.Unlock()
@@ -335,10 +360,6 @@ func (e *Engine) ActiveDefinitions(ctx context.Context, kind string) (map[string
 
 func (e *Engine) ActiveExecution(ctx context.Context, kind, definitionID string) (jobdb.Execution, error) {
 	return e.db.GetActiveExecution(ctx, kind, definitionID)
-}
-
-func (e *Engine) ResourceHolder(ctx context.Context, resourceKey string) (jobdb.Execution, error) {
-	return e.db.ResourceLockHolder(ctx, resourceKey)
 }
 
 func (e *Engine) Events(ctx context.Context, id string) ([]jobdb.Event, error) {
