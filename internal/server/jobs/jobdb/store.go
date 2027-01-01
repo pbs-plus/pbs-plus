@@ -115,11 +115,11 @@ type Store struct {
 
 // Open opens (creating if needed) the engine database at path and
 // applies migrations. Empty path falls back to DefaultPath.
-func Open(path string) (*Store, error) {
+func Open(ctx context.Context, path string) (*Store, error) {
 	if path == "" {
 		path = DefaultPath
 	}
-	db, err := sqldb.Open(path, migrations, "migrations")
+	db, err := sqldb.Open(ctx, path, migrations, "migrations")
 	if err != nil {
 		return nil, err
 	}
@@ -152,10 +152,13 @@ func (d *Store) Submit(ctx context.Context, req SubmitRequest) (Execution, bool,
 			RetryMaxSeconds:     int64(req.RetryMaxDelay / time.Second),
 			RunAt:               req.RunAt.Unix(),
 			CreatedAt:           time.Now().Unix(),
-			ParentExecutionID:   nullString(req.ParentExecutionID),
+			ParentExecutionID:   sqldb.NullString(req.ParentExecutionID),
 			WorkflowVersion:     req.WorkflowVersion,
 		})
 		if err != nil {
+			if !sqldb.IsUniqueConstraint(err) {
+				return fmt.Errorf("creating execution: %w", err)
+			}
 			row, getErr := q.GetExecutionByDedupeKey(ctx, req.DedupeKey)
 			if getErr != nil {
 				return fmt.Errorf("creating execution: %w", err)
@@ -220,7 +223,7 @@ func (d *Store) GetExecutionByDedupeKey(ctx context.Context, dedupeKey string) (
 	return executionFromRow(row), nil
 }
 
-func (d *Store) ListExecutions(ctx context.Context, filter ListExecutionsFilter) ([]Execution, error) {
+func (d *Store) ListExecutions(ctx context.Context, filter ListExecutionsFilter) (executions []Execution, retErr error) {
 	limit := filter.Limit
 	if limit <= 0 {
 		limit = 50
@@ -264,9 +267,13 @@ func (d *Store) ListExecutions(ctx context.Context, filter ListExecutionsFilter)
 	if err != nil {
 		return nil, fmt.Errorf("listing executions: %w", err)
 	}
-	defer rows.Close()
+	defer func() {
+		if closeErr := rows.Close(); closeErr != nil {
+			retErr = errors.Join(retErr, fmt.Errorf("closing execution rows: %w", closeErr))
+		}
+	}()
 
-	executions := make([]Execution, 0)
+	executions = make([]Execution, 0)
 	for rows.Next() {
 		var row jobquery.JobExecution
 		if err := rows.Scan(
@@ -318,26 +325,15 @@ func (d *Store) ExecutionUPID(ctx context.Context, executionID string) (string, 
 			var res struct {
 				UPID string `json:"upid"`
 			}
-			if err := json.Unmarshal([]byte(act.Result.String), &res); err == nil && res.UPID != "" {
+			if err := json.Unmarshal([]byte(act.Result.String), &res); err != nil {
+				return "", fmt.Errorf("unmarshaling activity %s result: %w", activityName, err)
+			}
+			if res.UPID != "" {
 				return res.UPID, nil
 			}
 		}
 	}
 	return "", nil
-}
-
-func (d *Store) ResourceLockHolder(ctx context.Context, resourceKey string) (Execution, error) {
-	id, err := d.read.GetResourceLockHolder(ctx, jobquery.GetResourceLockHolderParams{
-		ResourceKey: resourceKey,
-		LeaseUntil:  time.Now().Unix(),
-	})
-	if errors.Is(err, sql.ErrNoRows) {
-		return Execution{}, ErrNotFound
-	}
-	if err != nil {
-		return Execution{}, fmt.Errorf("getting resource lock holder: %w", err)
-	}
-	return d.GetExecution(ctx, id)
 }
 
 func (d *Store) ActiveDefinitionIDs(ctx context.Context, kind string) (map[string]bool, error) {
@@ -378,15 +374,15 @@ func (d *Store) Claim(ctx context.Context, owner string, now, leaseUntil time.Ti
 	ok := false
 	err := d.RunInTransaction(ctx, func(tx *sqldb.Tx) error {
 		q := d.write.WithTx(tx.Tx)
-		canceledIDs, err := q.ListExpiredCanceledExecutionIDs(ctx, nullInt64(now.Unix()))
+		canceledIDs, err := q.ListExpiredCanceledExecutionIDs(ctx, sqldb.NullInt64(now.Unix()))
 		if err != nil {
 			return fmt.Errorf("listing expired canceled executions: %w", err)
 		}
 		for _, id := range canceledIDs {
 			updated, err := q.CancelExpiredExecution(ctx, jobquery.CancelExpiredExecutionParams{
-				FinishedAt: nullInt64(now.Unix()),
+				FinishedAt: sqldb.NullInt64(now.Unix()),
 				ID:         id,
-				LeaseUntil: nullInt64(now.Unix()),
+				LeaseUntil: sqldb.NullInt64(now.Unix()),
 			})
 			if err != nil {
 				return fmt.Errorf("recovering canceled execution: %w", err)
@@ -403,7 +399,7 @@ func (d *Store) Claim(ctx context.Context, owner string, now, leaseUntil time.Ti
 		}
 		recoveredIDs, err := q.RequeueExpiredExecutions(ctx, jobquery.RequeueExpiredExecutionsParams{
 			RunAt:      now.Unix(),
-			LeaseUntil: nullInt64(now.Unix()),
+			LeaseUntil: sqldb.NullInt64(now.Unix()),
 		})
 		if err != nil {
 			return fmt.Errorf("recovering expired executions: %w", err)
@@ -453,9 +449,9 @@ func (d *Store) Claim(ctx context.Context, owner string, now, leaseUntil time.Ti
 				continue
 			}
 			updated, err := q.ClaimExecution(ctx, jobquery.ClaimExecutionParams{
-				LeaseOwner: nullString(owner),
-				LeaseUntil: nullInt64(leaseUntil.Unix()),
-				StartedAt:  nullInt64(now.Unix()),
+				LeaseOwner: sqldb.NullString(owner),
+				LeaseUntil: sqldb.NullInt64(leaseUntil.Unix()),
+				StartedAt:  sqldb.NullInt64(now.Unix()),
 				ID:         id,
 				RunAt:      now.Unix(),
 			})
@@ -491,9 +487,9 @@ func (d *Store) RenewLease(ctx context.Context, id, owner string, attempt int, l
 	return d.RunInTransaction(ctx, func(tx *sqldb.Tx) error {
 		q := d.write.WithTx(tx.Tx)
 		updated, err := q.RenewExecutionLease(ctx, jobquery.RenewExecutionLeaseParams{
-			LeaseUntil: nullInt64(leaseUntil.Unix()),
+			LeaseUntil: sqldb.NullInt64(leaseUntil.Unix()),
 			ID:         id,
-			LeaseOwner: nullString(owner),
+			LeaseOwner: sqldb.NullString(owner),
 			Attempt:    int64(attempt),
 		})
 		if err != nil {
@@ -531,7 +527,7 @@ func (d *Store) Cancel(ctx context.Context, id string, now time.Time) (Execution
 		}
 		if row.State == StatePending {
 			if _, err := q.CancelPendingExecution(ctx, jobquery.CancelPendingExecutionParams{
-				FinishedAt: nullInt64(now.Unix()),
+				FinishedAt: sqldb.NullInt64(now.Unix()),
 				ID:         id,
 			}); err != nil {
 				return fmt.Errorf("canceling pending execution: %w", err)
@@ -570,15 +566,15 @@ func (d *Store) Finish(ctx context.Context, id, owner string, attempt int, state
 		q := d.write.WithTx(tx.Tx)
 		finishedAt := sql.NullInt64{}
 		if state != StatePending {
-			finishedAt = nullInt64(time.Now().Unix())
+			finishedAt = sqldb.NullInt64(time.Now().Unix())
 		}
 		updated, err := q.FinishExecution(ctx, jobquery.FinishExecutionParams{
 			State:      state,
 			RunAt:      runAt.Unix(),
-			LastError:  nullString(lastError),
+			LastError:  sqldb.NullString(lastError),
 			FinishedAt: finishedAt,
 			ID:         id,
-			LeaseOwner: nullString(owner),
+			LeaseOwner: sqldb.NullString(owner),
 			Attempt:    int64(attempt),
 		})
 		if err != nil {
@@ -617,7 +613,7 @@ func (d *Store) StartActivity(ctx context.Context, executionID, owner string, at
 		if err != nil {
 			return fmt.Errorf("getting workflow execution: %w", err)
 		}
-		if execution.State != StateRunning || fromNullString(execution.LeaseOwner) != owner || execution.Attempt != int64(attempt) || fromNullTime(execution.LeaseUntil).Before(now) {
+		if execution.State != StateRunning || sqldb.FromNullString(execution.LeaseOwner) != owner || execution.Attempt != int64(attempt) || sqldb.FromNullTime(execution.LeaseUntil).Before(now) {
 			return ErrNotFound
 		}
 		row, err := q.GetActivity(ctx, jobquery.GetActivityParams{ExecutionID: executionID, Name: name})
@@ -661,12 +657,12 @@ func (d *Store) StartActivity(ctx context.Context, executionID, owner string, at
 			return nil
 		}
 		updated, err := q.StartActivity(ctx, jobquery.StartActivityParams{
-			StartedAt:   nullInt64(now.Unix()),
+			StartedAt:   sqldb.NullInt64(now.Unix()),
 			ExecutionID: executionID,
 			Name:        name,
-			LeaseOwner:  nullString(owner),
+			LeaseOwner:  sqldb.NullString(owner),
 			Attempt:     int64(attempt),
-			LeaseUntil:  nullInt64(now.Unix()),
+			LeaseUntil:  sqldb.NullInt64(now.Unix()),
 		})
 		if err != nil {
 			return fmt.Errorf("starting activity: %w", err)
@@ -694,10 +690,10 @@ func (d *Store) CheckpointActivity(ctx context.Context, executionID, owner strin
 	return d.RunInTransaction(ctx, func(tx *sqldb.Tx) error {
 		q := d.write.WithTx(tx.Tx)
 		updated, err := q.CheckpointActivity(ctx, jobquery.CheckpointActivityParams{
-			Checkpoint:  nullString(string(checkpoint)),
+			Checkpoint:  sqldb.NullString(string(checkpoint)),
 			ExecutionID: executionID,
 			Name:        name,
-			LeaseOwner:  nullString(owner),
+			LeaseOwner:  sqldb.NullString(owner),
 			Attempt:     int64(attempt),
 		})
 		if err != nil {
@@ -714,13 +710,13 @@ func (d *Store) CompleteActivity(ctx context.Context, executionID, owner string,
 	return d.RunInTransaction(ctx, func(tx *sqldb.Tx) error {
 		q := d.write.WithTx(tx.Tx)
 		updated, err := q.CompleteActivity(ctx, jobquery.CompleteActivityParams{
-			Result:      nullString(string(result)),
-			CompletedAt: nullInt64(now.Unix()),
+			Result:      sqldb.NullString(string(result)),
+			CompletedAt: sqldb.NullInt64(now.Unix()),
 			ExecutionID: executionID,
 			Name:        name,
-			LeaseOwner:  nullString(owner),
+			LeaseOwner:  sqldb.NullString(owner),
 			Attempt:     int64(attempt),
-			LeaseUntil:  nullInt64(now.Unix()),
+			LeaseUntil:  sqldb.NullInt64(now.Unix()),
 		})
 		if err != nil {
 			return fmt.Errorf("completing activity: %w", err)
@@ -736,10 +732,10 @@ func (d *Store) FailActivity(ctx context.Context, executionID, owner string, att
 	return d.RunInTransaction(ctx, func(tx *sqldb.Tx) error {
 		q := d.write.WithTx(tx.Tx)
 		updated, err := q.FailActivity(ctx, jobquery.FailActivityParams{
-			LastError:   nullString(lastError),
+			LastError:   sqldb.NullString(lastError),
 			ExecutionID: executionID,
 			Name:        name,
-			LeaseOwner:  nullString(owner),
+			LeaseOwner:  sqldb.NullString(owner),
 			Attempt:     int64(attempt),
 		})
 		if err != nil {
@@ -761,7 +757,7 @@ func (d *Store) InvalidateActivity(ctx context.Context, executionID, owner strin
 		updated, err := q.InvalidateActivity(ctx, jobquery.InvalidateActivityParams{
 			ExecutionID: executionID,
 			Name:        name,
-			LeaseOwner:  nullString(owner),
+			LeaseOwner:  sqldb.NullString(owner),
 			Attempt:     int64(attempt),
 		})
 		if err != nil {
@@ -784,7 +780,7 @@ func (d *Store) EnsureReplayComplete(ctx context.Context, executionID, owner str
 		if err != nil {
 			return fmt.Errorf("getting workflow execution: %w", err)
 		}
-		if row.State != StateRunning || fromNullString(row.LeaseOwner) != owner || row.Attempt != int64(attempt) || fromNullTime(row.LeaseUntil).Before(time.Now()) {
+		if row.State != StateRunning || sqldb.FromNullString(row.LeaseOwner) != owner || row.Attempt != int64(attempt) || sqldb.FromNullTime(row.LeaseUntil).Before(time.Now()) {
 			return ErrNotFound
 		}
 		remaining, err := q.CountActivitiesAfterPosition(ctx, jobquery.CountActivitiesAfterPositionParams{
@@ -887,14 +883,14 @@ func executionFromRow(row jobquery.JobExecution) Execution {
 		RetryInitialDelay: time.Duration(row.RetryInitialSeconds) * time.Second,
 		RetryMaxDelay:     time.Duration(row.RetryMaxSeconds) * time.Second,
 		RunAt:             time.Unix(row.RunAt, 0),
-		LeaseOwner:        fromNullString(row.LeaseOwner),
-		LeaseUntil:        fromNullTime(row.LeaseUntil),
+		LeaseOwner:        sqldb.FromNullString(row.LeaseOwner),
+		LeaseUntil:        sqldb.FromNullTime(row.LeaseUntil),
 		CancelRequested:   row.CancelRequested != 0,
-		LastError:         fromNullString(row.LastError),
-		ParentExecutionID: fromNullString(row.ParentExecutionID),
+		LastError:         sqldb.FromNullString(row.LastError),
+		ParentExecutionID: sqldb.FromNullString(row.ParentExecutionID),
 		CreatedAt:         time.Unix(row.CreatedAt, 0),
-		StartedAt:         fromNullTime(row.StartedAt),
-		FinishedAt:        fromNullTime(row.FinishedAt),
+		StartedAt:         sqldb.FromNullTime(row.StartedAt),
+		FinishedAt:        sqldb.FromNullTime(row.FinishedAt),
 	}
 }
 
@@ -908,9 +904,9 @@ func activityFromRow(row jobquery.JobExecutionActivity) Activity {
 		Attempt:     int(row.Attempt),
 		Result:      nullBytes(row.Result),
 		Checkpoint:  nullBytes(row.Checkpoint),
-		LastError:   fromNullString(row.LastError),
+		LastError:   sqldb.FromNullString(row.LastError),
 		CreatedAt:   time.Unix(row.CreatedAt, 0),
-		StartedAt:   fromNullTime(row.StartedAt),
-		CompletedAt: fromNullTime(row.CompletedAt),
+		StartedAt:   sqldb.FromNullTime(row.StartedAt),
+		CompletedAt: sqldb.FromNullTime(row.CompletedAt),
 	}
 }

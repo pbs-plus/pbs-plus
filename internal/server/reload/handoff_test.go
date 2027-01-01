@@ -15,51 +15,52 @@ import (
 	"time"
 
 	"github.com/pbs-plus/pbs-plus/internal/arpc"
+	"github.com/pbs-plus/pbs-plus/internal/sockettest"
 	"golang.org/x/sys/unix"
 )
 
 func init() {
 	if os.Getenv("PBS_PLUS_RELOAD_TEST_HELPER") == "1" {
-		runReloadHelper()
+		os.Exit(runReloadHelper())
 	}
 }
 
-func runReloadHelper() {
+func runReloadHelper() int {
 	mode := os.Getenv("PBS_PLUS_RELOAD_HELPER_MODE")
 	switch mode {
 	case "fail":
-		os.Exit(42)
+		return 42
 	case "adopt":
 		inh, err := AdoptFromEnv()
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "helper AdoptFromEnv: %v\n", err)
-			os.Exit(2)
+			return 2
 		}
 		if !inh.IsReload() {
 			fmt.Fprintln(os.Stderr, "helper expected IsReload=true")
-			os.Exit(3)
+			return 3
 		}
 		if os.Getenv(envReloadFDs) != "" || os.Getenv(envReloadReadyFD) != "" || os.Getenv(envReloadParentPID) != "" {
 			fmt.Fprintln(os.Stderr, "helper expected reload env vars to be cleared")
-			os.Exit(4)
+			return 4
 		}
 
 		tcpLn := inh.TakeTCP(ListenerAPI)
 		if tcpLn == nil {
 			fmt.Fprintln(os.Stderr, "helper missing ListenerAPI")
-			os.Exit(5)
+			return 5
 		}
 		udpPC := inh.TakePacketConn(ListenerARPCQUIC)
 		if udpPC == nil {
 			fmt.Fprintln(os.Stderr, "helper missing ListenerARPCQUIC")
-			os.Exit(6)
+			return 6
 		}
 
 		// Verify quic-go accepts the adopted UDP PacketConn cleanly.
 		tr, err := arpc.NewQuicTransportFromPacketConn(udpPC, []byte("test-secret-key-for-quic-reset"))
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "helper NewQuicTransportFromPacketConn: %v\n", err)
-			os.Exit(7)
+			return 7
 		}
 		defer func() { _ = arpc.CloseQuicTransport(tr) }()
 
@@ -92,37 +93,41 @@ func runReloadHelper() {
 
 		if err := inh.NotifyReady(); err != nil {
 			fmt.Fprintf(os.Stderr, "helper NotifyReady: %v\n", err)
-			os.Exit(8)
+			return 8
 		}
 
 		// Serve briefly until parent signals or timeout, then exit cleanly.
 		time.Sleep(1500 * time.Millisecond)
 		_ = tcpLn.Close()
-		os.Exit(0)
+		return 0
 	case "nop_ready":
 		inh, err := AdoptFromEnv()
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "helper AdoptFromEnv: %v\n", err)
-			os.Exit(2)
+			return 2
 		}
 		inh.CloseUnused()
 		if err := inh.NotifyReady(); err != nil {
 			fmt.Fprintf(os.Stderr, "helper NotifyReady: %v\n", err)
-			os.Exit(8)
+			return 8
 		}
-		os.Exit(0)
+		return 0
 	default:
 		fmt.Fprintf(os.Stderr, "unknown helper mode %q\n", mode)
-		os.Exit(9)
+		return 9
 	}
 }
 
 func TestSpawnReplacementAndAdoptLiveTCPAndUDP(t *testing.T) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	var lc net.ListenConfig
+	ln, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	tcpLn := ln.(*net.TCPListener)
+	tcpLn, ok := ln.(*net.TCPListener)
+	if !ok {
+		t.Fatalf("expected *net.TCPListener, got %T", ln)
+	}
 	addr := tcpLn.Addr().String()
 
 	udpAddr, err := net.ResolveUDPAddr("udp", "127.0.0.1:0")
@@ -154,7 +159,8 @@ func TestSpawnReplacementAndAdoptLiveTCPAndUDP(t *testing.T) {
 		}
 	}()
 
-	longClient, err := net.Dial("tcp", addr)
+	var dialer net.Dialer
+	longClient, err := dialer.DialContext(t.Context(), "tcp", addr)
 	if err != nil {
 		_ = tcpLn.Close()
 		_ = udpConn.Close()
@@ -230,7 +236,7 @@ func TestSpawnReplacementAndAdoptLiveTCPAndUDP(t *testing.T) {
 	}
 
 	// New connections to addr must now be served by P2.
-	newClient, err := net.Dial("tcp", addr)
+	newClient, err := dialer.DialContext(t.Context(), "tcp", addr)
 	if err != nil {
 		t.Fatalf("dial P2 on handed-off address %s failed: %v", addr, err)
 	}
@@ -245,11 +251,15 @@ func TestSpawnReplacementAndAdoptLiveTCPAndUDP(t *testing.T) {
 }
 
 func TestSpawnReplacementRollbackOnEarlyExit(t *testing.T) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	var lc net.ListenConfig
+	ln, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	tcpLn := ln.(*net.TCPListener)
+	tcpLn, ok := ln.(*net.TCPListener)
+	if !ok {
+		t.Fatalf("expected *net.TCPListener, got %T", ln)
+	}
 	defer func() { _ = tcpLn.Close() }()
 
 	tcpFD, err := tcpLn.File()
@@ -282,8 +292,23 @@ func TestSpawnReplacementRollbackOnEarlyExit(t *testing.T) {
 	}
 }
 
+func waitReload(t *testing.T, sock string, wantPID int) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		pid, err := RequestReload(context.Background(), sock)
+		if err == nil && pid == wantPID {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("RequestReload: pid=%d err=%v, want pid=%d from the listening server", pid, err, wantPID)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 func TestControlServerRequestReloadAndInodeSafeCleanup(t *testing.T) {
-	sock := filepath.Join(t.TempDir(), "reload.sock")
+	sock := sockettest.Path(t, "r.sock")
 
 	ctx1, cancel1 := context.WithCancel(context.Background())
 	done1 := make(chan error, 1)
@@ -294,21 +319,7 @@ func TestControlServerRequestReloadAndInodeSafeCleanup(t *testing.T) {
 		})
 	}()
 
-	var pid int
-	var err error
-	for range 100 {
-		pid, err = RequestReload(context.Background(), sock)
-		if err == nil {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	if err != nil {
-		t.Fatalf("RequestReload failed: %v", err)
-	}
-	if pid != 43210 {
-		t.Fatalf("got pid %d, want 43210", pid)
-	}
+	waitReload(t, sock, 43210)
 	if err := <-done1; err != nil {
 		t.Fatalf("RunControlServer 1 error: %v", err)
 	}
@@ -321,12 +332,7 @@ func TestControlServerRequestReloadAndInodeSafeCleanup(t *testing.T) {
 			return 1, nil
 		})
 	}()
-	for range 100 {
-		if _, rerr := RequestReload(context.Background(), sock); rerr == nil {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	waitReload(t, sock, 1)
 
 	ctxB, cancelB := context.WithCancel(context.Background())
 	doneB := make(chan error, 1)
@@ -335,12 +341,7 @@ func TestControlServerRequestReloadAndInodeSafeCleanup(t *testing.T) {
 			return 2, nil
 		})
 	}()
-	for range 100 {
-		if got, rerr := RequestReload(context.Background(), sock); rerr == nil && got == 2 {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	waitReload(t, sock, 2)
 
 	cancelA()
 	if err := <-doneA; err != nil {
@@ -378,11 +379,15 @@ func TestCleanExecutablePathStripsDeletedSuffix(t *testing.T) {
 }
 
 func TestDupNonBlockPreservesNonBlockingAcceptAcrossSpawn(t *testing.T) {
-	rawLn, err := net.Listen("tcp", "127.0.0.1:0")
+	var lc net.ListenConfig
+	rawLn, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	tcpLn := rawLn.(*net.TCPListener)
+	tcpLn, ok := rawLn.(*net.TCPListener)
+	if !ok {
+		t.Fatalf("expected *net.TCPListener, got %T", rawLn)
+	}
 
 	stopAccept := make(chan struct{})
 	acceptDone := make(chan struct{})
@@ -400,7 +405,8 @@ func TestDupNonBlockPreservesNonBlockingAcceptAcrossSpawn(t *testing.T) {
 				_ = c.Close()
 				continue
 			}
-			if ne, ok := aerr.(net.Error); ok && ne.Timeout() {
+			var ne net.Error
+			if errors.As(aerr, &ne) && ne.Timeout() {
 				continue
 			}
 			return

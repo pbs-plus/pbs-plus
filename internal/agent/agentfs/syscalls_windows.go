@@ -3,6 +3,7 @@
 package agentfs
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -84,8 +85,7 @@ func getStatFS(driveLetter string) (fswire.StatFS, error) {
 
 func getAllocGranularity() int {
 	var si systemInfo
-	// this cannot fail
-	procGetSystemInfo.Call(uintptr(unsafe.Pointer(&si)))
+	_, _, _ = procGetSystemInfo.Call(uintptr(unsafe.Pointer(&si)))
 	return int(si.AllocationGranularity)
 }
 
@@ -123,7 +123,7 @@ func sparseSeekAllocatedRanges(h windows.Handle, start int64, whence int, fileSi
 	)
 
 	if err != nil && bytesReturned == 0 {
-		if err == windows.ERROR_INVALID_FUNCTION {
+		if errors.Is(err, windows.ERROR_INVALID_FUNCTION) {
 			if whence == SeekData {
 				return start, nil
 			}
@@ -132,18 +132,18 @@ func sparseSeekAllocatedRanges(h windows.Handle, start int64, whence int, fileSi
 		return 0, err
 	}
 
-	count := int(bytesReturned) / int(unsafe.Sizeof(out[0]))
-	if count == 0 {
+	count := min(int(bytesReturned)/int(unsafe.Sizeof(out[0])), len(out))
+	if count <= 0 {
 		if whence == SeekData {
 			return fileSize, windows.ERROR_NO_MORE_FILES
 		}
 		return fileSize, nil
 	}
+	out = out[:count]
 
 	switch whence {
 	case SeekData:
-		for i := range count {
-			r := out[i]
+		for _, r := range out {
 			if start < r.FileOffset {
 				return r.FileOffset, nil
 			}
@@ -158,19 +158,18 @@ func sparseSeekAllocatedRanges(h windows.Handle, start int64, whence int, fileSi
 			return start, nil
 		}
 		// If inside a range, hole begins at end of that range
-		for i := range count {
-			r := out[i]
+		for i, r := range out {
 			if start >= r.FileOffset && start < r.FileOffset+r.Length {
 				return r.FileOffset + r.Length, nil
 			}
-			if i+1 < count {
+			if i+1 < len(out) {
 				next := out[i+1]
 				if start >= r.FileOffset+r.Length && start < next.FileOffset {
 					return start, nil
 				}
 			}
 		}
-		last := out[count-1]
+		last := out[len(out)-1]
 		if start >= last.FileOffset+last.Length {
 			return start, nil
 		}

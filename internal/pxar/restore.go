@@ -49,7 +49,7 @@ func (st *restoreState) reportErr(ctx context.Context, op, path string, err erro
 // in a goroutine terminates the process, leaking temp files and losing queued
 // errors. Recovering here converts the panic into a reported error so Done
 // always fires and cleanup runs.
-func (st *restoreState) runJobRecovered(ctx context.Context, client *Client, job restoreJob) (err error) {
+func (st *restoreState) runJobRecovered(ctx context.Context, job restoreJob) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			err = fmt.Errorf("panic restoring %q: %v\n%s", job.dest, r, debug.Stack())
@@ -67,8 +67,16 @@ type restoreJob struct {
 	info    pxar.FileInfo
 }
 
+type restoreClient interface {
+	SendError(ctx context.Context, err error) error
+	ReadFileContentReader(ctx context.Context, contentStart, contentEnd, fileSize uint64) (io.ReadCloser, error)
+	ReadLink(ctx context.Context, entryStart, entryEnd uint64) ([]byte, error)
+	ListXAttrs(ctx context.Context, entryStart, entryEnd uint64) (map[string][]byte, error)
+	ReadDir(ctx context.Context, entryEnd uint64) ([]pxar.FileInfo, error)
+}
+
 type restoreState struct {
-	client         *Client
+	client         restoreClient
 	fsCap          filesystemCapabilities
 	noAttr         bool
 	hl             *hardlinkIndex
@@ -174,20 +182,27 @@ func RestoreWithOptions(ctx context.Context, client *Client, sources []string, o
 // cleanupStaleTemps removes leftover .pxar-restore-* temp files from a prior
 // crash, walking the destination root and deleting matches without aborting.
 func cleanupStaleTemps(root string) {
+	dirRoot, err := os.OpenRoot(root)
+	if err != nil {
+		log.Error(err, "")
+		return
+	}
+	defer func() { _ = dirRoot.Close() }()
+
 	if err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
-			return nil
+			return nil //nolint:nilerr
 		}
 		if d.IsDir() {
 			return nil
 		}
 		name := d.Name()
 		if strings.HasPrefix(name, ".pxar-restore-") {
-			if rmErr := os.Remove(path); rmErr != nil && !os.IsNotExist(rmErr) {
-				log.Warn("restore: could not remove stale temp file",
-
-					"error", rmErr.Error(), "path", path)
-
+			if relPath, relErr := filepath.Rel(root, path); relErr == nil {
+				if rmErr := dirRoot.Remove(relPath); rmErr != nil && !os.IsNotExist(rmErr) {
+					log.Warn("restore: could not remove stale temp file",
+						"error", rmErr.Error(), "path", path)
+				}
 			}
 		}
 		return nil
@@ -233,7 +248,7 @@ func restoreNormal(ctx context.Context, client *Client, sources []string, destDi
 			for job := range jobs {
 				func() {
 					defer wg.Done()
-					if err := st.runJobRecovered(workerCtx, client, job); err != nil {
+					if err := st.runJobRecovered(workerCtx, job); err != nil {
 						if serr := client.SendError(workerCtx, err); serr != nil {
 							log.Error(err, "", "sendErr", serr.Error(), "restore", "error-report-failed")
 
@@ -351,7 +366,7 @@ func processJob(ctx context.Context, st *restoreState, job restoreJob) error {
 		if target, ok := st.hl.tryResolveNow(job); ok {
 			if lerr := linkFile(target, job.dest); lerr != nil {
 				if cerr := restoreFileContent(ctx, st, job); cerr != nil {
-					return fmt.Errorf("hardlink %q: link failed (%v) and fallback failed: %w", job.dest, lerr, cerr)
+					return fmt.Errorf("hardlink %q: link failed (%w) and fallback failed: %w", job.dest, lerr, cerr)
 				}
 			}
 		} else {
@@ -381,7 +396,7 @@ func restoreFile(ctx context.Context, st *restoreState, job restoreJob) error {
 		if st.noAttr {
 			return nil
 		}
-		f, err := os.OpenFile(job.dest, os.O_RDWR, 0666)
+		f, err := os.OpenFile(job.dest, os.O_RDWR, 0)
 		if err != nil {
 			return fmt.Errorf("open file %q: %w", job.dest, err)
 		}
@@ -412,7 +427,7 @@ func restoreFileContent(ctx context.Context, st *restoreState, job restoreJob) e
 	if st.noAttr {
 		return applyTempMode(job.dest, e.RawMode)
 	}
-	f, err := os.OpenFile(job.dest, os.O_RDWR, 0666)
+	f, err := os.OpenFile(job.dest, os.O_RDWR, 0)
 	if err != nil {
 		return fmt.Errorf("open restored file for metadata %q: %w", job.dest, err)
 	}
@@ -436,7 +451,7 @@ func streamToTemp(ctx context.Context, st *restoreState, job restoreJob) (tmpPat
 				log.Error(cerr, "")
 			}
 			if rmErr := os.Remove(tmpPath); rmErr != nil && !os.IsNotExist(rmErr) {
-				err = fmt.Errorf("%w (temp cleanup of %q failed: %v)", err, tmpPath, rmErr)
+				err = fmt.Errorf("%w (temp cleanup of %q failed: %w)", err, tmpPath, rmErr)
 			}
 			tmpPath = ""
 		}
@@ -473,7 +488,7 @@ func atomicSwap(tmpPath, dest string) (retErr error) {
 	defer func() {
 		if retErr != nil {
 			if rmErr := os.Remove(tmpPath); rmErr != nil && !os.IsNotExist(rmErr) {
-				retErr = fmt.Errorf("%w (temp cleanup of %q failed: %v)", retErr, tmpPath, rmErr)
+				retErr = fmt.Errorf("%w (temp cleanup of %q failed: %w)", retErr, tmpPath, rmErr)
 			}
 		}
 	}()
@@ -506,7 +521,7 @@ func copyFile(src, dst string) error {
 		}
 	}()
 
-	out, err := os.OpenFile(dst, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o666)
+	out, err := os.Create(dst)
 	if err != nil {
 		return err
 	}

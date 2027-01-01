@@ -2,6 +2,7 @@ package coredb
 
 import (
 	"cmp"
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -17,7 +18,7 @@ type taskEntry struct {
 	starttime int64
 }
 
-func jobTasks(baseDir, id string, limit int) []Tasks {
+func jobTasks(ctx context.Context, baseDir, id string, limit int) []Tasks {
 	logsPath := filepath.Join(baseDir, id)
 	logs, err := os.ReadDir(logsPath)
 	if err != nil {
@@ -49,11 +50,44 @@ func jobTasks(baseDir, id string, limit int) []Tasks {
 
 	tasks := make([]Tasks, 0, len(entries))
 	for _, e := range entries {
-		task, err := tasklog.GetTaskByUPID(e.upid)
+		task, err := tasklog.GetTaskByUPID(ctx, e.upid)
 		if err != nil {
 			continue
 		}
 		tasks = append(tasks, Tasks{UPID: task.UPID, Starttime: e.starttime, Endtime: task.EndTime, Status: task.ExitStatus})
 	}
 	return tasks
+}
+
+func linkJobLog(basePath, op, jobID, upid string) {
+	logsPath := filepath.Join(basePath, jobID)
+	if err := os.MkdirAll(logsPath, 0o755); err != nil {
+		log.Error(fmt.Errorf("%s: failed to create log dir: %w", op, err), "", "id", jobID)
+		return
+	}
+
+	logPath := filepath.Join(logsPath, upid)
+	if _, err := os.Lstat(logPath); err != nil && !os.IsNotExist(err) {
+		log.Error(fmt.Errorf("%s: failed to stat potential symlink: %w", op, err), "", "path", logPath)
+		return
+	}
+
+	origLogPath, err := tasklog.UPIDLogPath(upid)
+	if err != nil {
+		log.Error(fmt.Errorf("%s: failed to get original log path: %w", op, err), "", "upid", upid, "id", jobID)
+		return
+	}
+
+	if _, err := os.Stat(origLogPath); err != nil {
+		log.Error(fmt.Errorf("%s: original log path does not exist: %w", op, err), "", "id", jobID, "orig_path", origLogPath)
+		return
+	}
+
+	if err := os.Remove(logPath); err != nil && !os.IsNotExist(err) {
+		log.Error(err, "")
+	}
+
+	if err := os.Symlink(origLogPath, logPath); err != nil {
+		log.Error(fmt.Errorf("%s: failed to create symlink: %w", op, err), "", "link", logPath, "source", origLogPath, "id", jobID)
+	}
 }

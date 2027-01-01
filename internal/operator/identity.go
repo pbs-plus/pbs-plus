@@ -486,6 +486,21 @@ func (m *IdentityManager) DeleteAgentRestore(ctx context.Context, restoreID stri
 	return m.doAgentHTTP(ctx, http.MethodDelete, path, nil, nil)
 }
 
+type HTTPStatusError struct {
+	StatusCode int
+	Path       string
+	Body       string
+}
+
+func (e *HTTPStatusError) Error() string {
+	return fmt.Sprintf("server returned status %d for %s: %s", e.StatusCode, e.Path, e.Body)
+}
+
+func isHTTPStatus(err error, code int) bool {
+	statusErr, ok := errors.AsType[*HTTPStatusError](err)
+	return ok && statusErr.StatusCode == code
+}
+
 func (m *IdentityManager) doAgentHTTP(ctx context.Context, method, path string, body []byte, out any) error {
 	m.mu.RLock()
 	client := m.httpClient
@@ -518,7 +533,11 @@ func (m *IdentityManager) doAgentHTTP(ctx context.Context, method, path string, 
 		return fmt.Errorf("read response %s: %w", path, err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("server returned status %d for %s: %s", resp.StatusCode, path, strings.TrimSpace(string(raw)))
+		return &HTTPStatusError{
+			StatusCode: resp.StatusCode,
+			Path:       path,
+			Body:       strings.TrimSpace(string(raw)),
+		}
 	}
 	if out != nil {
 		if err := json.Unmarshal(raw, out); err != nil {
@@ -630,13 +649,11 @@ func (m *IdentityManager) saveCertSecret(ctx context.Context, serverHost string,
 			return fmt.Errorf("get cert secret %s/%s: %w", m.cfg.OperatorNamespace, m.cfg.CertSecret, err)
 		}
 		secret := &corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      m.cfg.CertSecret,
-				Namespace: m.cfg.OperatorNamespace,
-				Labels: map[string]string{
-					ManagedByLabel: ManagedByValue,
-					ComponentLabel: "operator-identity",
-				},
+			Name:      m.cfg.CertSecret,
+			Namespace: m.cfg.OperatorNamespace,
+			Labels: map[string]string{
+				ManagedByLabel: ManagedByValue,
+				ComponentLabel: "operator-identity",
 			},
 			Type: corev1.SecretTypeOpaque,
 			Data: data,
@@ -657,7 +674,7 @@ func (m *IdentityManager) saveCertSecret(ctx context.Context, serverHost string,
 
 func bootstrapTLSConfig(expectedFingerprint string) *tls.Config {
 	cfg := crypto.FIPSClientTLSConfig(tls.VersionTLS12)
-	cfg.InsecureSkipVerify = true
+	cfg.InsecureSkipVerify = true //nolint:gosec
 	fp := normalizeFingerprint(expectedFingerprint)
 	if fp == "" {
 		log.Warn("bootstrap: no CA fingerprint pinned, TLS verification disabled")

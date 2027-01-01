@@ -30,7 +30,7 @@ func TestAlertDeferredLoadLifecycle(t *testing.T) {
 				pending();
 				assert.equal(loads, state === "open" ? 1 : 0);
 			`
-			output, err := exec.Command(node, "-e", script, string(alertEditWindow.Controller.Methods["init"]), state).CombinedOutput()
+			output, err := exec.CommandContext(t.Context(), node, "-e", script, string(alertEditWindow.Controller.Methods["init"]), state).CombinedOutput()
 			if err != nil {
 				t.Fatalf("deferred alert load failed: %v\n%s", err, output)
 			}

@@ -3,7 +3,6 @@
 package verification
 
 import (
-	"context"
 	"fmt"
 	"math"
 	mrand "math/rand"
@@ -116,17 +115,13 @@ func weightedShuffleBackups(backups []coredb.Backup, db *coredb.Store, verificat
 
 // sampleFiles walks the pxar archive to enumerate files, then returns a sample
 // based on the configured strategy (random, systematic, or stratified).
-func (v *verificationJob) sampleFiles(ctx context.Context, job coredb.VerificationJob, vs *verifyState, snap *snapshotInfo) ([]fileEntry, error) {
+func (v *verificationJob) sampleFiles(job coredb.VerificationJob, vs *verifyState) ([]fileEntry, error) {
 	root, err := vs.fs.Root()
 	if err != nil {
 		return nil, fmt.Errorf("failed to get archive root: %w", err)
 	}
 
-	var allFiles []fileEntry
-	allFiles, err = v.walkDir(vs.fs, root, "", allFiles, job.SpotConfig)
-	if err != nil {
-		return nil, fmt.Errorf("failed to walk archive: %w", err)
-	}
+	allFiles := v.walkDir(vs.fs, root, "", nil, job.SpotConfig)
 
 	if len(allFiles) == 0 {
 		return nil, ErrNoFilesToVerify

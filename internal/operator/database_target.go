@@ -88,14 +88,6 @@ func (d DatabaseTargetInfo) Key() string {
 	return "db/" + d.Namespace + "/" + d.Name
 }
 
-// DatabaseEngine returns the internal/database engine identifier ("postgresql" or "mysql").
-func (d DatabaseTargetInfo) DatabaseEngine() string {
-	if d.Engine == DBEnginePostgreSQL {
-		return database.EnginePostgreSQL
-	}
-	return database.EngineMySQL
-}
-
 // ClientFamily returns the internal/database client family ("postgresql", "mysql", or "mariadb").
 func (d DatabaseTargetInfo) ClientFamily() string {
 	switch d.Engine {
@@ -132,13 +124,14 @@ func ParseDatabaseTarget(obj *unstructured.Unstructured) DatabaseTargetInfo {
 	}
 
 	port, portFound, portErr := unstructured.NestedInt64(spec, "connection", "port")
-	if portErr != nil {
+	switch {
+	case portErr != nil:
 		errs = append(errs, fmt.Sprintf("invalid spec.connection.port: %v", portErr))
-	} else if portFound && port != 0 {
+	case portFound && port != 0:
 		info.Port = int(port)
-	} else if info.Engine == DBEnginePostgreSQL {
+	case info.Engine == DBEnginePostgreSQL:
 		info.Port = 5432
-	} else {
+	default:
 		info.Port = 3306
 	}
 	if info.Port < 1 || info.Port > 65535 {
@@ -153,7 +146,8 @@ func ParseDatabaseTarget(obj *unstructured.Unstructured) DatabaseTargetInfo {
 
 	info.TLSMode = strings.ToLower(strings.TrimSpace(nestedStr(spec, "connection", "tlsMode")))
 	if info.TLSMode == "" {
-		if info.CASecretName != "" {
+		switch {
+		case info.CASecretName != "":
 			switch info.Engine {
 			case DBEnginePostgreSQL:
 				info.TLSMode = "verify-ca"
@@ -162,9 +156,9 @@ func ParseDatabaseTarget(obj *unstructured.Unstructured) DatabaseTargetInfo {
 			default:
 				info.TLSMode = "required"
 			}
-		} else if info.Engine == DBEnginePostgreSQL {
+		case info.Engine == DBEnginePostgreSQL:
 			info.TLSMode = "prefer"
-		} else {
+		default:
 			info.TLSMode = "preferred"
 		}
 	} else {
@@ -206,11 +200,12 @@ func ParseDatabaseTarget(obj *unstructured.Unstructured) DatabaseTargetInfo {
 	}
 
 	timeout, timeoutFound, timeoutErr := unstructured.NestedInt64(spec, "backup", "timeoutSeconds")
-	if timeoutErr != nil {
+	switch {
+	case timeoutErr != nil:
 		errs = append(errs, fmt.Sprintf("invalid spec.backup.timeoutSeconds: %v", timeoutErr))
-	} else if timeoutFound && timeout > 0 {
+	case timeoutFound && timeout > 0:
 		info.TimeoutSeconds = timeout
-	} else {
+	default:
 		info.TimeoutSeconds = defaultDBTimeoutSeconds
 	}
 
@@ -285,11 +280,12 @@ func ParseDatabaseTarget(obj *unstructured.Unstructured) DatabaseTargetInfo {
 		}
 	}
 	rTimeout, rTimeoutFound, rTimeoutErr := unstructured.NestedInt64(spec, "restore", "timeoutSeconds")
-	if rTimeoutErr != nil {
+	switch {
+	case rTimeoutErr != nil:
 		errs = append(errs, fmt.Sprintf("invalid spec.restore.timeoutSeconds: %v", rTimeoutErr))
-	} else if rTimeoutFound && rTimeout > 0 {
+	case rTimeoutFound && rTimeout > 0:
 		info.RestoreTimeoutSeconds = rTimeout
-	} else {
+	default:
 		info.RestoreTimeoutSeconds = info.TimeoutSeconds
 	}
 

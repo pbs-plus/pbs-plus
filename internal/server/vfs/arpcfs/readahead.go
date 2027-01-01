@@ -142,7 +142,10 @@ func (r *readahead) start(idx int64) {
 	if old := r.slots[slot]; old != nil {
 		r.drop(slot)
 	}
-	b := raBlockPool.Get().(*raBlock)
+	b, ok := raBlockPool.Get().(*raBlock)
+	if !ok {
+		b = &raBlock{buf: make([]byte, readaheadBlock)}
+	}
 	b.idx, b.n, b.err, b.refs, b.fetched, b.dropped = idx, 0, nil, 0, false, false
 	r.slots[slot] = b
 	go r.fetch(b)

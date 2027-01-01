@@ -4,6 +4,7 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"os/exec"
 	"regexp"
@@ -26,7 +27,7 @@ type CertInfo struct {
 }
 
 func GetProxmoxCertInfo() (*CertInfo, error) {
-	cmd := exec.Command("proxmox-backup-manager", "cert", "info")
+	cmd := exec.CommandContext(context.Background(), "proxmox-backup-manager", "cert", "info")
 	var out bytes.Buffer
 	var stderr bytes.Buffer
 	cmd.Stdout = &out

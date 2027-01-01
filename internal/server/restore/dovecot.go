@@ -34,13 +34,13 @@ func (b *restoreJob) dovecotExecute(ctx context.Context) error {
 		SourceMailbox:       b.job.DovecotMailbox,
 		DestinationMailbox:  b.job.DovecotDestinationMailbox,
 		Messages:            dovecotMessages(b.job.DovecotMessages),
-		StagingDir:          staging.Root(b.job.Store),
+		StagingDir:          staging.Root(ctx, b.job.Store),
 		ReplaceExisting:     b.job.ReplaceExisting,
 		LogWriter:           taskLineWriter{task: b.task},
 	}, client); err != nil {
 		return err
 	}
-	b.runPostScript()
+	b.runPostScript(ctx)
 	return nil
 }
 

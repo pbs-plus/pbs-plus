@@ -3,6 +3,7 @@
 package objectstore
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/xml"
@@ -22,7 +23,7 @@ type Handler struct {
 	now              func() time.Time
 	index            *keyIndex
 	multipartDir     string
-	resolveDatastore func(string) (string, error)
+	resolveDatastore func(context.Context, string) (string, error)
 }
 
 func NewHandler(config Config, createdAt time.Time) (*Handler, error) {
@@ -49,20 +50,20 @@ func (h *Handler) Config() Config {
 }
 
 // SetDatastoreResolver replaces the PBS datastore lookup; it exists for hosts without a PBS CLI such as tests.
-func (h *Handler) SetDatastoreResolver(resolve func(string) (string, error)) {
+func (h *Handler) SetDatastoreResolver(resolve func(context.Context, string) (string, error)) {
 	h.resolveDatastore = resolve
 }
 
-func (h *Handler) datastoreRoot(name string) (string, error) {
+func (h *Handler) datastoreRoot(ctx context.Context, name string) (string, error) {
 	if h.resolveDatastore != nil {
-		return h.resolveDatastore(name)
+		return h.resolveDatastore(ctx, name)
 	}
-	return resolveDatastoreRoot(name)
+	return resolveDatastoreRoot(ctx, name)
 }
 
 // OpenKeyIndex opens the persistent S3 key index at path; without one every lookup scans snapshots.
-func (h *Handler) OpenKeyIndex(path string) error {
-	index, err := openKeyIndex(path)
+func (h *Handler) OpenKeyIndex(ctx context.Context, path string) error {
+	index, err := openKeyIndex(ctx, path)
 	if err != nil {
 		return err
 	}

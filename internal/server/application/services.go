@@ -19,7 +19,7 @@ import (
 	"github.com/pbs-plus/pbs-plus/internal/safemap"
 	"github.com/pbs-plus/pbs-plus/internal/server/coredb"
 	"github.com/pbs-plus/pbs-plus/internal/server/vfs"
-	sessions "github.com/pbs-plus/pbs-plus/internal/server/vfs/sessions"
+	"github.com/pbs-plus/pbs-plus/internal/server/vfs/sessions"
 	"golang.org/x/sync/singleflight"
 	"golang.org/x/sys/unix"
 )
@@ -230,12 +230,6 @@ type TargetStatusResult struct {
 	Error            error
 }
 
-// boolPtr gives StatusEntry a tri-state wire contract: nil means never
-// probed (the UI shows "Checking..."), non-nil is the probe verdict.
-//
-//go:fix inline
-func boolPtr(b bool) *bool { return new(b) }
-
 // StatusEntry is a cached target status snapshot served to API clients.
 type StatusEntry struct {
 	ConnectionStatus *bool  `json:"connection_status,omitempty"`
@@ -323,43 +317,43 @@ const (
 // share one probe. The timeout budget covers the semaphore wait as well as
 // the probe: when the fleet is busy the revalidate defers to the next poll
 // instead of queueing behind slow targets.
-func (s *TargetService) revalidate(name string) {
+func (s *TargetService) revalidate(ctx context.Context, name string) {
 	if s.db == nil {
 		return
 	}
 	_, _, _ = s.statusFlight.Do(name, func() (any, error) {
-		ctx, cancel := context.WithTimeout(context.Background(), statusProbeTimeout)
+		probeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), statusProbeTimeout)
 		defer cancel()
 		select {
 		case s.statusSem <- struct{}{}:
 			defer func() { <-s.statusSem }()
-		case <-ctx.Done():
-			return nil, ctx.Err()
+		case <-probeCtx.Done():
+			return nil, probeCtx.Err()
 		}
 		tgt, err := s.GetTarget(name)
 		if err != nil {
 			return nil, err
 		}
 		targets := []coredb.Target{tgt}
-		s.storeStatusResults(targets, s.CheckStatus(ctx, targets, true, statusProbeTimeout, 1))
+		s.storeStatusResults(targets, s.CheckStatus(probeCtx, targets, true, statusProbeTimeout, 1))
 		return nil, nil
 	})
 }
 
 // revalidateAgent probes every stale target behind one agent in a single
 // request-response; the agent checks drives concurrently on its side.
-func (s *TargetService) revalidateAgent(hostname string, targets []coredb.Target) {
+func (s *TargetService) revalidateAgent(ctx context.Context, hostname string, targets []coredb.Target) {
 	if s.db == nil {
 		return
 	}
 	_, _, _ = s.agentFlight.Do(hostname, func() (any, error) {
-		ctx, cancel := context.WithTimeout(context.Background(), statusProbeTimeout)
+		probeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), statusProbeTimeout)
 		defer cancel()
 		select {
 		case s.statusSem <- struct{}{}:
 			defer func() { <-s.statusSem }()
-		case <-ctx.Done():
-			return nil, ctx.Err()
+		case <-probeCtx.Done():
+			return nil, probeCtx.Err()
 		}
 
 		sess, ok := s.agentSession(hostname)
@@ -377,7 +371,7 @@ func (s *TargetService) revalidateAgent(hostname string, targets []coredb.Target
 			drives[i] = fswire.TargetStatusReq{Drive: tgt.VolumeID}
 		}
 		var resp fswire.TargetStatusBatchResp
-		err := sess.Call(ctx, "target_status_batch", &fswire.TargetStatusBatchReq{Drives: drives}, &resp)
+		err := sess.Call(probeCtx, "target_status_batch", &fswire.TargetStatusBatchReq{Drives: drives}, &resp)
 		switch {
 		case err == nil:
 			s.storeStatusResults(targets, agentBatchResults(targets, resp, sess.GetVersion()))
@@ -392,7 +386,7 @@ func (s *TargetService) revalidateAgent(hostname string, targets []coredb.Target
 			// older agent without batch support: one request per drive
 			results := make([]TargetStatusResult, len(targets))
 			for i, tgt := range targets {
-				results[i] = probeAgentTarget(ctx, sess, tgt, i)
+				results[i] = probeAgentTarget(probeCtx, sess, tgt, i)
 			}
 			s.storeStatusResults(targets, results)
 		}
@@ -506,7 +500,7 @@ func isTimeoutErr(err error) bool {
 // GetStatusEntries serves cached statuses immediately; entries missing or
 // older than statusRevalidateAfter get a coalesced background probe while
 // the stale value is returned (stale-while-revalidate / ISR semantics).
-func (s *TargetService) GetStatusEntries(targets []coredb.Target) map[string]StatusEntry {
+func (s *TargetService) GetStatusEntries(ctx context.Context, targets []coredb.Target) map[string]StatusEntry {
 	entries := make(map[string]StatusEntry, len(targets))
 	staleOthers := make([]string, 0, len(targets))
 	staleAgents := make(map[string][]coredb.Target)
@@ -548,17 +542,17 @@ func (s *TargetService) GetStatusEntries(targets []coredb.Target) map[string]Sta
 		entries[tgt.Name] = entry
 	}
 	for host, tgts := range staleAgents {
-		go s.revalidateAgent(host, tgts)
+		go s.revalidateAgent(ctx, host, tgts)
 	}
 	for _, name := range staleOthers {
-		go s.revalidate(name)
+		go s.revalidate(ctx, name)
 	}
 	s.evictOrphans(targets)
 	return entries
 }
 
-func (s *TargetService) OverlayStatus(targets []coredb.Target) {
-	entries := s.GetStatusEntries(targets)
+func (s *TargetService) OverlayStatus(ctx context.Context, targets []coredb.Target) {
+	entries := s.GetStatusEntries(ctx, targets)
 	for i := range targets {
 		entry, ok := entries[targets[i].Name]
 		if !ok {

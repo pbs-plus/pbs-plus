@@ -484,35 +484,6 @@ func BenchmarkB6_MetadataConstruction(b *testing.B) {
 	}
 }
 
-func BenchmarkB7_AllXAttrsLoad(b *testing.B) {
-	for _, n := range []int{1000, 10000, 100000} {
-		b.Run(fmt.Sprintf("nodes=%d", n), func(b *testing.B) {
-			source := make(map[int64]map[string][]byte, n)
-			for i := range n {
-				xmap := map[string][]byte{
-					"user.attr1": []byte("value1"),
-					"user.attr2": []byte("value2"),
-				}
-				source[int64(i+100)] = xmap
-			}
-
-			b.ResetTimer()
-			b.ReportAllocs()
-			for iter := 0; iter < b.N; iter++ {
-				cache := make(map[int64][]format.XAttr, len(source))
-				for nodeID, xmap := range source {
-					var xattrs []format.XAttr
-					for name, val := range xmap {
-						xattrs = append(xattrs, format.NewXAttr([]byte(name), val))
-					}
-					cache[nodeID] = xattrs
-				}
-				_ = cache
-			}
-		})
-	}
-}
-
 func BenchmarkB8_FullCommitWalkMerge(b *testing.B) {
 	for _, n := range []int{100, 1000, 10000} {
 		b.Run(fmt.Sprintf("entries=%d", n), func(b *testing.B) {
@@ -600,21 +571,22 @@ func BenchmarkB8_FullCommitWalkMerge(b *testing.B) {
 				pi, ji := 0, 0
 				for pi < len(filtered) || ji < len(journalEdges) {
 					var ce commitEntry
-					if pi >= len(filtered) {
+					switch {
+					case pi >= len(filtered):
 						edge := &journalEdges[ji]
 						ce = commitEntry{name: edge.Name, node: nodes[edge.ChildID]}
 						ji++
-					} else if ji >= len(journalEdges) {
+					case ji >= len(journalEdges):
 						ce = commitEntry{name: filtered[pi].name, pxarSlim: &filtered[pi]}
 						pi++
-					} else if filtered[pi].name < journalEdges[ji].Name {
+					case filtered[pi].name < journalEdges[ji].Name:
 						ce = commitEntry{name: filtered[pi].name, pxarSlim: &filtered[pi]}
 						pi++
-					} else if filtered[pi].name > journalEdges[ji].Name {
+					case filtered[pi].name > journalEdges[ji].Name:
 						edge := &journalEdges[ji]
 						ce = commitEntry{name: edge.Name, node: nodes[edge.ChildID]}
 						ji++
-					} else {
+					default:
 						edge := &journalEdges[ji]
 						ce = commitEntry{name: edge.Name, node: nodes[edge.ChildID]}
 						pi++
@@ -699,7 +671,7 @@ func BenchmarkB10_VerifyHashOverhead(b *testing.B) {
 			b.ResetTimer()
 			for i := 0; i < b.N; i++ {
 				r := &mockFileReader{size: int(size)}
-				h := xxh3Pool.Get().(*xxh3.Hasher)
+				h, _ := xxh3Pool.Get().(*xxh3.Hasher)
 				for {
 					n, err := r.Read(buf)
 					if n > 0 {
@@ -845,7 +817,7 @@ func TestFlushPendingRefsOffsetCorrectness(t *testing.T) {
 	t.Run("no origIndex reencodes", func(t *testing.T) {
 		storeDir, metaPath, payloadPath := createTestArchive(t)
 		pxarFS := openTestArchive(t, storeDir, metaPath, payloadPath)
-		entries, err := pxarFS.ReadDirFull(RootInode, nil)
+		entries, err := pxarFS.readDirFull(RootInode, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

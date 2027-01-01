@@ -2,11 +2,15 @@
 
 package agentfs
 
-import "golang.org/x/sys/unix"
+import (
+	"errors"
+
+	"golang.org/x/sys/unix"
+)
 
 func isNoAttr(err error) bool {
 	if err == nil {
 		return false
 	}
-	return err == unix.ENODATA || err == unix.EOPNOTSUPP
+	return errors.Is(err, unix.ENODATA) || errors.Is(err, unix.EOPNOTSUPP)
 }

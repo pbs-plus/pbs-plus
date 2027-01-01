@@ -26,10 +26,6 @@ func (sm *Map[K, V]) GetOrSet(key K, value V) (actual V, loaded bool) {
 	return sm.internal.LoadOrStore(key, value)
 }
 
-func (sm *Map[K, V]) GetAndDel(key K) (value V, ok bool) {
-	return sm.internal.LoadAndDelete(key)
-}
-
 func (sm *Map[K, V]) GetOrCompute(key K, valueFn func() V) (actual V, loaded bool) {
 	return sm.internal.LoadOrCompute(key, func() (newValue V, cancel bool) {
 		return valueFn(), false

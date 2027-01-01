@@ -93,17 +93,6 @@ func (q *Queries) GetAgentHost(ctx context.Context, name string) (GetAgentHostRo
 	return i, err
 }
 
-const getAgentHostAuth = `-- name: GetAgentHostAuth :one
-SELECT auth FROM agent_hosts WHERE name = ?
-`
-
-func (q *Queries) GetAgentHostAuth(ctx context.Context, name string) (sql.NullString, error) {
-	row := q.db.QueryRowContext(ctx, getAgentHostAuth, name)
-	var auth sql.NullString
-	err := row.Scan(&auth)
-	return auth, err
-}
-
 const getAgentHostAuths = `-- name: GetAgentHostAuths :one
 SELECT auth, prev_auth FROM agent_hosts WHERE name = ?
 `
@@ -118,49 +107,6 @@ func (q *Queries) GetAgentHostAuths(ctx context.Context, name string) (GetAgentH
 	var i GetAgentHostAuthsRow
 	err := row.Scan(&i.Auth, &i.PrevAuth)
 	return i, err
-}
-
-const listAllAgentHosts = `-- name: ListAllAgentHosts :many
-SELECT name, ip, auth, token_used, os
-FROM agent_hosts
-ORDER BY name
-`
-
-type ListAllAgentHostsRow struct {
-	Name      string         `json:"name"`
-	Ip        string         `json:"ip"`
-	Auth      sql.NullString `json:"auth"`
-	TokenUsed sql.NullString `json:"token_used"`
-	Os        string         `json:"os"`
-}
-
-func (q *Queries) ListAllAgentHosts(ctx context.Context) ([]ListAllAgentHostsRow, error) {
-	rows, err := q.db.QueryContext(ctx, listAllAgentHosts)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []ListAllAgentHostsRow{}
-	for rows.Next() {
-		var i ListAllAgentHostsRow
-		if err := rows.Scan(
-			&i.Name,
-			&i.Ip,
-			&i.Auth,
-			&i.TokenUsed,
-			&i.Os,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
 }
 
 const rotateAgentHostAuth = `-- name: RotateAgentHostAuth :exec

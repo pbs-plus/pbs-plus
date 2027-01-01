@@ -1,6 +1,6 @@
 package lifecycle
 
-const SYSTEMD_SCRIPT = `[Unit]
+const SystemdScript = `[Unit]
 Description={{Description}}
 After=network-online.target
 Wants=network-online.target
@@ -35,7 +35,7 @@ ReadWritePaths=/opt/pbs-plus-agent /var/lib/pbs-plus-agent /var/log/pbs-plus-age
 WantedBy=multi-user.target
 `
 
-const OPENRC_SCRIPT = `#!/sbin/openrc-run
+const OpenRCScript = `#!/sbin/openrc-run
 name="{{DisplayName}}"
 description="{{Description}}"
 

@@ -53,7 +53,7 @@ func runMountSubcommand() {
 	forceACLOwner := flag.Bool("force-acl-owner", false, "Apply acl-owner even when it is UID 0")
 	forceACLGroup := flag.Bool("force-acl-group", false, "Apply acl-group even when it is GID 0")
 	aclSpec := flag.String("acl-spec", "", "POSIX ACL spec string (setfacl-style) served as virtual xattrs")
-	defaultAclSpec := flag.String("default-acl-spec", "", "Default POSIX ACL spec string served as virtual xattrs")
+	defaultACLSpec := flag.String("default-acl-spec", "", "Default POSIX ACL spec string served as virtual xattrs")
 
 	flag.Parse()
 
@@ -140,6 +140,6 @@ func runMountSubcommand() {
 		FuseOpts:      *fuseOpts,
 		NFS:           *nfsEnabled,
 		Verbose:       *verbose,
-		ACL:           pxarmount.BuildACLConfig(*aclOwner, *aclGroup, *forceACLOwner, *forceACLGroup, *aclSpec, *defaultAclSpec),
+		ACL:           pxarmount.BuildACLConfig(*aclOwner, *aclGroup, *forceACLOwner, *forceACLGroup, *aclSpec, *defaultACLSpec),
 	})
 }

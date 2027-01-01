@@ -35,7 +35,7 @@ func TestParsePBSAPIToken(t *testing.T) {
 		{header: ""},
 	}
 	for _, test := range tests {
-		request := httptest.NewRequest(http.MethodGet, "/", nil)
+		request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
 		request.Header.Set("Authorization", test.header)
 		got, ok := parsePBSAPIToken(request)
 		if ok != test.ok || got != test.want {
@@ -46,7 +46,7 @@ func TestParsePBSAPIToken(t *testing.T) {
 
 func TestProvisionerOnly(t *testing.T) {
 	var calls atomic.Int32
-	restore := SetPBSAPITokenVerifier(func(_ context.Context, token PBSAPIToken) error {
+	restore := setPBSAPITokenVerifier(func(_ context.Context, token PBSAPIToken) error {
 		calls.Add(1)
 		switch token.Secret {
 		case "good":
@@ -82,7 +82,7 @@ func TestProvisionerOnly(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			request := httptest.NewRequest(http.MethodGet, "/", nil)
+			request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
 			request.RemoteAddr = test.remoteAddr
 			request.Header.Set("Authorization", test.header)
 			request.Header.Set(TokenAuthIDHeader, "spoofed")
@@ -97,7 +97,7 @@ func TestProvisionerOnly(t *testing.T) {
 		})
 	}
 
-	down := httptest.NewRequest(http.MethodGet, "/", nil)
+	down := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
 	down.RemoteAddr = "192.0.2.1:1000"
 	down.Header.Set("Authorization", "PBSAPIToken=console@pam!t=1:down")
 	recorder := httptest.NewRecorder()
@@ -108,7 +108,7 @@ func TestProvisionerOnly(t *testing.T) {
 
 	before := calls.Load()
 	for range 3 {
-		request := httptest.NewRequest(http.MethodGet, "/", nil)
+		request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
 		request.RemoteAddr = "192.0.2.1:1000"
 		request.Header.Set("Authorization", "PBSAPIToken=console@pam!t=1:good")
 		handler.ServeHTTP(httptest.NewRecorder(), request)
@@ -117,7 +117,7 @@ func TestProvisionerOnly(t *testing.T) {
 		t.Fatalf("verifier called %d times for a cached token, want 0", got)
 	}
 	for range 2 {
-		request := httptest.NewRequest(http.MethodGet, "/", nil)
+		request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
 		request.RemoteAddr = "192.0.2.1:1000"
 		request.Header.Set("Authorization", "PBSAPIToken=console@pam!t=1:bad")
 		handler.ServeHTTP(httptest.NewRecorder(), request)
@@ -251,7 +251,7 @@ func TestAdminGate(t *testing.T) {
 	sign, tampered := signTicket(t)
 	valid, auditor, down := sign("root@pam"), sign("auditor@pam"), sign("down@pam")
 	var probes atomic.Int32
-	restoreProbe := SetTicketAdminProbe(func(_ context.Context, cookie string) error {
+	restoreProbe := setTicketAdminProbe(func(_ context.Context, cookie string) error {
 		probes.Add(1)
 		switch {
 		case strings.HasPrefix(cookie, "PBSAuthCookie=auditor@pam"):
@@ -262,7 +262,7 @@ func TestAdminGate(t *testing.T) {
 		return nil
 	})
 	defer restoreProbe()
-	restoreToken := SetPBSAPITokenVerifier(func(context.Context, PBSAPIToken) error { return nil })
+	restoreToken := setPBSAPITokenVerifier(func(context.Context, PBSAPIToken) error { return nil })
 	defer restoreToken()
 
 	var seen http.Header
@@ -293,7 +293,7 @@ func TestAdminGate(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			request := httptest.NewRequest(http.MethodGet, "/", nil)
+			request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
 			request.RemoteAddr = test.remoteAddr
 			if test.cookie != "" {
 				request.Header.Set("Cookie", test.cookie)
@@ -314,7 +314,7 @@ func TestAdminGate(t *testing.T) {
 	}
 	before := probes.Load()
 	for _, handler := range []http.HandlerFunc{ProvisionerOnly(nil, next), AdminOnly(nil, next)} {
-		request := httptest.NewRequest(http.MethodGet, "/", nil)
+		request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
 		request.RemoteAddr = "192.0.2.1:1"
 		request.Header.Set("Cookie", valid)
 		handler(httptest.NewRecorder(), request)
@@ -327,7 +327,7 @@ func TestAdminGate(t *testing.T) {
 func TestExternalAPIAuth(t *testing.T) {
 	sign, _ := signTicket(t)
 	validCookie, auditorCookie := sign("root@pam"), sign("auditor@pam")
-	restoreProbe := SetTicketAdminProbe(func(_ context.Context, cookie string) error {
+	restoreProbe := setTicketAdminProbe(func(_ context.Context, cookie string) error {
 		if strings.HasPrefix(cookie, "PBSAuthCookie=auditor@pam") {
 			return errors.New("pbs rejected the credential")
 		}
@@ -336,7 +336,7 @@ func TestExternalAPIAuth(t *testing.T) {
 	defer restoreProbe()
 
 	var permCalls atomic.Int32
-	restorePerm := SetPBSAPITokenPermissionsVerifier(func(_ context.Context, token PBSAPIToken) (map[string]map[string]bool, error) {
+	restorePerm := setPBSAPITokenPermissionsVerifier(func(_ context.Context, token PBSAPIToken) (map[string]map[string]bool, error) {
 		permCalls.Add(1)
 		switch token.Secret {
 		case "admin":
@@ -393,7 +393,7 @@ func TestExternalAPIAuth(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodGet, "/api/v1/backups", nil)
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/backups", nil)
 			req.RemoteAddr = tc.remoteAddr
 			if tc.auth != "" {
 				req.Header.Set("Authorization", tc.auth)
@@ -428,7 +428,7 @@ func TestExternalAPIAuth(t *testing.T) {
 	// Cached token should not re-query PBS.
 	before := permCalls.Load()
 	for range 3 {
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/backups", nil)
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/backups", nil)
 		req.RemoteAddr = "192.0.2.1:1000"
 		req.Header.Set("Authorization", "PBSAPIToken=bot@pbs!ci:backup-store1")
 		handler(httptest.NewRecorder(), req)

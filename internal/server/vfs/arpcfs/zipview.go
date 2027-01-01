@@ -108,6 +108,7 @@ type zipFileState struct {
 	uncomp int64
 
 	dataOff   int64
+	ringPtr   *[]byte
 	ring      []byte
 	ringStart int64
 	fed       int64
@@ -189,9 +190,9 @@ func dosTime(d, t uint16) int64 {
 	month := int((d >> 5) & 0xF)
 	day := int(d & 0x1F)
 	hour := int(t >> 11)
-	min := int((t >> 5) & 0x3F)
+	minute := int((t >> 5) & 0x3F)
 	sec := int(t&0x1F) * 2
-	return time.Date(year, time.Month(month), day, hour, min, sec, 0, time.UTC).Unix()
+	return time.Date(year, time.Month(month), day, hour, minute, sec, 0, time.UTC).Unix()
 }
 
 func zipMode(versionMadeBy uint16, extAttrs uint32) (perm uint32, isDir bool, isSymlink bool) {
@@ -220,10 +221,10 @@ func zipMode(versionMadeBy uint16, extAttrs uint32) (perm uint32, isDir bool, is
 }
 
 // parseZipOverlay applies gates then parses the whole central dir in one read.
-func parseZipOverlay(readAt func(ctx context.Context, p []byte, off int64) (int, error), size, maxEntries int64) (*zipOverlay, error) {
+func parseZipOverlay(ctx context.Context, readAt func(ctx context.Context, p []byte, off int64) (int, error), size, maxEntries int64) (*zipOverlay, error) {
 	tailLen := min(size, int64(zipTailMax))
 	tail := make([]byte, tailLen)
-	if _, err := readAt(context.Background(), tail, size-tailLen); err != nil && !errors.Is(err, io.EOF) {
+	if _, err := readAt(ctx, tail, size-tailLen); err != nil && !errors.Is(err, io.EOF) {
 		return nil, err
 	}
 
@@ -249,7 +250,7 @@ func parseZipOverlay(readAt func(ctx context.Context, p []byte, off int64) (int,
 		}
 		z64Off := int64(binary.LittleEndian.Uint64(tail[loc+8:]))
 		z64 := make([]byte, 56)
-		if _, err := readAt(context.Background(), z64, z64Off); err != nil && !errors.Is(err, io.EOF) {
+		if _, err := readAt(ctx, z64, z64Off); err != nil && !errors.Is(err, io.EOF) {
 			return nil, err
 		}
 		if binary.LittleEndian.Uint32(z64) != 0x06064b50 {
@@ -271,7 +272,7 @@ func parseZipOverlay(readAt func(ctx context.Context, p []byte, off int64) (int,
 	}
 
 	cd := make([]byte, cdSize)
-	if _, err := readAt(context.Background(), cd, cdOffset); err != nil && !errors.Is(err, io.EOF) {
+	if _, err := readAt(ctx, cd, cdOffset); err != nil && !errors.Is(err, io.EOF) {
 		return nil, err
 	}
 
@@ -377,7 +378,7 @@ func parseZipOverlay(readAt func(ctx context.Context, p []byte, off int64) (int,
 			continue
 		}
 
-		mode := uint32(perm)
+		mode := perm
 		if modeSymlink {
 			mode |= uint32(os.ModeSymlink)
 		}
@@ -459,8 +460,8 @@ func childDirName(dir, name string) string {
 }
 
 func baseName(p string) string {
-	if i := strings.LastIndexByte(p, '/'); i >= 0 {
-		return p[i+1:]
+	if _, after, ok := strings.CutLast(p, "/"); ok {
+		return after
 	}
 	return p
 }
@@ -489,14 +490,14 @@ func (ov *zipOverlay) ensureDir(name string, mode uint32, mtime int64) *zipDir {
 }
 
 func (ov *zipOverlay) ensureParent(name string) *zipDir {
-	i := strings.LastIndexByte(name, '/')
-	if i < 0 {
+	before, _, ok := strings.CutLast(name, "/")
+	if !ok {
 		return ov.ensureDir("", 0, 0)
 	}
-	return ov.ensureDir(name[:i], 0, 0)
+	return ov.ensureDir(before, 0, 0)
 }
 
-func (ov *zipOverlay) entryAttr(fullPath string, idx int32) fswire.AgentFileInfo {
+func (ov *zipOverlay) entryAttr(idx int32) fswire.AgentFileInfo {
 	e := &ov.entries[idx]
 	return fswire.AgentFileInfo{
 		Name:           baseName(e.name),
@@ -542,7 +543,18 @@ func (ov *zipOverlay) dataOffset(ctx context.Context, e *zipEntry) (int64, error
 	return e.dataOff, nil
 }
 
-var zipRingPool = sync.Pool{New: func() any { return make([]byte, zipRingSize) }}
+var zipRingPool = sync.Pool{New: func() any {
+	b := make([]byte, zipRingSize)
+	return &b
+}}
+
+func getZipRing() *[]byte {
+	if b, ok := zipRingPool.Get().(*[]byte); ok {
+		return b
+	}
+	b := make([]byte, zipRingSize)
+	return &b
+}
 
 func (zs *zipFileState) init(ctx context.Context) error {
 	if zs.ent.method == m7z {
@@ -551,7 +563,8 @@ func (zs *zipFileState) init(ctx context.Context) error {
 			return fmt.Errorf("%w: %w", errZipUnsupported, err)
 		}
 		zs.fr = fr
-		zs.ring = zipRingPool.Get().([]byte)
+		zs.ringPtr = getZipRing()
+		zs.ring = *zs.ringPtr
 		return nil
 	}
 	off, err := zs.ov.dataOffset(ctx, zs.ent)
@@ -564,7 +577,8 @@ func (zs *zipFileState) init(ctx context.Context) error {
 	zs.sec = io.NewSectionReader(zipSrc{zs.ov.readAt}, off, zs.ent.compSize)
 	zs.br = bufio.NewReaderSize(zs.sec, zipSrcBufSize)
 	zs.fr = flate.NewReader(zs.br)
-	zs.ring = zipRingPool.Get().([]byte)
+	zs.ringPtr = getZipRing()
+	zs.ring = *zs.ringPtr
 	return nil
 }
 
@@ -760,7 +774,7 @@ func (zs *zipFileState) ReadAt(ctx context.Context, dest []byte, off int64) (int
 		start := cur - zs.ringStart
 		copy(dest[total:total+int(n)], zs.ring[start:start+n])
 		total += int(n)
-		if cur+int64(n) >= zs.uncomp {
+		if cur+n >= zs.uncomp {
 			return total, io.EOF
 		}
 	}
@@ -806,12 +820,13 @@ func (zs *zipFileState) close() {
 	if zs.fr != nil {
 		_ = zs.fr.Close()
 	}
-	if zs.ring != nil {
-		zipRingPool.Put(zs.ring)
+	if zs.ringPtr != nil {
+		zipRingPool.Put(zs.ringPtr)
 	}
 	zs.fr = nil
 	zs.sec = nil
 	zs.br = nil
+	zs.ringPtr = nil
 	zs.ring = nil
 	zs.ringStart = 0
 	zs.fed = 0
@@ -846,18 +861,18 @@ func (zs *zipFileState) Lseek(off uint64, whence uint32) uint64 {
 
 // zipAttr answers hidden zips and virtual paths; a miss must fall through to
 // the agent so real files under an anchor keep working.
-func (fs *ARPCFS) zipAttr(filename string) (fswire.AgentFileInfo, error, bool) {
+func (fs *ARPCFS) zipAttr(filename string) (fswire.AgentFileInfo, bool, error) {
 	if !fs.zipActive.Load() {
-		return fswire.AgentFileInfo{}, nil, false
+		return fswire.AgentFileInfo{}, false, nil
 	}
 	fs.zipMu.RLock()
 	if _, shadowed := fs.zipShadowed[filename]; shadowed {
 		fs.zipMu.RUnlock()
-		return fswire.AgentFileInfo{}, nil, false
+		return fswire.AgentFileInfo{}, false, nil
 	}
 	if _, hidden := fs.zipOverlays[filename]; hidden {
 		fs.zipMu.RUnlock()
-		return fswire.AgentFileInfo{}, syscall.ENOENT, true
+		return fswire.AgentFileInfo{}, true, syscall.ENOENT
 	}
 	for i := len(filename) - 1; i >= 0; i-- {
 		if filename[i] != '/' {
@@ -871,22 +886,22 @@ func (fs *ARPCFS) zipAttr(filename string) (fswire.AgentFileInfo, error, bool) {
 		for _, ov := range ovs {
 			if idx, ok := ov.byName[inner]; ok {
 				fs.zipMu.RUnlock()
-				return ov.entryAttr(filename, idx), nil, true
+				return ov.entryAttr(idx), true, nil
 			}
 		}
 		for _, ov := range ovs {
 			if d, ok := ov.dirs[inner]; ok {
 				fs.zipMu.RUnlock()
-				return ov.dirAttr(d), nil, true
+				return ov.dirAttr(d), true, nil
 			}
 		}
 	}
 	fs.zipMu.RUnlock()
-	return fswire.AgentFileInfo{}, nil, false
+	return fswire.AgentFileInfo{}, false, nil
 }
 
 func (fs *ARPCFS) zipMarkShadowed(filename string) {
-	if _, err, ok := fs.zipAttr(filename); !ok || err != nil {
+	if _, ok, err := fs.zipAttr(filename); !ok || err != nil {
 		return
 	}
 	fs.zipMu.Lock()
@@ -958,7 +973,7 @@ func (fs *ARPCFS) collectNestedOverlays(ctx context.Context, root *zipOverlay, m
 		}
 
 		state := &zipFileState{fs: fs, ov: parent, ent: entry, uncomp: entry.uncompSize}
-		child, err := parseArchiveOverlay(state.ReadAt, entry.uncompSize, remaining)
+		child, err := parseArchiveOverlay(ctx, state.ReadAt, entry.uncompSize, remaining)
 		if err == nil {
 			err = state.verify(ctx)
 		}
@@ -1003,7 +1018,8 @@ func (fs *ARPCFS) zipProbe(ctx context.Context, fullPath string, size int64) boo
 		return expanded
 	}
 
-	src, err := fs.Open(ctx, fullPath)
+	parseCtx := context.WithoutCancel(ctx)
+	src, err := fs.Open(parseCtx, fullPath)
 	if err != nil {
 		fs.zipMu.Lock()
 		if fs.zipSkipped == nil {
@@ -1020,9 +1036,9 @@ func (fs *ARPCFS) zipProbe(ctx context.Context, fullPath string, size int64) boo
 	} else if fs.expandMaxEntries > 0 {
 		maxEntries = int64(fs.expandMaxEntries)
 	}
-	ov, err := parseArchiveOverlay(src.ReadAt, size, maxEntries)
+	ov, err := parseArchiveOverlay(parseCtx, src.ReadAt, size, maxEntries)
 	if err != nil {
-		if err := src.Close(ctx); err != nil {
+		if err := src.Close(parseCtx); err != nil {
 			log.Error(err, "failed to close unused archive source")
 		}
 		fs.zipMu.Lock()
@@ -1037,7 +1053,7 @@ func (fs *ARPCFS) zipProbe(ctx context.Context, fullPath string, size int64) boo
 
 	ov.zipPath = fullPath
 	ov.src = src
-	overlays := append([]*zipOverlay{ov}, fs.collectNestedOverlays(ctx, ov, maxEntries)...)
+	overlays := append([]*zipOverlay{ov}, fs.collectNestedOverlays(parseCtx, ov, maxEntries)...)
 
 	var est int64
 	for _, overlay := range overlays {
@@ -1050,7 +1066,7 @@ func (fs *ARPCFS) zipProbe(ctx context.Context, fullPath string, size int64) boo
 	}
 	if fs.zipBytes+est > zipCentralBudget {
 		fs.zipMu.Unlock()
-		if err := src.Close(ctx); err != nil {
+		if err := src.Close(parseCtx); err != nil {
 			log.Error(err, "failed to close unused archive source")
 		}
 		for _, nested := range overlays[1:] {
@@ -1061,7 +1077,7 @@ func (fs *ARPCFS) zipProbe(ctx context.Context, fullPath string, size int64) boo
 	}
 	if _, dup := fs.zipOverlays[fullPath]; dup {
 		fs.zipMu.Unlock()
-		if err := src.Close(ctx); err != nil {
+		if err := src.Close(parseCtx); err != nil {
 			log.Error(err, "failed to close unused archive source")
 		}
 		for _, nested := range overlays[1:] {
@@ -1095,7 +1111,7 @@ func (fs *ARPCFS) zipProbe(ctx context.Context, fullPath string, size int64) boo
 	return true
 }
 
-func (fs *ARPCFS) zipOpen(ctx context.Context, filename string) (*ARPCFile, bool) {
+func (fs *ARPCFS) zipOpen(filename string) (*ARPCFile, bool) {
 	if !fs.zipActive.Load() {
 		return nil, false
 	}
@@ -1135,7 +1151,7 @@ func (fs *ARPCFS) zipOpen(ctx context.Context, filename string) (*ARPCFile, bool
 }
 
 func (fs *ARPCFS) zipReadlink(ctx context.Context, filename string) ([]byte, bool, error) {
-	f, ok := fs.zipOpen(ctx, filename)
+	f, ok := fs.zipOpen(filename)
 	if !ok || os.FileMode(f.zs.ent.mode)&os.ModeSymlink == 0 {
 		return nil, false, nil
 	}
@@ -1244,9 +1260,10 @@ func (fs *ARPCFS) zipShutdown(ctx context.Context) {
 	fs.zipBytes = 0
 	fs.zipActive.Store(false)
 	fs.zipMu.Unlock()
+	closeCtx := context.WithoutCancel(ctx)
 	for _, ov := range ovs {
 		if ov.src != nil {
-			if err := ov.src.Close(ctx); err != nil {
+			if err := ov.src.Close(closeCtx); err != nil {
 				log.Error(err, "failed to close archive source during teardown")
 			}
 		}

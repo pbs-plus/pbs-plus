@@ -4,7 +4,6 @@ package notification
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"log/slog"
 	"sort"
@@ -14,7 +13,6 @@ import (
 
 	"github.com/pbs-plus/pbs-plus/internal/log"
 	"github.com/pbs-plus/pbs-plus/internal/server/coredb"
-	"uuid"
 )
 
 // DefaultBatchWaitSecs applies when a batch has no configured wait timeout.
@@ -277,7 +275,7 @@ func (bt *BatchTracker) sendBatchNotification(batch coredb.NotificationBatch, re
 		templateName = "d2d-batch-err"
 	}
 
-	tmplData, err := json.Marshal(map[string]any{
+	tmplData := map[string]any{
 		"batch":      batch.Name,
 		"total":      len(results),
 		"errors":     hasErrors,
@@ -285,38 +283,12 @@ func (bt *BatchTracker) sendBatchNotification(batch coredb.NotificationBatch, re
 		"timeout":    isTimeout,
 		"jobs":       results,
 		"datastores": dsList,
-	})
-	if err != nil {
-		log.Error(err, "failed to marshal batch template data")
-		return
 	}
 
-	tc := templateContent{
-		TemplateName: templateName,
-		Data:         tmplData,
-	}
-	tcJSON, err := json.Marshal(tc)
+	n, err := buildTemplateNotification(templateName, tmplData, severity, time.Now().Unix(), fields)
 	if err != nil {
-		log.Error(err, "failed to marshal batch template content")
+		log.Error(err, "failed to build batch template notification")
 		return
-	}
-
-	wrappedContent, err := json.Marshal(map[string]json.RawMessage{
-		"template": tcJSON,
-	})
-	if err != nil {
-		log.Error(err, "failed to wrap batch template content")
-		return
-	}
-
-	n := notification{
-		Content: wrappedContent,
-		Metadata: metadata{
-			Severity:         severity,
-			Timestamp:        time.Now().Unix(),
-			AdditionalFields: fields,
-		},
-		ID: uuid.New().String(),
 	}
 
 	mode := batch.NotificationMode

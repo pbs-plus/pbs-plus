@@ -80,7 +80,7 @@ func buildDriveDesc(addr uint16, full bool, asc byte, svalid bool, src uint16, v
 func TestDecodeStorageDescriptor(t *testing.T) {
 	descr := buildStorageDesc(1006, true, 0, 0, "UN6265L8")
 	page := buildPage(2, descr)
-	elems, _, got, err := decodeElementStatusPage(page, 1006)
+	elems, _, got, err := decodeElementStatusPage(page)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,7 +103,7 @@ func TestDecodeDriveDescriptorSourceAndBarcode(t *testing.T) {
 	// Drive addr=1, full, SValid set, source slot addr=1006, barcode UN6265L8.
 	descr := buildDriveDesc(1, true, 0, true, 1006, "UN6265L8")
 	page := buildPage(4, descr)
-	elems, _, got, err := decodeElementStatusPage(page, 1)
+	elems, _, got, err := decodeElementStatusPage(page)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,7 +133,7 @@ func TestDecodeDriveDescriptorSValidClear(t *testing.T) {
 	// SValid clear: SrcAddr must be zeroed even if bytes 10-11 hold junk.
 	descr := buildDriveDesc(1, true, 0, false, 9999, "UN6265L8")
 	page := buildPage(4, descr)
-	elems, _, _, err := decodeElementStatusPage(page, 1)
+	elems, _, _, err := decodeElementStatusPage(page)
 	if err != nil {
 		t.Fatal(err)
 	}

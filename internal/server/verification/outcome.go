@@ -3,6 +3,7 @@
 package verification
 
 import (
+	"context"
 	"fmt"
 	"time"
 
@@ -13,7 +14,7 @@ import (
 	"github.com/pbs-plus/pbs-plus/internal/server/notification"
 )
 
-func (v *verificationJob) finalizeFailure(err error) {
+func (v *verificationJob) finalizeFailure(ctx context.Context, err error) {
 	v.logger.Error(err, "verification failed")
 
 	v.mu.RLock()
@@ -33,7 +34,7 @@ func (v *verificationJob) finalizeFailure(err error) {
 		t.CloseErr(err)
 	}
 
-	if err := v.updateJobHistory(false, 0); err != nil {
+	if err := v.updateJobHistory(ctx, false, 0); err != nil {
 		v.logger.Error(err, "failed to update job history on error")
 	}
 
@@ -52,7 +53,7 @@ func (v *verificationJob) finalizeFailure(err error) {
 	}
 }
 
-func (v *verificationJob) finalizeSuccess() {
+func (v *verificationJob) finalizeSuccess(ctx context.Context) {
 	v.logger.Info("verification completed", "total_files", v.totalFiles, "failed_files", v.failedFiles, "skipped_files", v.skippedFiles)
 
 	v.mu.RLock()
@@ -71,22 +72,23 @@ func (v *verificationJob) finalizeSuccess() {
 		t.WriteString(fmt.Sprintf("  skipped: %d", skipped))
 		t.WriteString(fmt.Sprintf("End Time: %s", time.Now().Format("Mon Jan 2 15:04:05 2006")))
 
-		if failed > 0 {
+		switch {
+		case failed > 0:
 			t.CloseWarn(failed)
-			if err := v.updateJobHistory(true, failed); err != nil {
+			if err := v.updateJobHistory(ctx, true, failed); err != nil {
 				v.logger.Error(err, "failed to update job history")
 			}
-		} else if skipped > 0 {
+		case skipped > 0:
 			t.CloseWarn(skipped)
-			if err := v.updateJobHistory(true, skipped); err != nil {
+			if err := v.updateJobHistory(ctx, true, skipped); err != nil {
 				v.logger.Error(err, "failed to update job history")
 			}
-		} else {
+		default:
 			t.CloseOK()
 		}
 	}
 
-	if err := v.updateJobHistory(true, 0); err != nil {
+	if err := v.updateJobHistory(ctx, true, 0); err != nil {
 		v.logger.Error(err, "failed to update job history on success")
 	}
 
@@ -150,7 +152,7 @@ func (v *verificationJob) updateJobStatus(succeeded bool, task proxmox.Task) err
 // using the standard PBS task system (mirrors backup/restore pattern).
 
 // using the standard PBS task system (mirrors backup/restore pattern).
-func (v *verificationJob) updateJobHistory(succeeded bool, warningsNum int) error {
+func (v *verificationJob) updateJobHistory(ctx context.Context, succeeded bool, warningsNum int) error {
 	v.mu.RLock()
 	vTask := v.task
 	v.mu.RUnlock()
@@ -160,6 +162,7 @@ func (v *verificationJob) updateJobHistory(succeeded bool, warningsNum int) erro
 	}
 
 	return jobs.UpdateJobHistory(
+		context.WithoutCancel(ctx),
 		v.job.ID,
 		v.executionID,
 		0,

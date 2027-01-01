@@ -23,7 +23,7 @@ func TestNewQueuedTaskConcurrentMintSingleTask(t *testing.T) {
 		go func(i int) {
 			defer wg.Done()
 			start.Wait()
-			q, err := NewQueuedTask("backup", "store%3Ahost-race", false)
+			q, err := NewQueuedTask(t.Context(), "backup", "store%3Ahost-race", false)
 			if err != nil {
 				t.Errorf("NewQueuedTask: %v", err)
 				return

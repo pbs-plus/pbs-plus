@@ -40,7 +40,7 @@ func (s *Server) handleOpenFile(req *arpc.Request) (arpc.Response, error) {
 		}
 		return arpc.Response{Status: 403, Data: errBytes}, nil
 	}
-	if resp, err, denied := s.deniedOutsideRoots(payload.Path); denied {
+	if resp, denied, err := s.deniedOutsideRoots(payload.Path); denied {
 		return resp, err
 	}
 
@@ -50,18 +50,18 @@ func (s *Server) handleOpenFile(req *arpc.Request) (arpc.Response, error) {
 		return arpc.Response{}, wrapPathError("open", payload.Path, err)
 	}
 
-	handleId := s.handleIdGen.NextID()
-	s.handles.Set(handleId, fh)
-	dataBytes, err := cbor.Marshal(fswire.FileHandleID(handleId))
+	handleID := s.handleIDGen.NextID()
+	s.handles.Set(handleID, fh)
+	dataBytes, err := cbor.Marshal(fswire.FileHandleID(handleID))
 	if err != nil {
 		log.Error(err, "")
-		s.handles.Del(handleId)
+		s.handles.Del(handleID)
 		s.releaseHandle(fh)
 		return arpc.Response{}, err
 	}
 	log.Debug("handleOpenFile: success",
 
-		"is_dir", fh.isDir, "handle_id", handleId)
+		"is_dir", fh.isDir, "handle_id", handleID)
 
 	return arpc.Response{Status: 200, Data: dataBytes}, nil
 }
@@ -74,7 +74,7 @@ func (s *Server) handleAttr(req *arpc.Request) (arpc.Response, error) {
 		return arpc.Response{}, err
 	}
 
-	if resp, err, denied := s.deniedOutsideRoots(payload.Path); denied {
+	if resp, denied, err := s.deniedOutsideRoots(payload.Path); denied {
 		return resp, err
 	}
 	fullPath := s.abs(payload.Path)
@@ -100,11 +100,11 @@ func (s *Server) handleXattr(req *arpc.Request) (arpc.Response, error) {
 		return arpc.Response{}, err
 	}
 
-	if resp, err, denied := s.deniedOutsideRoots(payload.Path); denied {
+	if resp, denied, err := s.deniedOutsideRoots(payload.Path); denied {
 		return resp, err
 	}
 	fullPath := s.abs(payload.Path)
-	info, err := s.platformXstat(fullPath, payload.AclOnly)
+	info, err := s.platformXstat(fullPath, payload.ACLOnly)
 	if err != nil {
 		return arpc.Response{}, wrapPathError("xstat", payload.Path, err)
 	}
@@ -119,16 +119,16 @@ func (s *Server) handleXattr(req *arpc.Request) (arpc.Response, error) {
 }
 
 // deniedOutsideRoots answers a 403 when a restriction is active and filename resolves outside every allowed root.
-func (s *Server) deniedOutsideRoots(filename string) (arpc.Response, error, bool) {
+func (s *Server) deniedOutsideRoots(filename string) (arpc.Response, bool, error) {
 	if err := allowedroots.Check(s.abs(filename)); err != nil {
 		log.Warn("agentfs: path outside allowed roots", "path", filename)
 		data, err := cbor.Marshal(err.Error())
 		if err != nil {
-			return arpc.Response{}, err, true
+			return arpc.Response{}, true, err
 		}
-		return arpc.Response{Status: 403, Data: data}, nil, true
+		return arpc.Response{Status: 403, Data: data}, true, nil
 	}
-	return arpc.Response{}, nil, false
+	return arpc.Response{}, false, nil
 }
 
 func (s *Server) handleReadDir(req *arpc.Request) (resp arpc.Response, err error) {

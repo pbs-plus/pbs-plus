@@ -1,6 +1,7 @@
 package tapeio
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -11,7 +12,6 @@ import (
 	"github.com/pbs-plus/pxar/format"
 
 	mtf "github.com/pbs-plus/go-mtf"
-	_ "github.com/pbs-plus/go-mtf/besetmap"
 )
 
 // walk drives a single-threaded MTF→pxar conversion. Files are streamed
@@ -28,7 +28,7 @@ func (c *converter) walk(r *mtf.Reader) error {
 	defer c.prog.markProcessingDone()
 	defer func() { c.prog.tapePhysBytes.Store(r.Position()) }()
 
-	var lastPos int64 = r.Position()
+	lastPos := r.Position()
 	finish := func(err error) error {
 		if ferr := c.finishSnapshot(); ferr != nil && err == nil {
 			return ferr
@@ -48,7 +48,7 @@ func (c *converter) walk(r *mtf.Reader) error {
 			c.prog.tapePhysBytes.Add(pos - lastPos)
 			lastPos = pos
 		}
-		if err == io.EOF {
+		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {
@@ -135,6 +135,7 @@ func (c *converter) walkEntry(r *mtf.Reader, h *mtf.Header) error {
 		depth:   depth,
 	}
 	switch h.Type {
+	case mtf.EntryVolume:
 	case mtf.EntryDirectory:
 		c.prog.dirs.Add(1)
 		op.kind = opDir

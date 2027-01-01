@@ -67,7 +67,7 @@ func TestReadDirFullReadsInOffsetOrder(t *testing.T) {
 	storeDir, metaPath, payloadPath := createFlatTestArchive(t, 200)
 	pxarFS := openTestArchive(t, storeDir, metaPath, payloadPath)
 
-	entries, err := pxarFS.ReadDirFull(RootInode, nil)
+	entries, err := pxarFS.readDirFull(RootInode, nil)
 	if err != nil {
 		t.Fatalf("ReadDirFull: %v", err)
 	}
@@ -91,7 +91,7 @@ func TestReadDirFullEntryCacheCoversAllFiles(t *testing.T) {
 	pxarFS := openTestArchive(t, storeDir, metaPath, payloadPath)
 
 	cache := make(map[uint64]*pxar.Entry)
-	entries, err := pxarFS.ReadDirFull(RootInode, cache)
+	entries, err := pxarFS.readDirFull(RootInode, cache)
 	if err != nil {
 		t.Fatalf("ReadDirFull: %v", err)
 	}

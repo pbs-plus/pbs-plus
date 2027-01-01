@@ -19,7 +19,7 @@ func TestScriptRemovalWarnsAboutUsage(t *testing.T) {
 	if err := os.WriteFile(path, js.Render(scriptPanel), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	output, err := exec.Command(node, "testdata/script_remove.cjs", path).CombinedOutput()
+	output, err := exec.CommandContext(t.Context(), node, "testdata/script_remove.cjs", path).CombinedOutput()
 	if err != nil {
 		t.Fatalf("script removal prompt regressed: %v\n%s", err, output)
 	}

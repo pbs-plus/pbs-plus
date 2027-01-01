@@ -26,6 +26,7 @@ import (
 	"github.com/pbs-plus/pbs-plus/internal/mtls"
 	"github.com/pbs-plus/pbs-plus/internal/server/application"
 	"github.com/pbs-plus/pbs-plus/internal/server/coredb"
+	"github.com/pbs-plus/pbs-plus/internal/server/web/api/respond"
 )
 
 func testAgentCert(t *testing.T, cn string) (string, *x509.Certificate) {
@@ -164,7 +165,7 @@ func TestAgentRenewHandlerKeepsPrevAuthUntilReceived(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(payload))
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, path, bytes.NewReader(payload))
 		req.RemoteAddr = "10.0.0.2:51234"
 		if peer != nil {
 			req.TLS = &ctls.ConnectionState{PeerCertificates: []*x509.Certificate{peer}}
@@ -234,4 +235,67 @@ func TestAgentRenewHandlerKeepsPrevAuthUntilReceived(t *testing.T) {
 	_, certDParsed := parseAuth(t, certD)
 	certE := post(AgentBootstrapHandler, "/plus/agent/bootstrap", BootstrapRequest{Hostname: "agent-1", CSR: base64.StdEncoding.EncodeToString(csrPEM), OperatingSystem: "kubernetes"}, certDParsed, map[string]string{"Authorization": "Bearer " + all[0].Token})
 	expectAuths("after bootstrap", certE, "")
+}
+
+func TestAgentHandlersReturn400EnvelopeOnValidationError(t *testing.T) {
+	dir := t.TempDir()
+	crypto.SetSealKeyPath(filepath.Join(dir, "seal.key"))
+	db, err := coredb.Initialize(t.Context(), filepath.Join(dir, "agents-err.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := db.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	db.TokenManager, err = crypto.NewTokenManager(crypto.TokenConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokens := application.NewTokenService(db)
+	if err := tokens.CreateToken(time.Hour, "test"); err != nil {
+		t.Fatal(err)
+	}
+	all, err := tokens.GetAllTokens()
+	if err != nil || len(all) != 1 {
+		t.Fatalf("tokens: %v (%d)", err, len(all))
+	}
+
+	app := &application.Runtime{Token: tokens}
+	payload, err := json.Marshal(BootstrapRequest{Hostname: "agent-1", OperatingSystem: "linux", CSR: "not-base64"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	bootstrapReq := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/plus/agent/bootstrap", bytes.NewReader(payload))
+	bootstrapReq.Header.Set("Authorization", "Bearer "+all[0].Token)
+	bootstrapRec := httptest.NewRecorder()
+	AgentBootstrapHandler(app)(bootstrapRec, bootstrapReq)
+
+	if bootstrapRec.Code != http.StatusBadRequest {
+		t.Fatalf("bootstrap status = %d, want 400 (body: %s)", bootstrapRec.Code, bootstrapRec.Body.String())
+	}
+	var bootErr respond.ErrorResponse
+	if err := json.Unmarshal(bootstrapRec.Body.Bytes(), &bootErr); err != nil {
+		t.Fatalf("bootstrap error JSON: %v", err)
+	}
+	if bootErr.Success || bootErr.Status != http.StatusBadRequest {
+		t.Fatalf("bootstrap envelope = %+v, want success=false status=400", bootErr)
+	}
+
+	renewReq := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/plus/agent/renew", bytes.NewReader(payload))
+	renewRec := httptest.NewRecorder()
+	AgentRenewHandler(app)(renewRec, renewReq)
+
+	if renewRec.Code != http.StatusBadRequest {
+		t.Fatalf("renew status = %d, want 400 (body: %s)", renewRec.Code, renewRec.Body.String())
+	}
+	var renewErr respond.ErrorResponse
+	if err := json.Unmarshal(renewRec.Body.Bytes(), &renewErr); err != nil {
+		t.Fatalf("renew error JSON: %v", err)
+	}
+	if renewErr.Success || renewErr.Status != http.StatusBadRequest {
+		t.Fatalf("renew envelope = %+v, want success=false status=400", renewErr)
+	}
 }

@@ -18,7 +18,7 @@ type Server struct {
 	ctxCancel        context.CancelFunc
 	jobID            string
 	snapshot         snapshots.Snapshot
-	handleIdGen      *IDGenerator
+	handleIDGen      *IDGenerator
 	handles          *safemap.Map[uint64, *FileHandle]
 	arpcRouter       *arpc.Router
 	statFs           fswire.StatFS
@@ -47,7 +47,7 @@ func NewServer(jobID string, readMode string, snapshot snapshots.Snapshot) *Serv
 		handles:          safemap.New[uint64, *FileHandle](),
 		ctx:              ctx,
 		ctxCancel:        cancel,
-		handleIdGen:      NewIDGenerator(),
+		handleIDGen:      NewIDGenerator(),
 		allocGranularity: uint32(allocGranularity),
 		readMode:         readMode,
 		idBuf:            make([]byte, 0, 16),

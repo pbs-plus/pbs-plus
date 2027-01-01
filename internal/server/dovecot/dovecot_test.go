@@ -624,7 +624,7 @@ func TestBuildSelection(t *testing.T) {
 		t.Fatalf("unselected message was copied: %v", err)
 	}
 
-	whole, mailbox, err := buildSelection(t.TempDir(), mailDir, "Sent", "Recovered", nil)
+	whole, _, err := buildSelection(t.TempDir(), mailDir, "Sent", "Recovered", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

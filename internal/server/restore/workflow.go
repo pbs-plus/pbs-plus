@@ -27,23 +27,16 @@ type runResult struct {
 // Register keeps workflow version 1 available for existing executions and
 // registers database-aware version 2 for new executions.
 func Register(engine *jobs.Engine, app *application.Runtime) error {
-	register := func(version string, databaseAware bool) error {
-		return engine.RegisterVersion(jobs.WorkflowRestore, version, func(w *jobs.WorkflowContext) error {
-			var input jobs.RestoreInput
-			if err := json.Unmarshal(w.Execution.Payload, &input); err != nil {
-				return jobs.NonRetryable(fmt.Errorf("decoding restore workflow input: %w", err))
-			}
-			job, err := app.CoreDB.GetRestore(w.Execution.DefinitionID)
-			if err != nil {
-				return jobs.NonRetryable(fmt.Errorf("getting restore workflow definition: %w", err))
-			}
+	return jobs.RegisterDatabaseAwareVersions(
+		engine,
+		jobs.WorkflowRestore,
+		func(id string) (coredb.Restore, error) {
+			return app.CoreDB.GetRestore(id)
+		},
+		func(w *jobs.WorkflowContext, job coredb.Restore, input jobs.RestoreInput, databaseAware bool) error {
 			return runWorkflow(w, app, job, input, databaseAware)
-		})
-	}
-	if err := register("1", false); err != nil {
-		return err
-	}
-	return register("2", true)
+		},
+	)
 }
 
 func runWorkflow(w *jobs.WorkflowContext, app *application.Runtime, job coredb.Restore, input jobs.RestoreInput, databaseAware bool) error {
@@ -56,13 +49,13 @@ func runWorkflow(w *jobs.WorkflowContext, app *application.Runtime, job coredb.R
 		logger:        log.WithScope(log.Scope{JobID: job.ID}),
 		executionID:   w.Execution.ID,
 	}
-	defer b.cleanup()
-	queued, err := jobrun.Begin(w, job.ID, "reader", restoreWorkerID(job), input.Web)
+	defer b.cleanup(w.Context)
+	queued, err := jobrun.Begin(w.Context, w, job.ID, "reader", restoreWorkerID(job), input.Web)
 	if err != nil {
 		return fmt.Errorf("creating queued restore task: %w", err)
 	}
 
-	if err := jobrun.IgnoreFinalized(updateRestoreStatus(false, 0, job, proxmox.Task{UPID: queued.UPID()}, b.executionID, app)); err != nil {
+	if err := jobrun.IgnoreFinalized(updateRestoreStatus(w.Context, false, 0, job, proxmox.Task{UPID: queued.UPID()}, b.executionID, app)); err != nil {
 		b.logger.Error(err, "failed to assign queued task to restore job")
 	}
 
@@ -90,7 +83,7 @@ func runWorkflow(w *jobs.WorkflowContext, app *application.Runtime, job coredb.R
 	}
 	b.upid = startRes.UPID
 	queued.Close()
-	if err := updateRestoreStatus(false, 0, job, proxmox.Task{UPID: startRes.UPID}, b.executionID, app); err != nil {
+	if err := updateRestoreStatus(w.Context, false, 0, job, proxmox.Task{UPID: startRes.UPID}, b.executionID, app); err != nil {
 		b.logger.Error(err, "failed to assign restore task to job", "upid", startRes.UPID)
 	}
 
@@ -112,9 +105,9 @@ func runWorkflow(w *jobs.WorkflowContext, app *application.Runtime, job coredb.R
 	}
 	b.errCount.Store(runRes.ErrCount)
 
-	return w.Step("finalize", func(context.Context) error {
+	return w.Step("finalize", func(ctx context.Context) error {
 		_ = b.ensureTask(nil)
-		b.finalizeSuccess()
+		b.finalizeSuccess(ctx)
 		return nil
 	})
 }
@@ -134,9 +127,9 @@ func (b *restoreJob) ensureTask(bind func(*RestoreTask)) error {
 
 func (b *restoreJob) finalizeFailed(w jobrun.Workflow, runErr error) error {
 	return jobrun.FinalizeFailed(w, runErr, jobrun.Failure{
-		Finalize: func(context.Context, error) error {
+		Finalize: func(ctx context.Context, _ error) error {
 			_ = b.ensureTask(nil)
-			b.finalizeFailure(runErr)
+			b.finalizeFailure(ctx, runErr)
 			return nil
 		},
 		Skipped: b.createOK,

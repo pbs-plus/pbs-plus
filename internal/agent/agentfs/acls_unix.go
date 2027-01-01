@@ -11,32 +11,32 @@ import (
 )
 
 const (
-	ACL_UNDEFINED_TAG = 0x00
-	ACL_USER_OBJ      = 0x01
-	ACL_USER          = 0x02
-	ACL_GROUP_OBJ     = 0x04
-	ACL_GROUP         = 0x08
-	ACL_MASK          = 0x10
-	ACL_OTHER         = 0x20
+	aclUndefinedTag = 0x00
+	aclUserObj      = 0x01
+	aclUser         = 0x02
+	aclGroupObj     = 0x04
+	aclGroup        = 0x08
+	aclMask         = 0x10
+	aclOther        = 0x20
 
-	XATTR_NAME_ACL_ACCESS  = "system.posix_acl_access"
-	XATTR_NAME_ACL_DEFAULT = "system.posix_acl_default"
+	xattrNameACLAccess  = "system.posix_acl_access"
+	xattrNameACLDefault = "system.posix_acl_default"
 
-	ACL_EA_VERSION = 0x0002
+	aclEAVersion = 0x0002
 )
 
 func GetUnixACLs(path string, fd int) ([]fswire.PosixACL, error) {
-	access, err := getACL(path, fd, XATTR_NAME_ACL_ACCESS, false)
+	access, err := getACL(path, fd, xattrNameACLAccess, false)
 	if err != nil && !isNoAttr(err) {
 		return nil, err
 	}
 
-	defaultAcl, err := getACL(path, fd, XATTR_NAME_ACL_DEFAULT, true)
+	defaultACL, err := getACL(path, fd, xattrNameACLDefault, true)
 	if err != nil && !isNoAttr(err) {
 		return nil, err
 	}
 
-	return append(access, defaultAcl...), nil
+	return append(access, defaultACL...), nil
 }
 func getACL(path string, fd int, attr string, isDefault bool) ([]fswire.PosixACL, error) {
 	var size int
@@ -69,7 +69,7 @@ func parseUnixACL(buf []byte, isDefault bool) ([]fswire.PosixACL, error) {
 	}
 
 	version := binary.LittleEndian.Uint32(buf[0:4])
-	if version != ACL_EA_VERSION {
+	if version != aclEAVersion {
 		return nil, fmt.Errorf("unsupported ACL version: %d", version)
 	}
 
@@ -89,17 +89,17 @@ func parseUnixACL(buf []byte, isDefault bool) ([]fswire.PosixACL, error) {
 
 		var tagStr string
 		switch tag {
-		case ACL_USER_OBJ:
+		case aclUserObj:
 			tagStr = "user_obj"
-		case ACL_USER:
+		case aclUser:
 			tagStr = "user"
-		case ACL_GROUP_OBJ:
+		case aclGroupObj:
 			tagStr = "group_obj"
-		case ACL_GROUP:
+		case aclGroup:
 			tagStr = "group"
-		case ACL_MASK:
+		case aclMask:
 			tagStr = "mask"
-		case ACL_OTHER:
+		case aclOther:
 			tagStr = "other"
 		default:
 			continue

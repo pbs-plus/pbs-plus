@@ -59,7 +59,7 @@ func ParseUPID(upid string) (Task, error) {
 		case "wtype":
 			task.WorkerType = matches[i]
 		case "task_id":
-			task.TaskId = matches[i]
+			task.TaskID = matches[i]
 		case "wid":
 			task.WID = matches[i]
 		case "authid":
@@ -76,7 +76,7 @@ func (task *Task) GenerateUPID() string {
 		task.Node,
 		task.PID,
 		task.PStart,
-		task.TaskId,
+		task.TaskID,
 		task.StartTime,
 		task.WorkerType,
 		task.WID,
@@ -174,11 +174,12 @@ func BuildPxarPaths(pbsStoreRoot, ns, backupType, backupID, backupTime, fileName
 			}
 		}
 
-		if foundMpxar != "" {
+		switch {
+		case foundMpxar != "":
 			fileName = foundMpxar
-		} else if foundPxar != "" {
+		case foundPxar != "":
 			fileName = foundPxar
-		} else {
+		default:
 			return "", "", false, fmt.Errorf("no .pxar.didx or .mpxar.didx file found in %s", groupDir)
 		}
 	}

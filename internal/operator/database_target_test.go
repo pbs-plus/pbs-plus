@@ -465,7 +465,8 @@ esac
 	streamID := "test-cluster|" + backupID
 	agentsMgr.Expect(streamID)
 
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	var lc net.ListenConfig
+	ln, err := lc.Listen(ctx, "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -477,7 +478,8 @@ esac
 
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
-		c, dErr := net.DialTimeout("tcp", arpcAddr, 100*time.Millisecond)
+		dialer := net.Dialer{Timeout: 100 * time.Millisecond}
+		c, dErr := dialer.DialContext(ctx, "tcp", arpcAddr)
 		if dErr == nil {
 			_ = c.Close()
 			break
@@ -531,14 +533,12 @@ esac
 	workerDone := make(chan error, 1)
 	go func() {
 		workerDone <- RunDatabaseWorker(ctx, DatabaseWorkerRuntimeConfig{
-			WorkerRuntimeConfig: WorkerRuntimeConfig{
-				RelayAddr:          relay.Addr(),
-				RelayCAFingerprint: relay.CAFingerprint(),
-				BackupID:           backupID,
-				ReadMode:           "standard",
-				TokenFile:          tokFile,
-				Version:            "v1.0.0-test",
-			},
+			RelayAddr:          relay.Addr(),
+			RelayCAFingerprint: relay.CAFingerprint(),
+			BackupID:           backupID,
+			ReadMode:           "standard",
+			TokenFile:          tokFile,
+			Version:            "v1.0.0-test",
 			StagingDir:         t.TempDir(),
 			Engine:             DBEnginePostgreSQL,
 			Host:               "127.0.0.1",

@@ -2,7 +2,6 @@ package cli
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -10,26 +9,26 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
-	"os/signal"
-	"path/filepath"
-	"strings"
 	"sync"
-	"syscall"
 	"time"
 
-	"github.com/containers/winquit/pkg/winquit"
-	"github.com/pbs-plus/pbs-plus/internal/agent"
-	"github.com/pbs-plus/pbs-plus/internal/agent/registry"
 	"github.com/pbs-plus/pbs-plus/internal/arpc"
-	"github.com/pbs-plus/pbs-plus/internal/conf"
-	"github.com/pbs-plus/pbs-plus/internal/crypto"
 	"github.com/pbs-plus/pbs-plus/internal/log"
 	"github.com/pbs-plus/pbs-plus/internal/outpostwire"
 )
 
-const outpostReadyTimeout = time.Minute
+const (
+	outpostAcceptRetryDelay = 100 * time.Millisecond
+	outpostLogKey           = "outpost"
+)
 
-func cmdOutpost(name, listenAddr *string) {
+var (
+	outpostReadyTimeout    = time.Minute
+	outpostLoadARPCConfig  = loadARPCConfig
+	outpostConnectToServer = arpc.ConnectToServer
+)
+
+func cmdOutpost(name, listenAddr *string) int {
 	if err := outpostwire.ValidateName(*name); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
@@ -39,51 +38,33 @@ func cmdOutpost(name, listenAddr *string) {
 		os.Exit(1)
 	}
 
-	ln, err := net.Listen("tcp", *listenAddr)
+	var lc net.ListenConfig
+	ln, err := lc.Listen(context.Background(), "tcp", *listenAddr)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "outpost: listen:", err)
 		os.Exit(outpostwire.ExitListenFailed)
 	}
-	defer func() { _ = ln.Close() }()
 
-	serverURL, err := registry.GetEntry(registry.CONFIG, "ServerURL", false)
+	address, tlsConfig, err := outpostLoadARPCConfig(cmdModeOutpost)
 	if err != nil {
-		log.Error(err, "outpost: failed to get server URL")
+		_ = ln.Close()
+		log.Error(err, "outpost: config load failed")
 		os.Exit(1)
 	}
-	uri, err := agent.ParseURI(serverURL.Value)
-	if err != nil {
-		log.Error(err, "outpost: failed to parse URI")
-		os.Exit(1)
-	}
-	tlsConfig, err := agent.GetTLSConfig()
-	if err != nil {
-		log.Error(err, "outpost: failed to get TLS config")
-		os.Exit(1)
-	}
-	address := fmt.Sprintf("%s%s", strings.TrimSuffix(uri.Hostname(), ":"), conf.ARPCServerPort)
 	headers := http.Header{}
 	headers.Add(outpostwire.Header, *name)
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	signals := make(chan os.Signal, 1)
-	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM)
-	winquit.SimulateSigTermOnQuit(signals)
-	go func() {
-		select {
-		case sig := <-signals:
-			log.Info(fmt.Sprintf("outpost: received signal %v", sig))
-			cancel()
-		case <-ctx.Done():
-		}
-	}()
+	ctx, cancel := signalContext(cmdModeOutpost)
 
-	session, err := arpc.ConnectToServer(ctx, address, headers, tlsConfig)
+	session, err := outpostConnectToServer(ctx, address, headers, tlsConfig)
 	if err != nil {
+		cancel()
+		_ = ln.Close()
 		log.Error(err, "outpost: connection to server failed")
 		os.Exit(1)
 	}
+	defer func() { _ = ln.Close() }()
+	defer cancel()
 	defer session.Close()
 
 	ready := make(chan struct{})
@@ -96,20 +77,15 @@ func cmdOutpost(name, listenAddr *string) {
 	session.SetRouter(router)
 	go func() {
 		if err := session.Serve(); err != nil {
-			log.Warn("outpost: session ended", "outpost", *name, "error", err.Error())
+			log.Warn("outpost: session ended", outpostLogKey, *name, "error", err.Error())
 		}
 		cancel()
 	}()
 
-	select {
-	case <-ready:
-	case <-ctx.Done():
-		return
-	case <-time.After(outpostReadyTimeout):
-		log.Error(errors.New("server never routed the outpost tunnel"), "outpost: giving up", "outpost", *name)
-		os.Exit(1)
+	if code, ok := waitForOutpostReady(ctx, ready, outpostReadyTimeout, *name); !ok {
+		return code
 	}
-	log.Info("outpost: forwarding", "outpost", *name, "listen", *listenAddr)
+	log.Info("outpost: forwarding", outpostLogKey, *name, "listen", *listenAddr)
 
 	go func() {
 		<-ctx.Done()
@@ -123,13 +99,28 @@ func cmdOutpost(name, listenAddr *string) {
 				break
 			}
 			log.Warn("outpost: accept failed", "error", err.Error())
-			time.Sleep(100 * time.Millisecond)
+			time.Sleep(outpostAcceptRetryDelay)
 			continue
 		}
 		wg.Go(func() { forwardOutpostConn(ctx, session, conn) })
 	}
 	wg.Wait()
-	log.Info("outpost: finished", "outpost", *name)
+	log.Info("outpost: finished", outpostLogKey, *name)
+	return 0
+}
+
+func waitForOutpostReady(ctx context.Context, ready <-chan struct{}, timeout time.Duration, name string) (int, bool) {
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-ready:
+		return 0, true
+	case <-ctx.Done():
+		return 0, false
+	case <-timer.C:
+		log.Error(errors.New("server never routed the outpost tunnel"), "outpost: giving up", outpostLogKey, name)
+		return 1, false
+	}
 }
 
 func forwardOutpostConn(ctx context.Context, session *arpc.StreamPipe, conn net.Conn) {
@@ -141,21 +132,21 @@ func forwardOutpostConn(ctx context.Context, session *arpc.StreamPipe, conn net.
 	}
 }
 
-// bridge copies both directions until either side ends, then closes both so the other copy unblocks.
 func bridge(a, b io.ReadWriteCloser) error {
 	errs := make(chan error, 2)
-	go func() {
+	var wg sync.WaitGroup
+	wg.Go(func() {
 		_, err := io.Copy(b, a)
 		errs <- err
-	}()
-	go func() {
+	})
+	wg.Go(func() {
 		_, err := io.Copy(a, b)
 		errs <- err
-	}()
+	})
 	err := <-errs
 	_ = a.Close()
 	_ = b.Close()
-	<-errs
+	wg.Wait()
 	return err
 }
 
@@ -166,51 +157,12 @@ func ExecOutpost(name, listenAddr string) (*exec.Cmd, error) {
 	if err := outpostwire.ValidateListenAddr(listenAddr); err != nil {
 		return nil, err
 	}
-	execCmd, err := os.Executable()
+
+	child, err := forkChild(cmdModeOutpost, name, "--listenAddr="+listenAddr)
 	if err != nil {
-		return nil, err
-	}
-	tokenBytes, err := crypto.SecureRandomBytes(32)
-	if err != nil {
-		return nil, err
-	}
-	token := base64.StdEncoding.EncodeToString(tokenBytes)
-	tokenFile := filepath.Join(os.TempDir(), fmt.Sprintf(".pbs-plus-token-outpost-%s", name))
-	if err := os.WriteFile(tokenFile, []byte(token), 0o600); err != nil {
 		return nil, err
 	}
 
-	cmd := exec.Command(execCmd, "--cmdMode=outpost", "--id="+name, "--listenAddr="+listenAddr, "--token="+token)
-	setProcAttributes(cmd)
-	cmd.Env = os.Environ()
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return nil, err
-	}
-	stderr, err := cmd.StderrPipe()
-	if err != nil {
-		return nil, err
-	}
-	if err := cmd.Start(); err != nil {
-		if rmErr := os.Remove(tokenFile); rmErr != nil && !os.IsNotExist(rmErr) {
-			log.Error(rmErr, "")
-		}
-		return nil, err
-	}
-	log.Info("outpost: child process started", "outpost", name, "pid", cmd.Process.Pid)
-	go func() {
-		if err := relayLines(stdout, func(line string) {
-			log.Info(line, "forked", true, "outpost", name)
-		}); err != nil {
-			log.Error(err, "outpost: stdout reader stopped", "forked", true, "outpost", name)
-		}
-	}()
-	go func() {
-		if err := relayLines(stderr, func(line string) {
-			log.Error(errors.New(line), "", "forked", true, "outpost", name)
-		}); err != nil {
-			log.Error(err, "outpost: stderr reader stopped", "forked", true, "outpost", name)
-		}
-	}()
-	return cmd, nil
+	startChildLogRelay(cmdModeOutpost, child.stdout, child.stderr, nil, outpostLogKey, name)
+	return child.cmd, nil
 }

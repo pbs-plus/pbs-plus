@@ -85,21 +85,21 @@ func actor(r *http.Request) string {
 }
 
 // boundRepo loads name and, for token callers, checks the provisioner may act on environment.
-func boundRepo(w http.ResponseWriter, r *http.Request, name, environment string) (s3repo.Repository, bool) {
+func boundRepo(w http.ResponseWriter, r *http.Request, name, environment string) bool {
 	repo, ok, err := s3repo.Load(name)
 	if err != nil {
 		respond.WriteErrorResponse(w, err)
-		return s3repo.Repository{}, false
+		return false
 	}
 	if !ok {
 		respond.NotFound(w, "no such repository: %s", name)
-		return s3repo.Repository{}, false
+		return false
 	}
 	if token := r.Header.Get(tokenAuthIDHeader); token != "" && !repo.ScopeAllowed(token, environment) {
 		respond.Error(w, http.StatusForbidden, s3repo.ErrEnvironmentDenied)
-		return s3repo.Repository{}, false
+		return false
 	}
-	return repo, true
+	return true
 }
 
 func writeScopeError(w http.ResponseWriter, err error) {
@@ -162,7 +162,7 @@ func ScopeCollectionHandler() http.HandlerFunc {
 				respond.BadRequest(w, "%v", err)
 				return
 			}
-			if _, ok := boundRepo(w, r, name, req.Environment); !ok {
+			if !boundRepo(w, r, name, req.Environment) {
 				return
 			}
 			scope, secret, created, err := s3repo.CreateScope(r.Context(), name, req, actor(r))
@@ -197,7 +197,7 @@ func ScopeHandler() http.HandlerFunc {
 			writeScopeError(w, err)
 			return
 		}
-		if _, ok := boundRepo(w, r, name, scope.Environment); !ok {
+		if !boundRepo(w, r, name, scope.Environment) {
 			return
 		}
 		switch r.Method {
@@ -226,7 +226,7 @@ func ScopeArchiveHandler() http.HandlerFunc {
 			writeScopeError(w, err)
 			return
 		}
-		if _, ok := boundRepo(w, r, name, scope.Environment); !ok {
+		if !boundRepo(w, r, name, scope.Environment) {
 			return
 		}
 		if err := s3repo.ArchiveScope(r.Context(), name, database, actor(r)); err != nil {
@@ -264,7 +264,7 @@ func ScopeRotateHandler() http.HandlerFunc {
 			writeScopeError(w, err)
 			return
 		}
-		if _, ok := boundRepo(w, r, name, scope.Environment); !ok {
+		if !boundRepo(w, r, name, scope.Environment) {
 			return
 		}
 		rotated, secret, err := s3repo.RotateScope(r.Context(), name, database, grace, actor(r))
@@ -311,7 +311,7 @@ func ScopeRestoreURLHandler() http.HandlerFunc {
 			writeScopeError(w, err)
 			return
 		}
-		if _, ok := boundRepo(w, r, name, scope.Environment); !ok {
+		if !boundRepo(w, r, name, scope.Environment) {
 			return
 		}
 		signed, expiry, err := s3repo.RestoreURL(r.Context(), name, database, request.Key, expires, actor(r))
@@ -370,7 +370,7 @@ func ProvisionerCollectionHandler() http.HandlerFunc {
 					respond.NotFound(w, "no such repository: %s", name)
 					return
 				}
-				if strings.Contains(err.Error(), "invalid") {
+				if errors.Is(err, s3repo.ErrInvalidInput) {
 					respond.BadRequest(w, "%v", err)
 					return
 				}
@@ -418,7 +418,7 @@ func EnvironmentCollectionHandler() http.HandlerFunc {
 					respond.NotFound(w, "no such repository: %s", name)
 					return
 				}
-				if strings.Contains(err.Error(), "environment") {
+				if errors.Is(err, s3repo.ErrInvalidInput) {
 					respond.BadRequest(w, "%v", err)
 					return
 				}

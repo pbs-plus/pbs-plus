@@ -27,18 +27,11 @@ func AgentLogHandler(app *application.Runtime) http.HandlerFunc {
 
 		err := log.ParseAndLogWindowsEntry(r.Body)
 		if err != nil {
-			w.WriteHeader(http.StatusInternalServerError)
 			respond.WriteErrorResponse(w, err)
 			return
 		}
 
-		w.Header().Set("Content-Type", "application/json")
-		err = json.NewEncoder(w).Encode(map[string]string{"success": "true"})
-		if err != nil {
-			w.WriteHeader(http.StatusInternalServerError)
-			respond.WriteErrorResponse(w, err)
-			return
-		}
+		respond.JSON(w, http.StatusOK, map[string]string{"success": "true"})
 	}
 }
 
@@ -47,6 +40,35 @@ type BootstrapRequest struct {
 	CSR             string             `json:"csr"`
 	OperatingSystem string             `json:"os"`
 	Drives          []fswire.DriveInfo `json:"drives"`
+}
+
+func requestClientIP(r *http.Request) string {
+	clientIP := r.RemoteAddr
+	if forwarded := r.Header.Get("X-FORWARDED-FOR"); forwarded != "" {
+		clientIP = forwarded
+	}
+	return strings.Split(clientIP, ":")[0]
+}
+
+func validateAndSignAgentRequest(w http.ResponseWriter, app *application.Runtime, reqParsed BootstrapRequest) (string, string, bool) {
+	if len(reqParsed.Drives) == 0 && reqParsed.OperatingSystem != "kubernetes" {
+		respond.BadRequest(w, "no drives provided")
+		return "", "", false
+	}
+
+	decodedCSR, err := base64.StdEncoding.DecodeString(reqParsed.CSR)
+	if err != nil {
+		respond.Error(w, http.StatusBadRequest, err)
+		return "", "", false
+	}
+
+	cert, ca, err := app.CertManager.SignCSR(decodedCSR)
+	if err != nil {
+		respond.WriteErrorResponse(w, err)
+		return "", "", false
+	}
+
+	return base64.StdEncoding.EncodeToString(cert), base64.StdEncoding.EncodeToString(ca), true
 }
 
 func AgentBootstrapHandler(app *application.Runtime) http.HandlerFunc {
@@ -59,77 +81,38 @@ func AgentBootstrapHandler(app *application.Runtime) http.HandlerFunc {
 		authHeader := r.Header.Get("Authorization")
 		authHeaderSplit := strings.Split(authHeader, " ")
 		if len(authHeaderSplit) != 2 || authHeaderSplit[0] != "Bearer" {
-			w.WriteHeader(http.StatusUnauthorized)
-			respond.WriteErrorResponse(w, fmt.Errorf("[%s]: unauthorized bearer access: %s", r.RemoteAddr, authHeader))
-			log.Error(fmt.Errorf("[%s]: unauthorized bearer access: %s", r.RemoteAddr, authHeader), "")
+			respond.Error(w, http.StatusUnauthorized, fmt.Errorf("[%s]: unauthorized bearer access: %s", r.RemoteAddr, authHeader))
 			return
 		}
 
 		tokenStr := authHeaderSplit[1]
 		token, err := app.Token.GetToken(tokenStr)
 		if err != nil {
-			w.WriteHeader(http.StatusUnauthorized)
-			respond.WriteErrorResponse(w, fmt.Errorf("[%s]: token not found", r.RemoteAddr))
-			log.Error(fmt.Errorf("[%s]: token not found", r.RemoteAddr), "")
+			respond.Error(w, http.StatusUnauthorized, fmt.Errorf("[%s]: token not found", r.RemoteAddr))
 			return
 		}
 
 		if token.Revoked {
-			w.WriteHeader(http.StatusUnauthorized)
-			respond.WriteErrorResponse(w, fmt.Errorf("[%s]: token already revoked", r.RemoteAddr))
-			log.Error(fmt.Errorf("[%s]: token already revoked", r.RemoteAddr), "")
+			respond.Error(w, http.StatusUnauthorized, fmt.Errorf("[%s]: token already revoked", r.RemoteAddr))
 			return
 		}
 
 		var reqParsed BootstrapRequest
 		err = json.NewDecoder(r.Body).Decode(&reqParsed)
 		if err != nil {
-			w.WriteHeader(http.StatusBadRequest)
-			respond.WriteErrorResponse(w, err)
-			log.Error(err, "")
+			respond.Error(w, http.StatusBadRequest, err)
 			return
 		}
 
-		if len(reqParsed.Drives) == 0 && reqParsed.OperatingSystem != "kubernetes" {
-			w.WriteHeader(http.StatusBadRequest)
-			respond.WriteErrorResponse(w, fmt.Errorf("no drives provided"))
-			log.Error(fmt.Errorf("no drives provided"), "")
+		encodedCert, encodedCA, ok := validateAndSignAgentRequest(w, app, reqParsed)
+		if !ok {
 			return
 		}
-
-		decodedCSR, err := base64.StdEncoding.DecodeString(reqParsed.CSR)
-		if err != nil {
-			w.WriteHeader(http.StatusBadRequest)
-			respond.WriteErrorResponse(w, err)
-			log.Error(err, "")
-			return
-		}
-
-		cert, ca, err := app.CertManager.SignCSR(decodedCSR)
-		if err != nil {
-			w.WriteHeader(http.StatusInternalServerError)
-			respond.WriteErrorResponse(w, err)
-			log.Error(err, "")
-			return
-		}
-
-		encodedCert := base64.StdEncoding.EncodeToString(cert)
-		encodedCA := base64.StdEncoding.EncodeToString(ca)
-
-		clientIP := r.RemoteAddr
-
-		forwarded := r.Header.Get("X-FORWARDED-FOR")
-		if forwarded != "" {
-			clientIP = forwarded
-		}
-
-		clientIP = strings.Split(clientIP, ":")[0]
+		clientIP := requestClientIP(r)
 		log.Info("bootstrapping target")
 		tx, err := app.Target.NewTransaction()
 		if err != nil {
-			w.WriteHeader(http.StatusInternalServerError)
 			respond.WriteErrorResponse(w, err)
-			log.Error(err, "")
 			return
 		}
 
@@ -149,9 +132,7 @@ func AgentBootstrapHandler(app *application.Runtime) http.HandlerFunc {
 				if err := tx.Rollback(); err != nil {
 					log.Error(err, "")
 				}
-				w.WriteHeader(http.StatusInternalServerError)
 				respond.WriteErrorResponse(w, err)
-				log.Error(err, "")
 				return
 			}
 
@@ -160,9 +141,7 @@ func AgentBootstrapHandler(app *application.Runtime) http.HandlerFunc {
 				if err := tx.Rollback(); err != nil {
 					log.Error(err, "")
 				}
-				w.WriteHeader(http.StatusInternalServerError)
 				respond.WriteErrorResponse(w, err)
-				log.Error(err, "")
 				return
 			}
 		} else {
@@ -172,9 +151,7 @@ func AgentBootstrapHandler(app *application.Runtime) http.HandlerFunc {
 				if err := tx.Rollback(); err != nil {
 					log.Error(err, "")
 				}
-				w.WriteHeader(http.StatusInternalServerError)
 				respond.WriteErrorResponse(w, err)
-				log.Error(err, "")
 				return
 			}
 		}
@@ -210,9 +187,7 @@ func AgentBootstrapHandler(app *application.Runtime) http.HandlerFunc {
 					if err := tx.Rollback(); err != nil {
 						log.Error(err, "")
 					}
-					w.WriteHeader(http.StatusInternalServerError)
 					respond.WriteErrorResponse(w, err)
-					log.Error(err, "")
 					return
 				}
 
@@ -221,9 +196,7 @@ func AgentBootstrapHandler(app *application.Runtime) http.HandlerFunc {
 					if err := tx.Rollback(); err != nil {
 						log.Error(err, "")
 					}
-					w.WriteHeader(http.StatusInternalServerError)
 					respond.WriteErrorResponse(w, err)
-					log.Error(err, "")
 					return
 				}
 				log.Info("updated existing target auth")
@@ -233,9 +206,7 @@ func AgentBootstrapHandler(app *application.Runtime) http.HandlerFunc {
 					if err := tx.Rollback(); err != nil {
 						log.Error(err, "")
 					}
-					w.WriteHeader(http.StatusInternalServerError)
 					respond.WriteErrorResponse(w, err)
-					log.Error(err, "")
 					return
 				}
 				log.Info("created new target")
@@ -247,20 +218,11 @@ func AgentBootstrapHandler(app *application.Runtime) http.HandlerFunc {
 			if err := tx.Rollback(); err != nil {
 				log.Error(err, "")
 			}
-			w.WriteHeader(http.StatusInternalServerError)
 			respond.WriteErrorResponse(w, err)
-			log.Error(err, "")
 			return
 		}
 
-		w.Header().Set("Content-Type", "application/json")
-		err = json.NewEncoder(w).Encode(map[string]string{"ca": encodedCA, "cert": encodedCert})
-		if err != nil {
-			w.WriteHeader(http.StatusInternalServerError)
-			respond.WriteErrorResponse(w, err)
-			log.Error(err, "")
-			return
-		}
+		respond.JSON(w, http.StatusOK, map[string]string{"ca": encodedCA, "cert": encodedCert})
 	}
 }
 
@@ -287,60 +249,26 @@ func AgentRenewHandler(app *application.Runtime) http.HandlerFunc {
 		var reqParsed BootstrapRequest
 		err := json.NewDecoder(r.Body).Decode(&reqParsed)
 		if err != nil {
-			w.WriteHeader(http.StatusBadRequest)
-			respond.WriteErrorResponse(w, err)
-			log.Error(err, "")
+			respond.Error(w, http.StatusBadRequest, err)
 			return
 		}
 
 		authHostname := r.Header.Get("X-PBS-Authenticated-Agent")
 		if authHostname != "" && authHostname != reqParsed.Hostname {
-			w.WriteHeader(http.StatusForbidden)
-			hostnameErr := fmt.Errorf("hostname mismatch: authenticated as %q but request claims %q", authHostname, reqParsed.Hostname)
-			respond.WriteErrorResponse(w, hostnameErr)
-			log.Error(hostnameErr, "")
+			respond.Error(w, http.StatusForbidden, fmt.Errorf("hostname mismatch: authenticated as %q but request claims %q", authHostname, reqParsed.Hostname))
 			return
 		}
 
-		if len(reqParsed.Drives) == 0 && reqParsed.OperatingSystem != "kubernetes" {
-			w.WriteHeader(http.StatusBadRequest)
-			respond.WriteErrorResponse(w, fmt.Errorf("no drives provided"))
-			log.Error(fmt.Errorf("no drives provided"), "")
+		encodedCert, encodedCA, ok := validateAndSignAgentRequest(w, app, reqParsed)
+		if !ok {
 			return
 		}
-
-		decodedCSR, err := base64.StdEncoding.DecodeString(reqParsed.CSR)
-		if err != nil {
-			w.WriteHeader(http.StatusBadRequest)
-			respond.WriteErrorResponse(w, err)
-			log.Error(err, "")
-			return
-		}
-
-		cert, ca, err := app.CertManager.SignCSR(decodedCSR)
-		if err != nil {
-			w.WriteHeader(http.StatusInternalServerError)
-			respond.WriteErrorResponse(w, err)
-			log.Error(err, "")
-			return
-		}
-
-		encodedCert := base64.StdEncoding.EncodeToString(cert)
-		encodedCA := base64.StdEncoding.EncodeToString(ca)
-
-		clientIP := r.RemoteAddr
-		forwarded := r.Header.Get("X-FORWARDED-FOR")
-		if forwarded != "" {
-			clientIP = forwarded
-		}
-		clientIP = strings.Split(clientIP, ":")[0]
+		clientIP := requestClientIP(r)
 		log.Info("renewing target certificates")
 
 		tx, err := app.Target.NewTransaction()
 		if err != nil {
-			w.WriteHeader(http.StatusInternalServerError)
 			respond.WriteErrorResponse(w, err)
-			log.Error(err, "")
 			return
 		}
 
@@ -349,9 +277,7 @@ func AgentRenewHandler(app *application.Runtime) http.HandlerFunc {
 			if err := tx.Rollback(); err != nil {
 				log.Error(err, "")
 			}
-			w.WriteHeader(http.StatusInternalServerError)
 			respond.WriteErrorResponse(w, err)
-			log.Error(err, "")
 			return
 		}
 
@@ -360,9 +286,7 @@ func AgentRenewHandler(app *application.Runtime) http.HandlerFunc {
 			if err := tx.Rollback(); err != nil {
 				log.Error(err, "")
 			}
-			w.WriteHeader(http.StatusInternalServerError)
 			respond.WriteErrorResponse(w, err)
-			log.Error(err, "")
 			return
 		}
 
@@ -385,9 +309,7 @@ func AgentRenewHandler(app *application.Runtime) http.HandlerFunc {
 			if err := tx.Rollback(); err != nil {
 				log.Error(err, "")
 			}
-			w.WriteHeader(http.StatusInternalServerError)
 			respond.WriteErrorResponse(w, err)
-			log.Error(err, "")
 			return
 		}
 
@@ -426,9 +348,7 @@ func AgentRenewHandler(app *application.Runtime) http.HandlerFunc {
 				if err := tx.Rollback(); err != nil {
 					log.Error(err, "")
 				}
-				w.WriteHeader(http.StatusInternalServerError)
 				respond.WriteErrorResponse(w, err)
-				log.Error(err, "")
 				return
 			}
 
@@ -437,9 +357,7 @@ func AgentRenewHandler(app *application.Runtime) http.HandlerFunc {
 				if err := tx.Rollback(); err != nil {
 					log.Error(err, "")
 				}
-				w.WriteHeader(http.StatusInternalServerError)
 				respond.WriteErrorResponse(w, err)
-				log.Error(err, "")
 				return
 			}
 			log.Info("renewed target certificate")
@@ -450,19 +368,10 @@ func AgentRenewHandler(app *application.Runtime) http.HandlerFunc {
 			if err := tx.Rollback(); err != nil {
 				log.Error(err, "")
 			}
-			w.WriteHeader(http.StatusInternalServerError)
 			respond.WriteErrorResponse(w, err)
-			log.Error(err, "")
 			return
 		}
 
-		w.Header().Set("Content-Type", "application/json")
-		err = json.NewEncoder(w).Encode(map[string]string{"ca": encodedCA, "cert": encodedCert})
-		if err != nil {
-			w.WriteHeader(http.StatusInternalServerError)
-			respond.WriteErrorResponse(w, err)
-			log.Error(err, "")
-			return
-		}
+		respond.JSON(w, http.StatusOK, map[string]string{"ca": encodedCA, "cert": encodedCert})
 	}
 }

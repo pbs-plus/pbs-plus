@@ -7,7 +7,7 @@ import (
 	"fmt"
 )
 
-func decodeElementStatusPage(data []byte, start uint16) (elems []rawElement, lastAddr uint16, got uint16, err error) {
+func decodeElementStatusPage(data []byte) (elems []rawElement, lastAddr uint16, got uint16, err error) {
 	if len(data) < 8 {
 		return nil, 0, 0, ErrElementStatusTooShort
 	}
@@ -29,7 +29,6 @@ func decodeElementStatusPage(data []byte, start uint16) (elems []rawElement, las
 		body = body[8+int(byteCount):]
 
 		pVolTag := flags&0x80 != 0
-		aVolTag := flags&0x40 != 0
 
 		if descLen == 0 {
 			return nil, 0, 0, ErrElementDescZero
@@ -39,7 +38,7 @@ func decodeElementStatusPage(data []byte, start uint16) (elems []rawElement, las
 		}
 		for off := 0; off+int(descLen) <= len(descr); off += int(descLen) {
 			d := descr[off : off+int(descLen)]
-			e, derr := decodeDescriptor(d, typeCode, pVolTag, aVolTag)
+			e, derr := decodeDescriptor(d, typeCode, pVolTag)
 			if derr != nil {
 				err = derr
 				return
@@ -57,7 +56,7 @@ func decodeElementStatusPage(data []byte, start uint16) (elems []rawElement, las
 	return elems, lastAddr, got, nil
 }
 
-func decodeDescriptor(d []byte, typeCode byte, pVolTag, aVolTag bool) (rawElement, error) {
+func decodeDescriptor(d []byte, typeCode byte, pVolTag bool) (rawElement, error) {
 	if len(d) < 8 {
 		return rawElement{}, fmt.Errorf("descriptor too short (%d bytes)", len(d))
 	}

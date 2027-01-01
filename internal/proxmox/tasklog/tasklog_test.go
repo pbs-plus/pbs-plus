@@ -77,7 +77,7 @@ func TestWorkerTask_Lifecycle(t *testing.T) {
 		t.Fatalf("ReadStatusFromLog = %#v, want error boom", state)
 	}
 
-	task, err := GetTaskByUPID(upid)
+	task, err := GetTaskByUPID(t.Context(), upid)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -141,7 +141,7 @@ func TestRequestAbortRunsHooks(t *testing.T) {
 func TestQueuedTask_CloseRemovesTaskWithoutArchiving(t *testing.T) {
 	setupTaskDirs(t)
 
-	queued, err := NewQueuedTask("backup", "abc", true)
+	queued, err := NewQueuedTask(t.Context(), "backup", "abc", true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -151,7 +151,7 @@ func TestQueuedTask_CloseRemovesTaskWithoutArchiving(t *testing.T) {
 		t.Fatalf("QueuedState = %q, want queued message", got)
 	}
 
-	r, ok := ResolveHistoryFields(upid)
+	r, ok := ResolveHistoryFields(t.Context(), upid)
 	if !ok || r.State != "QUEUED: job started from web UI" {
 		t.Fatalf("ResolveHistoryFields = %+v, %v; want queued state", r, ok)
 	}
@@ -160,7 +160,7 @@ func TestQueuedTask_CloseRemovesTaskWithoutArchiving(t *testing.T) {
 	if got := QueuedState(upid); got != "RUNNING: task output" {
 		t.Fatalf("QueuedState after output = %q, want running state", got)
 	}
-	r, ok = ResolveHistoryFields(upid)
+	r, ok = ResolveHistoryFields(t.Context(), upid)
 	if !ok || r.State != "RUNNING: task output" {
 		t.Fatalf("ResolveHistoryFields after output = %+v, %v; want running state", r, ok)
 	}
@@ -169,7 +169,7 @@ func TestQueuedTask_CloseRemovesTaskWithoutArchiving(t *testing.T) {
 	if got := QueuedState(upid); got != "RUNNING: post-backup script" {
 		t.Fatalf("QueuedState = %q, want running post-script state", got)
 	}
-	r, ok = ResolveHistoryFields(upid)
+	r, ok = ResolveHistoryFields(t.Context(), upid)
 	if !ok || r.State != "RUNNING: post-backup script" {
 		t.Fatalf("ResolveHistoryFields = %+v, %v; want running post-script state", r, ok)
 	}
@@ -261,7 +261,7 @@ func TestReconcile_FoldsDeadWorkers(t *testing.T) {
 func TestReconcileKeepsLiveForeignWorker(t *testing.T) {
 	setupTaskDirs(t)
 
-	cmd := exec.Command(os.Args[0], "-test.run=^TestTasklogHelperProcess$")
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestTasklogHelperProcess$")
 	cmd.Env = append(os.Environ(), "GO_WANT_TASKLOG_HELPER_PROCESS=1")
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -320,7 +320,7 @@ func TestReconcileKeepsLiveForeignWorker(t *testing.T) {
 		t.Fatalf("archive = %#v, want empty: the owning process archives its own task", archive)
 	}
 
-	resolved, err := GetTaskByUPID(upid)
+	resolved, err := GetTaskByUPID(t.Context(), upid)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -333,7 +333,8 @@ func TestTasklogHelperProcess(t *testing.T) {
 	if os.Getenv("GO_WANT_TASKLOG_HELPER_PROCESS") != "1" {
 		return
 	}
-	ln, err := net.Listen("unix", controlSocketPath())
+	var lc net.ListenConfig
+	ln, err := lc.Listen(t.Context(), "unix", controlSocketPath())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -587,8 +588,8 @@ func TestReadStatusFromLogPBSFindMapSemantics(t *testing.T) {
 		t.Fatalf("ReadStatusFromLog = %+v, want error 'real failure'", state)
 	}
 
-	unregisterWorker(wt.Task.TaskId)
-	task, err := GetTaskByUPID(wt.UPID())
+	unregisterWorker(wt.Task.TaskID)
+	task, err := GetTaskByUPID(t.Context(), wt.UPID())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -616,7 +617,8 @@ func TestControlSocketPBSProtocol(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	conn, err := net.Dial("unix", controlSocketPath())
+	var dialer net.Dialer
+	conn, err := dialer.DialContext(t.Context(), "unix", controlSocketPath())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -681,7 +683,7 @@ func TestFindNewWorkerTask(t *testing.T) {
 	}
 	defer other.CloseOK()
 
-	queued, err := NewQueuedTask("backup", workerID, false)
+	queued, err := NewQueuedTask(t.Context(), "backup", workerID, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -829,5 +831,77 @@ func TestTaskWriteGuardrails(t *testing.T) {
 	line = RenderStatusLine(wt2.UPID(), &TaskState{Status: StatusError, Message: ""})
 	if _, state, err := ParseStatusLine(strings.TrimRight(line, "\n")); err != nil || state == nil || state.Message == "" {
 		t.Fatalf("empty-message guard failed: line %q err %v state %#v", line, err, state)
+	}
+}
+
+func TestReopenWorkerTaskCreatesWorldReadableLogFile(t *testing.T) {
+	setupTaskDirs(t)
+	oldMask := syscall.Umask(0)
+	t.Cleanup(func() { syscall.Umask(oldMask) })
+
+	upid := NewTask("pbsplus", "test", "reopen-mode").UPID
+	wt, err := ReopenWorkerTask(upid)
+	if err != nil {
+		t.Fatalf("ReopenWorkerTask: %v", err)
+	}
+	wt.CloseOK()
+
+	logPath, err := UPIDLogPath(upid)
+	if err != nil {
+		t.Fatalf("UPIDLogPath: %v", err)
+	}
+	fileInfo, err := os.Stat(logPath)
+	if err != nil {
+		t.Fatalf("stat log file: %v", err)
+	}
+	if got := fileInfo.Mode().Perm(); got != 0o644 {
+		t.Fatalf("log file mode = %#o, want 0644", got)
+	}
+	dirInfo, err := os.Stat(filepath.Dir(logPath))
+	if err != nil {
+		t.Fatalf("stat log dir: %v", err)
+	}
+	if got := dirInfo.Mode().Perm(); got != 0o755 {
+		t.Fatalf("log dir mode = %#o, want 0755", got)
+	}
+}
+
+func TestNewWorkerTaskCreatesWorldTraversableDirs(t *testing.T) {
+	setupTaskDirs(t)
+	dir := filepath.Join(taskDir, "fresh-tasks")
+	taskDir, activeTasks, archivePath, lockPath = dir, filepath.Join(dir, "active"), filepath.Join(dir, "archive"), filepath.Join(dir, ".active.lock")
+
+	oldMask := syscall.Umask(0)
+	t.Cleanup(func() { syscall.Umask(oldMask) })
+
+	if err := Reconcile(""); err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+
+	wt, err := NewWorkerTask("pbsplus", "test", "dir-mode")
+	if err != nil {
+		t.Fatalf("NewWorkerTask: %v", err)
+	}
+	upid := wt.UPID()
+	wt.CloseOK()
+
+	taskDirInfo, err := os.Stat(taskDir)
+	if err != nil {
+		t.Fatalf("stat task dir: %v", err)
+	}
+	if got := taskDirInfo.Mode().Perm(); got != 0o755 {
+		t.Fatalf("task dir mode = %#o, want 0755", got)
+	}
+
+	logPath, err := UPIDLogPath(upid)
+	if err != nil {
+		t.Fatalf("UPIDLogPath: %v", err)
+	}
+	logDirInfo, err := os.Stat(filepath.Dir(logPath))
+	if err != nil {
+		t.Fatalf("stat log dir: %v", err)
+	}
+	if got := logDirInfo.Mode().Perm(); got != 0o755 {
+		t.Fatalf("log dir mode = %#o, want 0755", got)
 	}
 }

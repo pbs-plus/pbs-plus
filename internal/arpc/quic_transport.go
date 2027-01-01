@@ -83,9 +83,6 @@ func NewQuicServerPipe(ctx context.Context, conn *quic.Conn) *QuicPipe {
 }
 
 func DialQuic(ctx context.Context, serverAddr string, tlsConfig *tls.Config, headers http.Header) (*QuicPipe, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	if tlsConfig == nil || len(tlsConfig.Certificates) == 0 {
 		return nil, fmt.Errorf("TLS configuration must include client certificate")
 	}
@@ -210,126 +207,28 @@ func (q *QuicPipe) Serve() error {
 	}
 }
 
-func (q *QuicPipe) call(ctx context.Context, method string, payload any) (ARPCStream, *Response, error) {
-	stream, err := q.conn.OpenStreamSync(ctx)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	enc := q.cborEnc.NewEncoder(stream)
-	dec := q.cborDec.NewDecoder(stream)
-
-	if deadline, ok := ctx.Deadline(); ok {
-		if err := stream.SetDeadline(deadline); err != nil {
-			log.Error(err, "arpc: failed to set stream deadline")
-		}
-	}
-
-	var payloadBytes []byte
-	if payload != nil {
-		switch p := payload.(type) {
-		case []byte:
-			payloadBytes = p
-		default:
-			payloadBytes, err = q.cborEnc.Marshal(p)
-			if err != nil {
-				releaseStream(stream)
-				return nil, nil, fmt.Errorf("marshal payload: %w", err)
-			}
-		}
-	}
-
-	req := Request{Method: method, Payload: payloadBytes}
-	if err := enc.Encode(req); err != nil {
-		releaseStream(stream)
-		return nil, nil, fmt.Errorf("write request: %w", err)
-	}
-
-	var resp Response
-	if err := dec.Decode(&resp); err != nil {
-		releaseStream(stream)
-		if ctx.Err() != nil {
-			return nil, nil, ctx.Err()
-		}
-		return nil, nil, fmt.Errorf("decode response: %w", err)
-	}
-
-	return stream, &resp, nil
+func (q *QuicPipe) openRPCStream(ctx context.Context) (ARPCStream, error) {
+	return q.conn.OpenStreamSync(ctx)
 }
 
-func (q *QuicPipe) checkRPCError(resp *Response) error {
-	if resp.Status != http.StatusOK {
-		if len(resp.Data) > 0 {
-			var serErr SerializableError
-			if err := q.cborDec.Unmarshal(resp.Data, &serErr); err == nil {
-				return UnwrapError(serErr)
-			}
-		}
-		return fmt.Errorf("RPC error: %s (status %d)", resp.Message, resp.Status)
+func (q *QuicPipe) caller() rpcCaller {
+	return rpcCaller{
+		enc:    q.cborEnc,
+		dec:    q.cborDec,
+		opener: q,
 	}
-	return nil
 }
 
 func (q *QuicPipe) Call(ctx context.Context, method string, payload any, out any) error {
-	stream, resp, err := q.call(ctx, method, payload)
-	if err != nil {
-		return err
-	}
-	defer releaseStream(stream)
-
-	if resp.Status == StatusRawStream {
-		handler, ok := out.(RawStreamHandler)
-		if !ok || handler == nil {
-			return fmt.Errorf("invalid out handler while in raw stream mode")
-		}
-
-		if err := performHandshake(stream); err != nil {
-			return err
-		}
-
-		return handler(stream)
-	}
-
-	if err := q.checkRPCError(resp); err != nil {
-		return err
-	}
-
-	if out == nil || len(resp.Data) == 0 {
-		return nil
-	}
-	switch dst := out.(type) {
-	case *[]byte:
-		*dst = append((*dst)[:0], resp.Data...)
-		return nil
-	default:
-		return q.cborDec.Unmarshal(resp.Data, out)
-	}
+	return q.caller().Call(ctx, method, payload, out)
 }
 
 func (q *QuicPipe) CallData(ctx context.Context, method string, payload any) ([]byte, error) {
-	var out []byte
-	if err := q.Call(ctx, method, payload, &out); err != nil {
-		return nil, err
-	}
-	return out, nil
+	return q.caller().CallData(ctx, method, payload)
 }
 
 func (q *QuicPipe) CallMessage(ctx context.Context, method string, payload any) (string, error) {
-	stream, resp, err := q.call(ctx, method, payload)
-	if err != nil {
-		return "", err
-	}
-	defer releaseStream(stream)
-
-	if resp.Status == StatusRawStream {
-		return "", fmt.Errorf("RPC error: raw stream not supported by CallMessage (status %d)", StatusRawStream)
-	}
-
-	if err := q.checkRPCError(resp); err != nil {
-		return "", err
-	}
-
-	return resp.Message, nil
+	return q.caller().CallMessage(ctx, method, payload)
 }
 
 func (q *QuicPipe) GetState() ConnectionState {
@@ -362,23 +261,6 @@ func statelessResetKey(secret []byte) (*quic.StatelessResetKey, error) {
 	var key quic.StatelessResetKey
 	copy(key[:], out)
 	return &key, nil
-}
-
-// NewQuicTransport binds the UDP socket for the ARPC QUIC endpoint. The caller
-// owns the returned transport and must Close it; closing a Listener derived
-// from it does not release the socket.
-func NewQuicTransport(addr string, resetSecret []byte) (*quic.Transport, error) {
-	udpAddr, err := net.ResolveUDPAddr("udp", addr)
-	if err != nil {
-		return nil, fmt.Errorf("resolve quic address %q: %w", addr, err)
-	}
-
-	udpConn, err := net.ListenUDP("udp", udpAddr)
-	if err != nil {
-		return nil, fmt.Errorf("QUIC listen on %s: %w", addr, err)
-	}
-
-	return NewQuicTransportFromPacketConn(udpConn, resetSecret)
 }
 
 // NewQuicTransportFromPacketConn constructs a QUIC transport over an existing
@@ -507,9 +389,7 @@ func ServeQuic(ctx context.Context, agentsManager *AgentsManager, listener *quic
 			}()
 
 			qPipe.SetRouter(router)
-			if err := qPipe.Serve(); err != nil {
-				log.Error(err, "arpc: quic pipe serve failed")
-			}
+			log.Error(qPipe.Serve(), "arpc: quic pipe serve failed")
 		}(conn)
 	}
 }
@@ -537,22 +417,6 @@ func ShutdownQuicServer(cancel context.CancelFunc, listener *quic.Listener, tran
 	if served != nil {
 		<-served
 	}
-}
-
-func ListenAndServeQuic(ctx context.Context, addr string, agentsManager *AgentsManager, tlsConfig *tls.Config, router Router, resetSecret []byte) error {
-	transport, err := NewQuicTransport(addr, resetSecret)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = CloseQuicTransport(transport) }()
-
-	listener, err := ListenQuic(transport, tlsConfig)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = listener.Close() }()
-
-	return ServeQuic(ctx, agentsManager, listener, router)
 }
 
 func readHeadersFromFirstStream(ctx context.Context, conn *quic.Conn) (http.Header, error) {

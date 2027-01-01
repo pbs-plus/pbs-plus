@@ -25,7 +25,7 @@ func startEngine(t *testing.T, kind string, workflow jobs.Workflow) (*jobs.Engin
 	t.Cleanup(tasklog.UseTaskDir(t.TempDir()))
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	db, err := jobdb.Open(filepath.Join(t.TempDir(), "jobs.db"))
+	db, err := jobdb.Open(t.Context(), filepath.Join(t.TempDir(), "jobs.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,7 +49,7 @@ func startEngine(t *testing.T, kind string, workflow jobs.Workflow) (*jobs.Engin
 	return engine, ctx
 }
 
-func submit(t *testing.T, ctx context.Context, engine *jobs.Engine, kind, id string) jobdb.Execution {
+func submit(ctx context.Context, t *testing.T, engine *jobs.Engine, kind, id string) jobdb.Execution {
 	t.Helper()
 	execution, created, err := engine.Submit(ctx, jobdb.SubmitRequest{
 		ID:                id,
@@ -72,7 +72,7 @@ func submit(t *testing.T, ctx context.Context, engine *jobs.Engine, kind, id str
 	return execution
 }
 
-func waitState(t *testing.T, ctx context.Context, engine *jobs.Engine, id, want string) jobdb.Execution {
+func waitState(ctx context.Context, t *testing.T, engine *jobs.Engine, id, want string) jobdb.Execution {
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
 	for {
@@ -101,7 +101,7 @@ func TestLifecycleFinalizesOnceAfterRetries(t *testing.T) {
 	runErr := errors.New("target unreachable")
 	engine, ctx := startEngine(t, kind, func(w *jobs.WorkflowContext) error {
 		jobs.MarkRunFinalized(jobID, w.ExecutionID())
-		queued, err := jobrun.Begin(w, jobID, "backup", tasklog.FormatWorkerID("store", "host-", "lifecycle"), false)
+		queued, err := jobrun.Begin(w.Context, w, jobID, "backup", tasklog.FormatWorkerID("store", "host-", "lifecycle"), false)
 		if err != nil {
 			return err
 		}
@@ -119,8 +119,8 @@ func TestLifecycleFinalizesOnceAfterRetries(t *testing.T) {
 		})
 	})
 
-	execution := submit(t, ctx, engine, kind, "lifecycle-retry")
-	execution = waitState(t, ctx, engine, execution.ID, jobdb.StateFailed)
+	execution := submit(ctx, t, engine, kind, "lifecycle-retry")
+	execution = waitState(ctx, t, engine, execution.ID, jobdb.StateFailed)
 
 	if execution.Attempt != 3 {
 		t.Fatalf("attempts = %d, want 3", execution.Attempt)
@@ -151,7 +151,7 @@ func TestLifecycleSkippedRunSucceedsWithoutFinalizer(t *testing.T) {
 	const kind = "test.jobrun.skip"
 	var skipped, finalized atomic.Int32
 	engine, ctx := startEngine(t, kind, func(w *jobs.WorkflowContext) error {
-		if _, err := jobrun.Begin(w, "skip-job", "backup", tasklog.FormatWorkerID("store", "host-", "skip"), false); err != nil {
+		if _, err := jobrun.Begin(w.Context, w, "skip-job", "backup", tasklog.FormatWorkerID("store", "host-", "skip"), false); err != nil {
 			return err
 		}
 		return jobrun.FinalizeFailed(w, jobs.ErrMountEmpty, jobrun.Failure{
@@ -163,8 +163,8 @@ func TestLifecycleSkippedRunSucceedsWithoutFinalizer(t *testing.T) {
 		})
 	})
 
-	execution := submit(t, ctx, engine, kind, "lifecycle-skip")
-	execution = waitState(t, ctx, engine, execution.ID, jobdb.StateSucceeded)
+	execution := submit(ctx, t, engine, kind, "lifecycle-skip")
+	execution = waitState(ctx, t, engine, execution.ID, jobdb.StateSucceeded)
 	if execution.Attempt != 1 {
 		t.Fatalf("attempts = %d, want 1", execution.Attempt)
 	}

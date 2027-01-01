@@ -56,11 +56,15 @@ func TestPrevAuthMigrationAddsAndDropsColumn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
+	defer func() {
+		if err := db.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
 
 	exec := func(stmt string) {
 		t.Helper()
-		if _, err := db.Exec(stmt); err != nil {
+		if _, err := db.ExecContext(t.Context(), stmt); err != nil {
 			t.Fatalf("%s: %v", stmt, err)
 		}
 	}
@@ -78,7 +82,7 @@ func TestPrevAuthMigrationAddsAndDropsColumn(t *testing.T) {
 	exec(migration("000053_add_agent_host_prev_auth.up.sql"))
 
 	var prev sql.NullString
-	if err := db.QueryRow(`SELECT prev_auth FROM agent_hosts WHERE name = 'agent-1'`).Scan(&prev); err != nil {
+	if err := db.QueryRowContext(t.Context(), `SELECT prev_auth FROM agent_hosts WHERE name = 'agent-1'`).Scan(&prev); err != nil {
 		t.Fatal(err)
 	}
 	if prev.Valid {
@@ -86,7 +90,12 @@ func TestPrevAuthMigrationAddsAndDropsColumn(t *testing.T) {
 	}
 
 	exec(migration("000053_add_agent_host_prev_auth.down.sql"))
-	if _, err := db.Query(`SELECT prev_auth FROM agent_hosts`); err == nil {
+	if rows, err := db.QueryContext(t.Context(), `SELECT prev_auth FROM agent_hosts`); err == nil {
+		defer func() {
+			if err := rows.Close(); err != nil {
+				t.Error(err)
+			}
+		}()
 		t.Fatal("down migration left prev_auth in place")
 	}
 }
@@ -177,14 +186,6 @@ func TestAgentHostPrevAuthRoundTrip(t *testing.T) {
 		t.Fatalf("auths after rotate = (%q, %q), want (current, prev)", auth, prevAuth)
 	}
 
-	pinned, err := db.LoadAgentHostCert("agent-1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !pinned.Equal(current) {
-		t.Fatal("LoadAgentHostCert no longer returns the current certificate")
-	}
-
 	stored, err := db.GetAgentHost("agent-1")
 	if err != nil {
 		t.Fatal(err)
@@ -232,5 +233,36 @@ func TestAgentHostPrevAuthRoundTrip(t *testing.T) {
 	}
 	if _, err := db.LoadAgentHostCerts("missing"); err == nil {
 		t.Fatal("LoadAgentHostCerts(missing) succeeded")
+	}
+}
+
+func TestLoadAgentHostCertsRejectsExpiredOnlyCert(t *testing.T) {
+	dir := t.TempDir()
+	crypto.SetSealKeyPath(filepath.Join(dir, "seal.key"))
+	db, err := Initialize(t.Context(), filepath.Join(dir, "agent-hosts.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := db.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+
+	expiredValue, _ := testAuthCert(t, "agent-expired", time.Now().Add(-time.Minute))
+	host := AgentHost{
+		Name:            "agent-expired",
+		IP:              "10.0.0.2",
+		Auth:            expiredValue,
+		TokenUsed:       "tok",
+		OperatingSystem: "linux",
+	}
+	if err := db.CreateAgentHost(nil, host); err != nil {
+		t.Fatal(err)
+	}
+
+	certs, err := db.LoadAgentHostCerts("agent-expired")
+	if err == nil {
+		t.Fatalf("LoadAgentHostCerts returned %d certs for host with only an expired certificate, want error", len(certs))
 	}
 }

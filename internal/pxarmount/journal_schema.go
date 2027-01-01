@@ -2,6 +2,7 @@ package pxarmount
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
 
 	"github.com/cockroachdb/pebble/v2"
@@ -52,7 +53,8 @@ func openJournal(dir string, fs vfs.FS) (*Journal, error) {
 	}
 
 	rootData, closer, err := db.Get(nodeKey(1))
-	if err == pebble.ErrNotFound {
+	switch {
+	case errors.Is(err, pebble.ErrNotFound):
 		root := &GraphNode{
 			ID:         1,
 			Kind:       NodeDir,
@@ -65,12 +67,12 @@ func openJournal(dir string, fs vfs.FS) (*Journal, error) {
 			}
 			return nil, fmt.Errorf("create root node: %w", err)
 		}
-	} else if err != nil {
+	case err != nil:
 		if err := db.Close(); err != nil {
 			log.Error(err, "")
 		}
 		return nil, fmt.Errorf("verify root node: %w", err)
-	} else {
+	default:
 		if err := closer.Close(); err != nil {
 			log.Error(err, "")
 		}
@@ -91,7 +93,7 @@ func openJournal(dir string, fs vfs.FS) (*Journal, error) {
 func (j *Journal) initSchema() error {
 	schemaKey := metaKey("schema_version")
 	_, closer, err := j.db.Get(schemaKey)
-	if err == pebble.ErrNotFound {
+	if errors.Is(err, pebble.ErrNotFound) {
 		if err := j.db.Set(schemaKey, fmt.Append(nil, schemaVersion), pebble.Sync); err != nil {
 			return err
 		}
@@ -108,7 +110,7 @@ func (j *Journal) initSchema() error {
 
 func (j *Journal) loadNextNodeID() error {
 	val, closer, err := j.db.Get(nextNodeIDKey())
-	if err == pebble.ErrNotFound {
+	if errors.Is(err, pebble.ErrNotFound) {
 		j.nextNodeID.Store(2)
 		return nil
 	}
@@ -159,13 +161,14 @@ func (j *Journal) cleanOrphanEdges() error {
 		}
 		childID := decodeInt64(childIDVal)
 		_, closer, err := j.db.Get(nodeKey(childID))
-		if err == pebble.ErrNotFound {
+		switch {
+		case errors.Is(err, pebble.ErrNotFound):
 			if err := batch.Delete(iter.Key(), nil); err != nil {
 				log.Error(err, "")
 			}
-		} else if err != nil {
+		case err != nil:
 			return err
-		} else {
+		default:
 			if err := closer.Close(); err != nil {
 				log.Error(err, "")
 			}
@@ -180,9 +183,9 @@ func (j *Journal) cleanOrphanEdges() error {
 	return nil
 }
 
-func (j *Journal) VerifyIntegrity() error {
+func (j *Journal) verifyIntegrity() error {
 	rootData, closer, err := j.db.Get(nodeKey(1))
-	if err == pebble.ErrNotFound {
+	if errors.Is(err, pebble.ErrNotFound) {
 		return fmt.Errorf("root node missing")
 	}
 	if err != nil {
@@ -214,7 +217,7 @@ func (j *Journal) VerifyIntegrity() error {
 		}
 		childID := decodeInt64(childIDVal)
 		_, closer, err := j.db.Get(nodeKey(childID))
-		if err == pebble.ErrNotFound {
+		if errors.Is(err, pebble.ErrNotFound) {
 			return fmt.Errorf("orphan edge to node %d", childID)
 		}
 		if err != nil {
@@ -249,7 +252,7 @@ func (j *Journal) VerifyIntegrity() error {
 		}
 		nodeID := int64(binary.BigEndian.Uint64(key[2:10]))
 		_, closer, err := j.db.Get(nodeKey(nodeID))
-		if err == pebble.ErrNotFound {
+		if errors.Is(err, pebble.ErrNotFound) {
 			return fmt.Errorf("orphan xattr for node %d", nodeID)
 		}
 		if err != nil {

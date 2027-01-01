@@ -36,10 +36,10 @@ func escapeUnitPath(devicePath string) string {
 			continue
 		}
 		if (i == 0 && c == '.') ||
-			!(c == '_' || c == '.' ||
-				(c >= '0' && c <= '9') ||
-				(c >= 'A' && c <= 'Z') ||
-				(c >= 'a' && c <= 'z')) {
+			(c != '_' && c != '.' &&
+				(c < '0' || c > '9') &&
+				(c < 'A' || c > 'Z') &&
+				(c < 'a' || c > 'z')) {
 			b = append(b, '\\', 'x')
 			const hex = "0123456789abcdef"
 			b = append(b, hex[c>>4], hex[c&0xf])

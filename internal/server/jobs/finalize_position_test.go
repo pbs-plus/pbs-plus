@@ -1,3 +1,5 @@
+//go:build linux
+
 package jobs
 
 import (
@@ -14,7 +16,7 @@ func TestEngine_FinalizerRunsAfterShorterReplay(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 
-	engine, _ := newTestEngine(t, ctx)
+	engine, _ := newTestEngine(t)
 	finalized := make(chan error, 1)
 	errStart := errors.New("start failed")
 	errWait := errors.New("wait failed")
@@ -61,5 +63,5 @@ func TestEngine_FinalizerRunsAfterShorterReplay(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("finalizer did not run on the final attempt")
 	}
-	waitForWorkflowState(t, ctx, engine, execution.ID, jobdb.StateFailed)
+	waitForWorkflowState(ctx, t, engine, execution.ID, jobdb.StateFailed)
 }

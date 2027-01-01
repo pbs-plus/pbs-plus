@@ -3,6 +3,7 @@
 package mtfapi
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -22,6 +23,11 @@ import (
 	"github.com/pbs-plus/pbs-plus/internal/validate"
 )
 
+const (
+	mtfSingleDialTimeout = 30 * time.Second
+	mtfBatchDialTimeout  = 5 * time.Minute
+)
+
 func ExtJsMtfJobRunHandler(app *application.Runtime) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost && r.Method != http.MethodDelete {
@@ -38,7 +44,7 @@ func ExtJsMtfJobRunHandler(app *application.Runtime) http.HandlerFunc {
 		decoded := make([]string, 0, len(jobIDs))
 		for _, id := range jobIDs {
 			d := validate.DecodePath(id)
-			if err := validate.ValidateJobId(d); err != nil {
+			if err := validate.ValidateJobID(d); err != nil {
 				respond.WriteErrorResponse(w, err)
 				return
 			}
@@ -49,13 +55,14 @@ func ExtJsMtfJobRunHandler(app *application.Runtime) http.HandlerFunc {
 
 		// Single job run: synchronous — return UPID so frontend can open TaskViewer.
 		if !stop && len(decoded) == 1 {
-			conn, err := net.DialTimeout("unix", conf.JobMutateSocketPath, 30*time.Second)
+			dialer := net.Dialer{Timeout: mtfSingleDialTimeout}
+			conn, err := dialer.DialContext(r.Context(), "unix", conf.JobMutateSocketPath)
 			if err != nil {
 				respond.WriteErrorResponse(w, err)
 				return
 			}
 			rpcClient := rpc.NewClient(conn)
-			defer rpcClient.Close()
+			defer func() { _ = rpcClient.Close() }()
 
 			args := &jobrpc.MtfJobQueueArgs{JobID: decoded[0], Stop: false}
 			var reply jobrpc.QueueReply
@@ -69,23 +76,26 @@ func ExtJsMtfJobRunHandler(app *application.Runtime) http.HandlerFunc {
 			}
 
 			w.Header().Set("Content-Type", "application/json")
-			json.NewEncoder(w).Encode(MtfJobRunResponse{
+			if err := json.NewEncoder(w).Encode(MtfJobRunResponse{
 				Data:    reply.UPID,
 				Status:  http.StatusOK,
 				Success: true,
-			})
+			}); err != nil {
+				log.Error(err, "")
+			}
 			return
 		}
 
 		// Batch run or stop: fire-and-forget async.
-		go func() {
-			conn, err := net.DialTimeout("unix", conf.JobMutateSocketPath, 5*time.Minute)
+		go func(ctx context.Context) {
+			dialer := net.Dialer{Timeout: mtfBatchDialTimeout}
+			conn, err := dialer.DialContext(ctx, "unix", conf.JobMutateSocketPath)
 			if err != nil {
 				log.Error(err, "", "mtfJobs", decoded)
 				return
 			}
 			rpcClient := rpc.NewClient(conn)
-			defer rpcClient.Close()
+			defer func() { _ = rpcClient.Close() }()
 
 			for _, id := range decoded {
 				args := &jobrpc.MtfJobQueueArgs{JobID: id, Stop: stop}
@@ -98,13 +108,15 @@ func ExtJsMtfJobRunHandler(app *application.Runtime) http.HandlerFunc {
 					log.Error(fmt.Errorf("%s", reply.Message), "", "mtfJobID", id)
 				}
 			}
-		}()
+		}(context.WithoutCancel(r.Context()))
 
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(MtfJobRunResponse{
+		if err := json.NewEncoder(w).Encode(MtfJobRunResponse{
 			Status:  http.StatusOK,
 			Success: true,
-		})
+		}); err != nil {
+			log.Error(err, "")
+		}
 	}
 }
 
@@ -124,7 +136,7 @@ func ExtJsMtfJobHandler(app *application.Runtime) http.HandlerFunc {
 			}
 			out := make([]flatMtfJob, 0, len(jobs))
 			for _, j := range jobs {
-				out = append(out, flattenMtfJob(j))
+				out = append(out, flattenMtfJob(r.Context(), j))
 			}
 
 			digest, err := digest.Calculate(out)
@@ -194,7 +206,7 @@ func ExtJsMtfJobSingleHandler(app *application.Runtime) http.HandlerFunc {
 		}
 
 		id := validate.DecodePath(r.PathValue("job"))
-		if err := validate.ValidateJobId(id); err != nil {
+		if err := validate.ValidateJobID(id); err != nil {
 			respond.WriteErrorResponse(w, err)
 			return
 		}
@@ -283,7 +295,7 @@ func ExtJsMtfJobUPIDsHandler(app *application.Runtime) http.HandlerFunc {
 			return
 		}
 		id := validate.DecodePath(r.PathValue("job"))
-		if err := validate.ValidateJobId(id); err != nil {
+		if err := validate.ValidateJobID(id); err != nil {
 			respond.WriteErrorResponse(w, err)
 			return
 		}
@@ -329,7 +341,7 @@ func mtfJobFromForm(r *http.Request) (mtfdb.MTFJob, error) {
 	if j.SourceRef == "" {
 		return j, fmt.Errorf("source_ref is required")
 	}
-	if err := validate.ValidateJobId(j.ID); err != nil && j.ID != "" {
+	if err := validate.ValidateJobID(j.ID); err != nil && j.ID != "" {
 		return j, err
 	}
 	if err := validate.ValidateDatastore(j.Datastore); err != nil {

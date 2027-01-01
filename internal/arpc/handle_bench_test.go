@@ -640,3 +640,32 @@ func BenchmarkMerged_64KB(b *testing.B)  { benchFileSizeMerged(b, 64<<10) }
 func BenchmarkMerged_256KB(b *testing.B) { benchFileSizeMerged(b, 256<<10) }
 func BenchmarkMerged_1MB(b *testing.B)   { benchFileSizeMerged(b, 1<<20) }
 func BenchmarkMerged_4MB(b *testing.B)   { benchFileSizeMerged(b, 4<<20) }
+
+func BenchmarkCallBinaryWithMeta(b *testing.B) {
+	chunk := bytes.Repeat([]byte("A"), 1<<10)
+	router := NewRouter()
+	router.Handle("bench.Binary", func(req *Request) (Response, error) {
+		return Response{
+			Status: StatusRawStream,
+			RawStream: func(stream ARPCStream) {
+				_ = SendDataFromReader(bytes.NewReader(chunk), len(chunk), stream)
+			},
+		}, nil
+	})
+
+	pipe := benchSetupPipe(b, router)
+	ctx := context.Background()
+	buf := make([]byte, len(chunk))
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		n, _, err := pipe.CallBinaryWithMeta(ctx, "bench.Binary", nil, buf)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if n != len(chunk) {
+			b.Fatalf("expected %d bytes, got %d", len(chunk), n)
+		}
+	}
+}

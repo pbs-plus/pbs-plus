@@ -3,13 +3,18 @@
 package targetapi
 
 import (
+	"encoding/base64"
 	"encoding/json"
+	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/pbs-plus/pbs-plus/internal/server/application"
 	"github.com/pbs-plus/pbs-plus/internal/server/coredb"
+	"github.com/pbs-plus/pbs-plus/internal/server/web/api/respond"
 )
 
 func TestApplyTargetFormDatabase(t *testing.T) {
@@ -24,7 +29,7 @@ func TestApplyTargetFormDatabase(t *testing.T) {
 		"database_default_client_dir":    {"/usr/lib/postgresql/17/bin"},
 		"database_default_client_family": {"postgresql"},
 	}
-	req := httptest.NewRequest("POST", "/", strings.NewReader(form.Encode()))
+	req := httptest.NewRequestWithContext(t.Context(), "POST", "/", strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	if err := req.ParseForm(); err != nil {
 		t.Fatal(err)
@@ -48,7 +53,7 @@ func TestApplyTargetFormDovecot(t *testing.T) {
 		"database_ca_certificate":     {"/etc/pbs-plus/dovecot-ca.pem"},
 		"database_default_client_dir": {"/usr/bin"},
 	}
-	req := httptest.NewRequest("POST", "/", strings.NewReader(form.Encode()))
+	req := httptest.NewRequestWithContext(t.Context(), "POST", "/", strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	if err := req.ParseForm(); err != nil {
 		t.Fatal(err)
@@ -75,7 +80,7 @@ func TestApplyTargetFormS3(t *testing.T) {
 		"s3_path_style": {"true"},
 		"s3_secret_key": {"not-persisted-by-form-parser"},
 	}
-	req := httptest.NewRequest("POST", "/", strings.NewReader(form.Encode()))
+	req := httptest.NewRequestWithContext(t.Context(), "POST", "/", strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	if err := req.ParseForm(); err != nil {
 		t.Fatal(err)
@@ -122,5 +127,167 @@ func TestTargetResponsePreservesLegacyType(t *testing.T) {
 	}
 	if got["target_type"] != "agent" || got["kind"] != "filesystem" || got["access"] != "agent" {
 		t.Fatalf("target response = %s", encoded)
+	}
+}
+
+func TestExtJsTargetHandlerReturns400OnValidationErrors(t *testing.T) {
+	handler := ExtJsTargetHandler(&application.Runtime{})
+
+	cases := []struct {
+		name string
+		form url.Values
+	}{
+		{
+			"invalid database port",
+			url.Values{"name": {"db1"}, "kind": {"postgresql"}, "database_port": {"not-a-port"}},
+		},
+		{
+			"missing database password",
+			url.Values{"name": {"db1"}, "kind": {"postgresql"}, "database_host": {"db.internal"}},
+		},
+		{
+			"missing s3 secret key",
+			url.Values{
+				"name":          {"archive"},
+				"kind":          {"s3"},
+				"s3_endpoint":   {"s3.example.com"},
+				"s3_bucket":     {"bucket"},
+				"s3_use_ssl":    {"true"},
+				"s3_path_style": {"true"},
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api2/extjs/config/d2d-target", strings.NewReader(tc.form.Encode()))
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			rec := httptest.NewRecorder()
+
+			handler(rec, req)
+
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("status = %d, want %d (body: %s)", rec.Code, http.StatusBadRequest, rec.Body.String())
+			}
+			var got respond.ErrorResponse
+			if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+				t.Fatalf("invalid error JSON %q: %v", rec.Body.String(), err)
+			}
+			if got.Success || got.Status != http.StatusBadRequest {
+				t.Fatalf("envelope = %+v, want success=false status=%d", got, http.StatusBadRequest)
+			}
+		})
+	}
+}
+
+func TestD2DTargetAgentHandlerReturns400OnInvalidRequest(t *testing.T) {
+	handler := D2DTargetAgentHandler(&application.Runtime{})
+
+	cases := []struct {
+		name string
+		body string
+	}{
+		{"invalid json", `{not-json`},
+		{"empty hostname", `{"hostname":""}`},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api2/json/d2d/target/agent", strings.NewReader(tc.body))
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+
+			handler(rec, req)
+
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("status = %d, want %d (body: %s)", rec.Code, http.StatusBadRequest, rec.Body.String())
+			}
+			var got respond.ErrorResponse
+			if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+				t.Fatalf("invalid error JSON %q: %v", rec.Body.String(), err)
+			}
+			if got.Success || got.Status != http.StatusBadRequest {
+				t.Fatalf("envelope = %+v, want success=false status=%d", got, http.StatusBadRequest)
+			}
+		})
+	}
+}
+
+func TestExtJsTargetSingleAndSecretHandlersReturn400OnValidationErrors(t *testing.T) {
+	db, err := coredb.Initialize(t.Context(), filepath.Join(t.TempDir(), "targets.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := db.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+
+	app := &application.Runtime{
+		Target: application.NewTargetService(db, nil),
+	}
+	if err := app.Target.CreateTarget(nil, coredb.Target{
+		Name:             "db1",
+		Type:             coredb.TargetTypePostgreSQL,
+		Path:             "postgresql://db.internal:5432/postgres",
+		DatabaseHost:     "db.internal",
+		DatabasePort:     5432,
+		DatabaseUsername: "backup",
+	}); err != nil {
+		t.Fatalf("seed target: %v", err)
+	}
+
+	cases := []struct {
+		name    string
+		handler http.HandlerFunc
+		method  string
+		target  string
+		form    url.Values
+	}{
+		{
+			name:    "single put invalid database port",
+			handler: ExtJsTargetSingleHandler(app),
+			method:  http.MethodPut,
+			target:  "/api2/extjs/config/d2d-target/db1",
+			form:    url.Values{"database_port": {"not-a-port"}},
+		},
+		{
+			name:    "s3 secret empty",
+			handler: ExtJsTargetS3SecretHandler(app),
+			method:  http.MethodPost,
+			target:  "/api2/extjs/config/d2d-target/db1/s3-secret",
+			form:    url.Values{"secret": {""}},
+		},
+		{
+			name:    "database password empty",
+			handler: ExtJsTargetDatabasePasswordHandler(app),
+			method:  http.MethodPost,
+			target:  "/api2/extjs/config/d2d-target/db1/database-password",
+			form:    url.Values{"password": {""}},
+		},
+	}
+
+	encodedTarget := base64.RawURLEncoding.EncodeToString([]byte("db1"))
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequestWithContext(t.Context(), tc.method, tc.target, strings.NewReader(tc.form.Encode()))
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			req.SetPathValue("target", encodedTarget)
+			rec := httptest.NewRecorder()
+
+			tc.handler(rec, req)
+
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("status = %d, want %d (body: %s)", rec.Code, http.StatusBadRequest, rec.Body.String())
+			}
+			var got respond.ErrorResponse
+			if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+				t.Fatalf("invalid error JSON %q: %v", rec.Body.String(), err)
+			}
+			if got.Success || got.Status != http.StatusBadRequest {
+				t.Fatalf("envelope = %+v, want success=false status=%d", got, http.StatusBadRequest)
+			}
+		})
 	}
 }

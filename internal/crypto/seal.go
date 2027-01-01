@@ -160,7 +160,10 @@ func MigrateNaclKeyIfExists() error {
 
 	data, err := os.ReadFile(sealPath)
 	if err != nil {
-		return nil
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return fmt.Errorf("crypto: read seal key: %w", err)
 	}
 
 	if len(data) != naclKeySize {

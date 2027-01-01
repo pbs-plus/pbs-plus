@@ -5,7 +5,6 @@ package jobrpc_test
 import (
 	"context"
 	"net/rpc"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +16,7 @@ import (
 	"github.com/pbs-plus/pbs-plus/internal/server/rpc/cleanuprpc"
 	"github.com/pbs-plus/pbs-plus/internal/server/rpc/jobrpc"
 	"github.com/pbs-plus/pbs-plus/internal/server/rpc/mountrpc"
+	"github.com/pbs-plus/pbs-plus/internal/sockettest"
 )
 
 func TestRunServersRegisterDedicatedServices(t *testing.T) {
@@ -44,7 +44,7 @@ func TestRunServersRegisterDedicatedServices(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
-			socketPath := filepath.Join(t.TempDir(), "rpc.sock")
+			socketPath := sockettest.Path(t, "r.sock")
 			errCh := make(chan error, 1)
 			go func() { errCh <- tt.run(ctx, socketPath) }()
 
@@ -88,7 +88,7 @@ func TestAgentCleanupProxyDispatch(t *testing.T) {
 	defer cancel()
 
 	origSock := conf.JobMutateSocketPath
-	conf.JobMutateSocketPath = filepath.Join(t.TempDir(), "job_mutate.sock")
+	conf.JobMutateSocketPath = sockettest.Path(t, "j.sock")
 	t.Cleanup(func() { conf.JobMutateSocketPath = origSock })
 
 	app := &application.Runtime{

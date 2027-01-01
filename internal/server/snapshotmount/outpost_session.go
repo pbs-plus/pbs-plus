@@ -44,8 +44,8 @@ func ShareName(s Session) string {
 	}
 	suffix := crypto.SHA256Hex([]byte(s.ServiceKey))[:8]
 	name := strings.Trim(b.String(), "-")
-	if max := outpost.MaxShareName - len(suffix) - 1; len(name) > max {
-		name = name[:max]
+	if maxLen := outpost.MaxShareName - len(suffix) - 1; len(name) > maxLen {
+		name = name[:maxLen]
 	}
 	return name + "-" + suffix
 }
@@ -65,7 +65,7 @@ func ensureShareNameFree(outpostName, share, key string) error {
 
 // attachOutpostSession builds the snapshot stack in-process and attaches it
 // as a share of the session's outpost.
-func attachOutpostSession(s Session, parsedTime time.Time) error {
+func attachOutpostSession(ctx context.Context, s Session, parsedTime time.Time) error {
 	o, found, err := outpost.LoadOutpost(s.Outpost)
 	if err != nil {
 		return err
@@ -75,7 +75,7 @@ func attachOutpostSession(s Session, parsedTime time.Time) error {
 	}
 	_ = o
 
-	dsInfo, err := cli.GetDatastoreInfo(s.Datastore)
+	dsInfo, err := cli.GetDatastoreInfoContext(ctx, s.Datastore)
 	if err != nil {
 		return err
 	}
@@ -201,7 +201,7 @@ func mountOutpostSession(ctx context.Context, task *tasklog.WorkerTask, in jobs.
 		CreatedAt:  time.Now().Unix(),
 	}
 	if mode == ModeRW {
-		dsInfo, err := cli.GetDatastoreInfo(in.Datastore)
+		dsInfo, err := cli.GetDatastoreInfoContext(ctx, in.Datastore)
 		if err != nil {
 			return Session{}, err
 		}
@@ -212,7 +212,7 @@ func mountOutpostSession(ctx context.Context, task *tasklog.WorkerTask, in jobs.
 		session.SocketPath = SocketPath(key)
 	}
 
-	if err := attachOutpostSession(session, parsedTime); err != nil {
+	if err := attachOutpostSession(ctx, session, parsedTime); err != nil {
 		return Session{}, err
 	}
 	session.Endpoint = outpost.EndpointOf(in.Outpost, ShareName(session))
@@ -239,18 +239,20 @@ func unmountOutpostSession(ctx context.Context, task *tasklog.WorkerTask, sessio
 			log.Error(err, "")
 		}
 		if IsMounted(session.MountPoint) {
-			if err := UnmountPath(session.MountPoint); err != nil {
+			if err := UnmountPath(ctx, session.MountPoint); err != nil {
 				log.Error(err, "")
 			}
 		}
-		if err := os.RemoveAll(session.MountPoint); err != nil && !os.IsNotExist(err) {
-			log.Error(err, "")
+		if err := RemoveUnmounted(session.MountPoint); err != nil && !os.IsNotExist(err) {
+			return err
 		}
 	}
 	if session.Mode == ModeRW && !in.Force {
 		removeSessionSockets(session)
-		task.LogString("uncommitted changes preserved in " + session.OverlayDir)
-		task.LogString("remount read-write to restore them, or unmount with force to discard")
+		if task != nil {
+			task.LogString("uncommitted changes preserved in " + session.OverlayDir)
+			task.LogString("remount read-write to restore them, or unmount with force to discard")
+		}
 		return nil
 	}
 	cleanupSessionFiles(session)
@@ -310,7 +312,7 @@ func mountVFSOutpostSession(ctx context.Context, task *tasklog.WorkerTask, in jo
 		}
 	}
 
-	dsInfo, err := cli.GetDatastoreInfo(in.Datastore)
+	dsInfo, err := cli.GetDatastoreInfoContext(ctx, in.Datastore)
 	if err != nil {
 		return Session{}, err
 	}
@@ -422,12 +424,13 @@ func rollbackVFSMount(ctx context.Context, session Session) {
 		log.Error(err, "")
 	}
 	if IsMounted(session.MountPoint) {
-		if err := UnmountPath(session.MountPoint); err != nil {
+		if err := UnmountPath(context.WithoutCancel(ctx), session.MountPoint); err != nil {
 			log.Error(err, "")
 		}
 	}
-	if err := os.RemoveAll(session.MountPoint); err != nil && !os.IsNotExist(err) {
+	if err := RemoveUnmounted(session.MountPoint); err != nil && !os.IsNotExist(err) {
 		log.Error(err, "")
+		return
 	}
 	if err := DeleteSession(session.ServiceKey); err != nil {
 		log.Error(err, "")
@@ -492,7 +495,7 @@ func reattachOutposts(ctx context.Context, only string) {
 			}
 			continue
 		}
-		if err := attachOutpostSession(s, parsed); err != nil {
+		if err := attachOutpostSession(ctx, s, parsed); err != nil {
 			log.Error(err, "reattaching outpost share "+share)
 		}
 	}

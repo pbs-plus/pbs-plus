@@ -13,23 +13,6 @@ import (
 	"github.com/pbs-plus/pbs-plus/internal/log"
 )
 
-// WatchAndServe starts the HTTPS server on apiServer.Addr and reloads TLS
-// certificates seamlessly if the watched files change.
-func WatchAndServe(apiServer *http.Server, certFile, keyFile string, watcherFiles []string, done <-chan struct{}) {
-	rawLn, err := net.Listen("tcp", apiServer.Addr)
-	if err != nil {
-		log.Error(err, "failed to listen HTTPS server", "addr", apiServer.Addr)
-		return
-	}
-	tcpLn, ok := rawLn.(*net.TCPListener)
-	if !ok {
-		_ = rawLn.Close()
-		log.Error(fmt.Errorf("unexpected listener type %T", rawLn), "failed to listen HTTPS server", "addr", apiServer.Addr)
-		return
-	}
-	WatchAndServeListener(apiServer, tcpLn, certFile, keyFile, watcherFiles, done)
-}
-
 // WatchAndServeListener serves HTTPS over an already-bound or inherited TCP
 // listener and swaps certificates atomically on disk updates without closing ln.
 func WatchAndServeListener(apiServer *http.Server, ln *net.TCPListener, certFile, keyFile string, watcherFiles []string, done <-chan struct{}) {

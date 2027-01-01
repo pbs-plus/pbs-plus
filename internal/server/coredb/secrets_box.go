@@ -40,7 +40,11 @@ func (d *Store) MigrateSecrets() error {
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
+	defer func() {
+		if cerr := rows.Close(); cerr != nil {
+			log.Error(cerr, "database: failed to close target_s3 rows")
+		}
+	}()
 
 	var migrated int
 	for rows.Next() {

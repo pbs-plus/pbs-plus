@@ -63,7 +63,7 @@ func RestoreDump(ctx context.Context, archiveDir string, target Target, password
 	if err != nil {
 		return fmt.Errorf("create database restore secrets directory: %w", err)
 	}
-	defer os.RemoveAll(secretsDir)
+	defer func() { _ = os.RemoveAll(secretsDir) }()
 	if err := os.Chmod(secretsDir, 0o700); err != nil {
 		return fmt.Errorf("secure database restore secrets directory: %w", err)
 	}
@@ -270,7 +270,7 @@ func restorePostgreSQL(ctx context.Context, dumpPath string, target Target, pass
 		connectDatabase = database
 	}
 	_, runErr := run(dump, "--dbname="+connectDatabase)
-	dump.Close()
+	_ = dump.Close()
 	if err := wait(); err != nil {
 		return err
 	}
@@ -317,7 +317,7 @@ func restoreMySQL(ctx context.Context, dumpPath string, target Target, password 
 		args = append(args, "--database="+database)
 	}
 	_, runErr := run(dump, args...)
-	dump.Close()
+	_ = dump.Close()
 	if err := wait(); err != nil {
 		return err
 	}
@@ -340,7 +340,7 @@ func openDumpStream(dumpPath, scope, engine, database string) (io.ReadCloser, fu
 	reader, writer := io.Pipe()
 	done := make(chan error, 1)
 	go func() {
-		defer file.Close()
+		defer func() { _ = file.Close() }()
 		err := copyDumpSection(writer, bufio.NewReaderSize(file, 1<<20), engine, database)
 		writer.CloseWithError(err)
 		done <- err
@@ -358,7 +358,7 @@ func copyDumpSection(w io.Writer, reader *bufio.Reader, engine, database string)
 				found = found || inSection
 			} else if inSection && !skipSectionLine(engine, line) {
 				if _, err := w.Write(line); err != nil {
-					return nil
+					return nil //nolint:nilerr
 				}
 			}
 		}
@@ -441,7 +441,7 @@ func restoreLDAP(ctx context.Context, archiveDir string, target Target, password
 	if err != nil {
 		return fmt.Errorf("create database restore secrets directory: %w", err)
 	}
-	defer os.RemoveAll(secretsDir)
+	defer func() { _ = os.RemoveAll(secretsDir) }()
 	if err := os.Chmod(secretsDir, 0o700); err != nil {
 		return fmt.Errorf("secure database restore secrets directory: %w", err)
 	}
@@ -482,7 +482,7 @@ func restoreLDAP(ctx context.Context, archiveDir string, target Target, password
 	if err != nil {
 		return fmt.Errorf("open prepared LDAP dump: %w", err)
 	}
-	defer dump.Close()
+	defer func() { _ = dump.Close() }()
 	args := append(ldapClientArgs(target, passfile), "-c", "-a")
 	cmd := exec.CommandContext(ctx, bundle.RestoreProgram, args...)
 	cmd.Env = ldapTLSCommandEnv(target)
@@ -524,13 +524,13 @@ func prepareLdapRestore(dumpPath, outPath, dn string) error {
 	if err != nil {
 		return fmt.Errorf("open LDAP dump: %w", err)
 	}
-	defer dump.Close()
+	defer func() { _ = dump.Close() }()
 	spool, err := os.CreateTemp(filepath.Dir(outPath), ".ldap-restore-")
 	if err != nil {
 		return fmt.Errorf("create LDAP restore spool: %w", err)
 	}
-	defer os.Remove(spool.Name())
-	defer spool.Close()
+	defer func() { _ = os.Remove(spool.Name()) }()
+	defer func() { _ = spool.Close() }()
 
 	var entry bytes.Buffer
 	entries := make([]ldapRestoreEntry, 0)
@@ -637,9 +637,10 @@ func ldapDNDepth(dn string) int {
 			escaped = false
 			continue
 		}
-		if r == '\\' {
+		switch r {
+		case '\\':
 			escaped = true
-		} else if r == ',' {
+		case ',':
 			depth++
 		}
 	}

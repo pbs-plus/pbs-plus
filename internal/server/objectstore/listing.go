@@ -142,7 +142,7 @@ func (h *Handler) listObjects(w http.ResponseWriter, r *http.Request, bucket Buc
 		after = marker
 	}
 
-	storeRoot, err := h.datastoreRoot(bucket.Datastore)
+	storeRoot, err := h.datastoreRoot(r.Context(), bucket.Datastore)
 	if err != nil {
 		writeObjectError(w, r, err)
 		return
@@ -272,7 +272,7 @@ func (h *Handler) deleteObjects(w http.ResponseWriter, r *http.Request, bucket B
 	}
 	payload, _, err := newVerifiedPayload(r, credential)
 	if err != nil {
-		writeObjectError(w, r, fmt.Errorf("%w: %v", errInvalidPayload, err))
+		writeObjectError(w, r, fmt.Errorf("%w: %w", errInvalidPayload, err))
 		return
 	}
 	defer func() { _ = payload.Close() }()
@@ -303,10 +303,10 @@ func (h *Handler) deleteObjects(w http.ResponseWriter, r *http.Request, bucket B
 		switch {
 		case err == nil:
 			if !request.Quiet {
-				result.Deleted = append(result.Deleted, deleteResultEntry{Key: object.Key})
+				result.Deleted = append(result.Deleted, deleteResultEntry(object))
 			}
 		case errors.Is(err, errObjectNotFound):
-			result.Deleted = append(result.Deleted, deleteResultEntry{Key: object.Key})
+			result.Deleted = append(result.Deleted, deleteResultEntry(object))
 		default:
 			result.Errors = append(result.Errors, deleteResultError{
 				Key:     object.Key,
@@ -325,7 +325,7 @@ func (h *Handler) ReconcileIndex(ctx context.Context) error {
 		return nil
 	}
 	for _, bucket := range h.config.Load().Buckets {
-		storeRoot, err := h.datastoreRoot(bucket.Datastore)
+		storeRoot, err := h.datastoreRoot(ctx, bucket.Datastore)
 		if err != nil {
 			return err
 		}

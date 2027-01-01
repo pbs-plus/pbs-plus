@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -30,7 +31,9 @@ import (
 func TestKubeTokenVerifierValidatesBoundPodClaims(t *testing.T) {
 	cs := fake.NewSimpleClientset()
 	cs.PrependReactor("create", "tokenreviews", func(action k8stesting.Action) (bool, runtime.Object, error) {
-		tr := action.(k8stesting.CreateAction).GetObject().(*authv1.TokenReview).DeepCopy()
+		ca, _ := action.(k8stesting.CreateAction)
+		trObj, _ := ca.GetObject().(*authv1.TokenReview)
+		tr := trObj.DeepCopy()
 		switch tr.Spec.Token {
 		case "good-token":
 			tr.Status = authv1.TokenReviewStatus{
@@ -66,31 +69,25 @@ func TestSessionManagerSweepOrphansPreservesActiveSessions(t *testing.T) {
 	oldTime := metav1.NewTime(time.Now().Add(-30 * time.Minute))
 	cs := fake.NewSimpleClientset(
 		&corev1.Pod{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:              "pbs-bk-orphan",
-				Namespace:         "default",
-				CreationTimestamp: oldTime,
-				Labels:            map[string]string{ManagedByLabel: ManagedByValue, ComponentLabel: "backup-worker"},
-				Annotations:       map[string]string{BackupIDAnnotation: "old-job"},
-			},
+			Name:              "pbs-bk-orphan",
+			Namespace:         "default",
+			CreationTimestamp: oldTime,
+			Labels:            map[string]string{ManagedByLabel: ManagedByValue, ComponentLabel: "backup-worker"},
+			Annotations:       map[string]string{BackupIDAnnotation: "old-job"},
 		},
 		&corev1.Pod{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:              "pbs-bk-active",
-				Namespace:         "default",
-				CreationTimestamp: oldTime,
-				Labels:            map[string]string{ManagedByLabel: ManagedByValue, ComponentLabel: "backup-worker"},
-				Annotations:       map[string]string{BackupIDAnnotation: "active-job"},
-			},
+			Name:              "pbs-bk-active",
+			Namespace:         "default",
+			CreationTimestamp: oldTime,
+			Labels:            map[string]string{ManagedByLabel: ManagedByValue, ComponentLabel: "backup-worker"},
+			Annotations:       map[string]string{BackupIDAnnotation: "active-job"},
 		},
 		&corev1.PersistentVolumeClaim{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:              "pbs-pvc-orphan",
-				Namespace:         "default",
-				CreationTimestamp: oldTime,
-				Labels:            map[string]string{ManagedByLabel: ManagedByValue, ComponentLabel: "backup-pvc"},
-				Annotations:       map[string]string{BackupIDAnnotation: "old-job"},
-			},
+			Name:              "pbs-pvc-orphan",
+			Namespace:         "default",
+			CreationTimestamp: oldTime,
+			Labels:            map[string]string{ManagedByLabel: ManagedByValue, ComponentLabel: "backup-pvc"},
+			Annotations:       map[string]string{BackupIDAnnotation: "old-job"},
 		},
 	)
 	dyn := newFakeDynamicSnapshots()
@@ -138,18 +135,18 @@ func TestSessionManagerSweepOrphansPreservesActiveSessions(t *testing.T) {
 
 func TestSessionManagerFailsFastOnWorkerImagePullBackOff(t *testing.T) {
 	cs := fake.NewSimpleClientset(&corev1.PersistentVolumeClaim{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:        "rwx-vol",
-			Namespace:   "app",
-			Annotations: map[string]string{BackupAnnotation: "true"},
-		},
+		Name:        "rwx-vol",
+		Namespace:   "app",
+		Annotations: map[string]string{BackupAnnotation: "true"},
 		Spec: corev1.PersistentVolumeClaimSpec{
 			AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteMany},
 		},
 		Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound},
 	})
 	cs.PrependReactor("create", "pods", func(action k8stesting.Action) (bool, runtime.Object, error) {
-		pod := action.(k8stesting.CreateAction).GetObject().(*corev1.Pod).DeepCopy()
+		ca, _ := action.(k8stesting.CreateAction)
+		podObj, _ := ca.GetObject().(*corev1.Pod)
+		pod := podObj.DeepCopy()
 		pod.UID = types.UID("pod-uid-fail")
 		pod.Status.ContainerStatuses = []corev1.ContainerStatus{
 			{
@@ -270,7 +267,8 @@ func runLoopbackBackupTest(
 	streamID := "test-cluster|" + backupID
 	agentsMgr.Expect(streamID)
 
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	var lc net.ListenConfig
+	ln, err := lc.Listen(ctx, "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -284,7 +282,8 @@ func runLoopbackBackupTest(
 	// Wait for aRPC listener to bind.
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
-		c, dialErr := net.DialTimeout("tcp", arpcAddr, 100*time.Millisecond)
+		dialer := net.Dialer{Timeout: 100 * time.Millisecond}
+		c, dialErr := dialer.DialContext(ctx, "tcp", arpcAddr)
 		if dialErr == nil {
 			_ = c.Close()
 			break
@@ -294,11 +293,9 @@ func runLoopbackBackupTest(
 
 	// 3. Prepare fake K8s cluster with the target PVC and dynamic VolumeSnapshot controller.
 	cs := fake.NewSimpleClientset(&corev1.PersistentVolumeClaim{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:        pvcName,
-			Namespace:   "prod",
-			Annotations: annotations,
-		},
+		Name:        pvcName,
+		Namespace:   "prod",
+		Annotations: annotations,
 		Spec: corev1.PersistentVolumeClaimSpec{
 			AccessModes: []corev1.PersistentVolumeAccessMode{accessMode},
 			Resources: corev1.VolumeResourceRequirements{
@@ -309,7 +306,9 @@ func runLoopbackBackupTest(
 	})
 	dyn := newFakeDynamicSnapshots()
 	dyn.PrependReactor("create", "volumesnapshots", func(action k8stesting.Action) (bool, runtime.Object, error) {
-		obj := action.(k8stesting.CreateAction).GetObject().(*unstructured.Unstructured).DeepCopy()
+		ca, _ := action.(k8stesting.CreateAction)
+		uObj, _ := ca.GetObject().(*unstructured.Unstructured)
+		obj := uObj.DeepCopy()
 		obj.Object["status"] = map[string]any{"readyToUse": true}
 		if err := dyn.Tracker().Add(obj); err != nil {
 			return true, nil, err
@@ -336,7 +335,9 @@ func runLoopbackBackupTest(
 
 	// When SessionManager creates the worker Pod, assign a UID and spawn RunWorker in-process.
 	cs.PrependReactor("create", "pods", func(action k8stesting.Action) (bool, runtime.Object, error) {
-		pod := action.(k8stesting.CreateAction).GetObject().(*corev1.Pod).DeepCopy()
+		ca, _ := action.(k8stesting.CreateAction)
+		podObj, _ := ca.GetObject().(*corev1.Pod)
+		pod := podObj.DeepCopy()
 		pod.UID = types.UID("worker-uid-" + pvcName)
 		if err := cs.Tracker().Add(pod); err != nil {
 			return true, nil, err
@@ -505,4 +506,152 @@ type staticTokenVerifier func(token string) (VerifiedWorkerIdentity, error)
 
 func (f staticTokenVerifier) VerifyWorkerToken(_ context.Context, token string) (VerifiedWorkerIdentity, error) {
 	return f(token)
+}
+
+func TestShouldSweepOrphan(t *testing.T) {
+	now := time.Date(2026, 1, 2, 12, 0, 0, 0, time.UTC)
+	oldTime := now.Add(-10 * time.Minute)
+	recentTime := now.Add(-1 * time.Minute)
+	grace := 5 * time.Minute
+
+	sessMgr := NewSessionManager(fake.NewSimpleClientset(), nil, func() WorkerPodConfig { return WorkerPodConfig{} })
+	sessMgr.sessions["active-backup"] = &backupSession{backupID: "active-backup"}
+	sessMgr.sessions[restoreSessionKey("active-restore")] = &backupSession{restoreID: "active-restore", isRestore: true}
+
+	tests := []struct {
+		name        string
+		labels      map[string]string
+		annotations map[string]string
+		createdAt   time.Time
+		gracePeriod time.Duration
+		want        bool
+	}{
+		{
+			name:        "unknown component is skipped",
+			labels:      map[string]string{ComponentLabel: "other"},
+			annotations: map[string]string{BackupIDAnnotation: "orphan-backup"},
+			createdAt:   oldTime,
+			gracePeriod: grace,
+			want:        false,
+		},
+		{
+			name:        "active backup session is preserved",
+			labels:      map[string]string{ComponentLabel: "backup-worker"},
+			annotations: map[string]string{BackupIDAnnotation: "active-backup"},
+			createdAt:   oldTime,
+			gracePeriod: grace,
+			want:        false,
+		},
+		{
+			name:        "inactive old backup is swept",
+			labels:      map[string]string{ComponentLabel: "backup-worker"},
+			annotations: map[string]string{BackupIDAnnotation: "orphan-backup"},
+			createdAt:   oldTime,
+			gracePeriod: grace,
+			want:        true,
+		},
+		{
+			name:        "active restore session is preserved",
+			labels:      map[string]string{ComponentLabel: "restore-worker"},
+			annotations: map[string]string{RestoreIDAnnotation: "active-restore"},
+			createdAt:   oldTime,
+			gracePeriod: grace,
+			want:        false,
+		},
+		{
+			name:        "inactive old restore is swept",
+			labels:      map[string]string{ComponentLabel: "restore-worker"},
+			annotations: map[string]string{RestoreIDAnnotation: "orphan-restore"},
+			createdAt:   oldTime,
+			gracePeriod: grace,
+			want:        true,
+		},
+		{
+			name:        "restore with missing annotation is swept after grace",
+			labels:      map[string]string{ComponentLabel: "restore-worker"},
+			annotations: map[string]string{},
+			createdAt:   oldTime,
+			gracePeriod: grace,
+			want:        true,
+		},
+		{
+			name:        "recent orphan within grace period is preserved",
+			labels:      map[string]string{ComponentLabel: "backup-worker"},
+			annotations: map[string]string{BackupIDAnnotation: "orphan-backup"},
+			createdAt:   recentTime,
+			gracePeriod: grace,
+			want:        false,
+		},
+		{
+			name:        "zero grace period sweeps recent orphan",
+			labels:      map[string]string{ComponentLabel: "backup-worker"},
+			annotations: map[string]string{BackupIDAnnotation: "orphan-backup"},
+			createdAt:   recentTime,
+			gracePeriod: 0,
+			want:        true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := sessMgr.shouldSweepOrphan(tc.labels, tc.annotations, tc.createdAt, "backup-worker", "restore-worker", now, tc.gracePeriod)
+			if got != tc.want {
+				t.Fatalf("shouldSweepOrphan() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestStartDatabaseRestoreRecordsFailureStatusOnPodCreateError(t *testing.T) {
+	cs := fake.NewSimpleClientset()
+	cs.PrependReactor("create", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, errors.New("quota exceeded")
+	})
+
+	sessMgr := NewSessionManager(cs, nil, func() WorkerPodConfig {
+		return WorkerPodConfig{
+			Image:              "worker:latest",
+			RelayAdvertiseAddr: "127.0.0.1:1",
+			RelayCAFingerprint: "aa",
+		}
+	})
+
+	target := DatabaseTargetInfo{
+		Namespace:      "app",
+		Name:           "pg",
+		Engine:         "postgres",
+		Host:           "pg.app.svc",
+		Port:           5432,
+		SecretName:     "pg-secret",
+		RestoreEnabled: true,
+	}
+	sessMgr.ConfigureDatabase(func(drive string) (DatabaseTargetInfo, bool) {
+		if drive == "db/app/pg" {
+			return target, true
+		}
+		return DatabaseTargetInfo{}, false
+	}, nil)
+
+	var gotStatus, gotMsg string
+	sessMgr.ConfigureDatabaseRestore(func(_ context.Context, _ DatabaseTargetInfo, status, msg string) {
+		gotStatus = status
+		gotMsg = msg
+	})
+
+	err := sessMgr.StartRestore(context.Background(), fswire.RestoreReq{
+		Drive:     "db/app/pg",
+		RestoreID: "restore-pod-fail",
+	})
+	if err == nil {
+		t.Fatal("StartRestore returned nil error, want pod create failure")
+	}
+	if gotStatus != "Failed" {
+		t.Fatalf("restore status = %q, want %q", gotStatus, "Failed")
+	}
+	if !strings.Contains(gotMsg, "create database restore worker pod") {
+		t.Fatalf("restore status message = %q, want substring %q", gotMsg, "create database restore worker pod")
+	}
+	if sessMgr.ActiveCount() != 0 {
+		t.Fatalf("active session count = %d, want 0 after rollback", sessMgr.ActiveCount())
+	}
 }

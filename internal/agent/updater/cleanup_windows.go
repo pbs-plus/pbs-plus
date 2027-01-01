@@ -19,7 +19,7 @@ func cleanUp() error {
 		log.Error(err, "failed to connect to Windows SCM")
 		return nil
 	}
-	defer m.Disconnect()
+	defer func() { _ = m.Disconnect() }()
 
 	s, err := m.OpenService(svcName)
 	if err == nil {

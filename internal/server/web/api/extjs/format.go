@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"strconv"
 	"strings"
 	"time"
 
@@ -305,6 +306,13 @@ type VerificationAggregate struct {
 	FailedRuns   int     `json:"failed_runs"`
 	Last30Days   int     `json:"last_30_days"`
 	Confidence   float64 `json:"confidence"`
+}
+
+func OptionalInt(raw string, fallback int) (int, error) {
+	if raw == "" {
+		return fallback, nil
+	}
+	return strconv.Atoi(raw)
 }
 
 // CSVEscape quotes a field that contains a comma, quote, or newline.

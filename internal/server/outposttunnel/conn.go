@@ -74,8 +74,8 @@ type listener struct {
 	err error
 }
 
-func newListener(advertised net.Addr, onStop func()) *listener {
-	ctx, cancel := context.WithCancel(context.Background())
+func newListener(parent context.Context, advertised net.Addr, onStop func()) *listener {
+	ctx, cancel := context.WithCancel(context.WithoutCancel(parent))
 	return &listener{addr: advertised, conns: make(chan net.Conn), ctx: ctx, cancel: cancel, onStop: onStop}
 }
 

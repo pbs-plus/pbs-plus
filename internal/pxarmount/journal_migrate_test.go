@@ -148,7 +148,7 @@ func assertLegacyJournalGraph(t *testing.T, j *Journal) {
 	if got := j.nextNodeID.Load(); got != 3 {
 		t.Fatalf("nextNodeID = %d, want 3", got)
 	}
-	if err := j.VerifyIntegrity(); err != nil {
+	if err := j.verifyIntegrity(); err != nil {
 		t.Fatalf("VerifyIntegrity: %v", err)
 	}
 }
@@ -212,7 +212,7 @@ func TestOpenJournalRollbackToPebbleV1(t *testing.T) {
 		if err != nil {
 			t.Fatalf("pebble v1 open: %v", err)
 		}
-		defer db.Close()
+		defer func() { _ = db.Close() }()
 		if got := db.FormatMajorVersion(); got != pebblev1.FormatPrePebblev1MarkedCompacted {
 			t.Fatalf("format = %s, want %s", got, pebblev1.FormatPrePebblev1MarkedCompacted)
 		}

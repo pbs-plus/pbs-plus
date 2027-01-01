@@ -27,14 +27,14 @@ func CreateTaskLogFile(upid string) (*os.File, string, error) {
 	}
 
 	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0755); err != nil {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, "", fmt.Errorf("tasklog: create task log dir: %w", err)
 	}
 	if err := proxmox.ChownBackupUser(dir); err != nil {
 		return nil, "", err
 	}
 
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0660)
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o660)
 	if err != nil {
 		return nil, "", err
 	}

@@ -5,13 +5,13 @@ package targetapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/pbs-plus/pbs-plus/internal/server/web/api/respond"
 
-	"github.com/pbs-plus/pbs-plus/internal/log"
 	"github.com/pbs-plus/pbs-plus/internal/server/application"
 )
 
@@ -39,11 +39,9 @@ func ExtJsPushUpdateHandler(app *application.Runtime) http.HandlerFunc {
 		}
 
 		var req pushUpdateRequest
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			if !strings.Contains(err.Error(), "EOF") {
-				respond.WriteErrorResponse(w, err)
-				return
-			}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+			respond.Error(w, http.StatusBadRequest, err)
+			return
 		}
 
 		timeout := time.Duration(req.Timeout) * time.Second
@@ -66,11 +64,7 @@ func ExtJsPushUpdateHandler(app *application.Runtime) http.HandlerFunc {
 		}
 
 		resp := pushUpdateResponse{Data: out, Success: true}
-
-		w.Header().Set("Content-Type", "application/json")
-		if err := json.NewEncoder(w).Encode(resp); err != nil {
-			log.Error(err, "")
-		}
+		respond.JSON(w, http.StatusOK, resp)
 	}
 }
 

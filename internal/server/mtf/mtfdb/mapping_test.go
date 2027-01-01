@@ -99,38 +99,20 @@ func TestMapperInvalidRegexRejected(t *testing.T) {
 	}
 }
 
-func TestMapAllBatch(t *testing.T) {
-	db := testDB(t)
-	ctx := context.Background()
-	vols := []DataSetVolume{
-		{Device: `\\H1\D:`, MachineName: "H1"},
-		{Device: `\\H2\E:`, MachineName: "H2"},
-	}
-	m := NewMapper(db)
-	out, err := m.MapAll(ctx, vols)
-	if err != nil {
-		t.Fatalf("MapAll: %v", err)
-	}
-	want := []string{"tape/H1/D", "tape/H2/E"}
-	for i := range want {
-		if out[i] != want[i] {
-			t.Errorf("MapAll[%d] = %q, want %q", i, out[i], want[i])
-		}
-	}
-}
-
 func TestSanitizeNS(t *testing.T) {
-	cases := map[string]string{
-		"/a/b/":     "a/b",
-		"a//b":      "a/_/b",
-		"a/../b":    "a/_/b",
-		"a/./b":     "a/_/b",
-		"  spaced ": "spaced",
-		"":          "",
+	cases := []struct {
+		in, want string
+	}{
+		{"/a/b/", "a/b"},
+		{"a//b", "a/_/b"},
+		{"a/../b", "a/_/b"},
+		{"a/./b", "a/_/b"},
+		{"  spaced ", "spaced"},
+		{"", ""},
 	}
-	for in, want := range cases {
-		if got := sanitizeNS(in); got != want {
-			t.Errorf("sanitizeNS(%q) = %q, want %q", in, got, want)
+	for _, c := range cases {
+		if got := sanitizeNS(c.in); got != c.want {
+			t.Errorf("sanitizeNS(%q) = %q, want %q", c.in, got, c.want)
 		}
 	}
 }

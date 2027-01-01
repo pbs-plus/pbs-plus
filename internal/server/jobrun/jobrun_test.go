@@ -252,7 +252,7 @@ func TestBeginBindsQueuedTaskAndReopensFinalizedRun(t *testing.T) {
 	jobs.MarkRunFinalized(jobID, execID)
 
 	w := &fakeWorkflow{execID: execID}
-	queued, err := jobrun.Begin(w, jobID, "backup", tasklog.FormatWorkerID("store", "host-", "begin"), false)
+	queued, err := jobrun.Begin(t.Context(), w, jobID, "backup", tasklog.FormatWorkerID("store", "host-", "begin"), false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -268,7 +268,7 @@ func TestBeginBindsQueuedTaskAndReopensFinalizedRun(t *testing.T) {
 		t.Fatal("Begin must clear the finalized marker so a retried execution records itself again")
 	}
 
-	again, err := jobrun.Begin(w, jobID, "backup", tasklog.FormatWorkerID("store", "host-", "begin"), false)
+	again, err := jobrun.Begin(t.Context(), w, jobID, "backup", tasklog.FormatWorkerID("store", "host-", "begin"), false)
 	if err != nil {
 		t.Fatal(err)
 	}

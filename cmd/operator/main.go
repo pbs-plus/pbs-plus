@@ -21,14 +21,20 @@ import (
 var Version = "v0.0.0"
 
 func main() {
+	if code := runMain(); code != 0 {
+		os.Exit(code)
+	}
+}
+
+func runMain() int {
 	if len(os.Args) > 1 && os.Args[1] == "version" {
 		fmt.Print(Version)
-		return
+		return 0
 	}
 
 	if err := crypto.AssertFIPS(); err != nil {
 		log.Error(err, "FIPS assertion failed")
-		os.Exit(1)
+		return 1
 	}
 
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -37,27 +43,28 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "copy-binary" {
 		if len(os.Args) != 3 {
 			log.Error(fmt.Errorf("expected destination path argument"), "copy-binary failed")
-			os.Exit(1)
+			return 1
 		}
 		if err := operator.CopyBinary(os.Args[2]); err != nil {
 			log.Error(err, "copy-binary failed")
-			os.Exit(1)
+			return 1
 		}
-		return
+		return 0
 	}
 
 	if len(os.Args) > 1 && os.Args[1] == "worker" {
 		if err := runWorkerCLI(ctx, os.Args[2:]); err != nil {
 			log.Error(err, "worker exited with error")
-			os.Exit(1)
+			return 1
 		}
-		return
+		return 0
 	}
 
 	if err := runControllerCLI(ctx, os.Args[1:]); err != nil {
 		log.Error(err, "operator exited with error")
-		os.Exit(1)
+		return 1
 	}
+	return 0
 }
 
 func runWorkerCLI(ctx context.Context, args []string) error {

@@ -4,9 +4,10 @@ package coredb
 
 import (
 	"database/sql"
-	"time"
+	"errors"
 
 	"github.com/pbs-plus/pbs-plus/internal/server/coredb/corequery"
+	"github.com/pbs-plus/pbs-plus/internal/sqldb"
 )
 
 type NotificationBatch struct {
@@ -36,21 +37,35 @@ type NotificationBatchResult struct {
 func notificationBatchFromRow(r corequery.NotificationBatch) NotificationBatch {
 	return NotificationBatch{
 		Name:             r.Name,
-		Comment:          fromNullString(r.Comment),
-		NotificationMode: fromNullString(r.NotificationMode),
-		WaitTimeoutSecs:  fromNullInt64(r.WaitTimeoutSecs),
-		SendOnTimeout:    fromNullInt64ToBool(r.SendOnTimeout),
-		CreatedAt:        int64(fromNullInt64(r.CreatedAt)),
+		Comment:          sqldb.FromNullString(r.Comment),
+		NotificationMode: sqldb.FromNullString(r.NotificationMode),
+		WaitTimeoutSecs:  int(sqldb.FromNullInt64(r.WaitTimeoutSecs)),
+		SendOnTimeout:    sqldb.FromNullInt64ToBool(r.SendOnTimeout),
+		CreatedAt:        sqldb.FromNullInt64(r.CreatedAt),
 	}
 }
 
-func (db *Store) CreateNotificationBatch(batch NotificationBatch) error {
-	return db.queries.CreateNotificationBatch(db.ctx, corequery.CreateNotificationBatchParams{
-		Name:             batch.Name,
-		Comment:          toNullString(batch.Comment),
-		NotificationMode: toNullString(batch.NotificationMode),
-		WaitTimeoutSecs:  toNullInt64(batch.WaitTimeoutSecs),
-		SendOnTimeout:    boolToNullInt64(batch.SendOnTimeout),
+func (db *Store) CreateNotificationBatchWithJobs(batch NotificationBatch, jobs []NotificationBatchJob) error {
+	return db.RunInTransaction(db.ctx, func(_ *Transaction, q *corequery.Queries) error {
+		if err := q.CreateNotificationBatch(db.ctx, corequery.CreateNotificationBatchParams{
+			Name:             batch.Name,
+			Comment:          sqldb.NullString(batch.Comment),
+			NotificationMode: sqldb.NullString(batch.NotificationMode),
+			WaitTimeoutSecs:  sqldb.NullInt64(int64(batch.WaitTimeoutSecs)),
+			SendOnTimeout:    sqldb.BoolToNullInt64(batch.SendOnTimeout),
+		}); err != nil {
+			return err
+		}
+		for _, j := range jobs {
+			if err := q.AddJobToBatch(db.ctx, corequery.AddJobToBatchParams{
+				BatchName: batch.Name,
+				JobType:   j.JobType,
+				JobID:     j.JobID,
+			}); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 }
 
@@ -76,11 +91,38 @@ func (db *Store) ListNotificationBatches() ([]NotificationBatch, error) {
 
 func (db *Store) UpdateNotificationBatch(batch NotificationBatch) error {
 	return db.queries.UpdateNotificationBatch(db.ctx, corequery.UpdateNotificationBatchParams{
-		Comment:          toNullString(batch.Comment),
-		NotificationMode: toNullString(batch.NotificationMode),
-		WaitTimeoutSecs:  toNullInt64(batch.WaitTimeoutSecs),
-		SendOnTimeout:    boolToNullInt64(batch.SendOnTimeout),
+		Comment:          sqldb.NullString(batch.Comment),
+		NotificationMode: sqldb.NullString(batch.NotificationMode),
+		WaitTimeoutSecs:  sqldb.NullInt64(int64(batch.WaitTimeoutSecs)),
+		SendOnTimeout:    sqldb.BoolToNullInt64(batch.SendOnTimeout),
 		Name:             batch.Name,
+	})
+}
+
+func (db *Store) UpdateNotificationBatchWithJobs(batch NotificationBatch, jobs []NotificationBatchJob) error {
+	return db.RunInTransaction(db.ctx, func(_ *Transaction, q *corequery.Queries) error {
+		if err := q.UpdateNotificationBatch(db.ctx, corequery.UpdateNotificationBatchParams{
+			Comment:          sqldb.NullString(batch.Comment),
+			NotificationMode: sqldb.NullString(batch.NotificationMode),
+			WaitTimeoutSecs:  sqldb.NullInt64(int64(batch.WaitTimeoutSecs)),
+			SendOnTimeout:    sqldb.BoolToNullInt64(batch.SendOnTimeout),
+			Name:             batch.Name,
+		}); err != nil {
+			return err
+		}
+		if err := q.RemoveJobsByBatch(db.ctx, batch.Name); err != nil {
+			return err
+		}
+		for _, j := range jobs {
+			if err := q.AddJobToBatch(db.ctx, corequery.AddJobToBatchParams{
+				BatchName: batch.Name,
+				JobType:   j.JobType,
+				JobID:     j.JobID,
+			}); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 }
 
@@ -110,7 +152,7 @@ func (db *Store) GetBatchForJob(jobType, jobID string) (NotificationBatch, error
 		JobID:   jobID,
 	})
 	if err != nil {
-		if err == sql.ErrNoRows {
+		if errors.Is(err, sql.ErrNoRows) {
 			return NotificationBatch{}, nil
 		}
 		return NotificationBatch{}, err
@@ -132,10 +174,6 @@ func (db *Store) GetBatchJobs(batchName string) ([]NotificationBatchJob, error) 
 		}
 	}
 	return out, nil
-}
-
-func (db *Store) RemoveJobsByBatch(batchName string) error {
-	return db.queries.RemoveJobsByBatch(db.ctx, batchName)
 }
 
 func (db *Store) RemoveJobFromAllBatches(jobType, jobID string) error {
@@ -222,59 +260,4 @@ func batchResultsFromRows(rows []corequery.NotificationBatchResult) []Notificati
 		}
 	}
 	return out
-}
-
-func (db *Store) GetBackupLastRunEndtime(jobID string) int64 {
-	b, err := db.GetBackup(jobID)
-	if err != nil {
-		return 0
-	}
-	return b.History.LastRunEndtime
-}
-
-// GetRestoreLastRunEndtime returns the last run endtime for a restore job, or 0 if not found.
-func (db *Store) GetRestoreLastRunEndtime(jobID string) int64 {
-	r, err := db.GetRestore(jobID)
-	if err != nil {
-		return 0
-	}
-	return r.History.LastRunEndtime
-}
-
-// AllBatchJobsCompleted checks if all jobs in a batch have completed
-func (db *Store) AllBatchJobsCompleted(batchName string) bool {
-	jobs, err := db.GetBatchJobs(batchName)
-	if err != nil || len(jobs) == 0 {
-		return false
-	}
-
-	for _, j := range jobs {
-		switch j.JobType {
-		case "backup":
-			if db.GetBackupLastRunEndtime(j.JobID) == 0 {
-				return false
-			}
-		case "restore":
-			if db.GetRestoreLastRunEndtime(j.JobID) == 0 {
-				return false
-			}
-		case "verification":
-			v, err := db.GetVerificationJob(j.JobID)
-			if err != nil || v.History.LastRunEndtime == 0 {
-				return false
-			}
-		}
-	}
-	return true
-}
-
-func (db *Store) WaitForBatchCompletion(batchName string, timeout time.Duration, checkInterval time.Duration) bool {
-	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
-		if db.AllBatchJobsCompleted(batchName) {
-			return true
-		}
-		time.Sleep(checkInterval)
-	}
-	return false
 }

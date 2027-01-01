@@ -87,13 +87,14 @@ func mustECDSAKey() *ecdsa.PrivateKey {
 
 func cmdEd25519Pubkey() {
 	priv := mustEd25519Seed()
-	pub := priv.Public().(ed25519.PublicKey)
+	pub, ok := priv.Public().(ed25519.PublicKey)
+	if !ok {
+		fatalf("unexpected public key type %T", priv.Public())
+	}
 	fmt.Println(base64.StdEncoding.EncodeToString(pub))
 }
 
-func cmdEd25519Sign(artifact, sigOut string) {
-	priv := mustEd25519Seed()
-
+func readArtifact(artifact string) []byte {
 	f, err := os.Open(artifact)
 	if err != nil {
 		fatalf("open artifact: %v", err)
@@ -108,6 +109,12 @@ func cmdEd25519Sign(artifact, sigOut string) {
 	if err != nil {
 		fatalf("read artifact: %v", err)
 	}
+	return data
+}
+
+func cmdEd25519Sign(artifact, sigOut string) {
+	priv := mustEd25519Seed()
+	data := readArtifact(artifact)
 
 	sig := ed25519.Sign(priv, data)
 	if len(sig) != ed25519.SignatureSize {
@@ -132,21 +139,7 @@ func cmdECDSAPubkey() {
 
 func cmdECDSASign(artifact, sigOut string) {
 	key := mustECDSAKey()
-
-	f, err := os.Open(artifact)
-	if err != nil {
-		fatalf("open artifact: %v", err)
-	}
-	defer func() {
-		if err := f.Close(); err != nil {
-			log.Error(err, "")
-		}
-	}()
-
-	data, err := io.ReadAll(f)
-	if err != nil {
-		fatalf("read artifact: %v", err)
-	}
+	data := readArtifact(artifact)
 
 	hash := crypto.SHA256(data)
 	r, s, err := ecdsa.Sign(rand.Reader, key, hash[:])

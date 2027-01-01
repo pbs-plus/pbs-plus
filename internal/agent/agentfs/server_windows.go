@@ -48,7 +48,7 @@ func (s *Server) platformOpen(path string) (*FileHandle, error) {
 	f := os.NewFile(uintptr(raw), path)
 	var std fileStandardInfo
 	if err := getFileStandardInfoByHandle(windows.Handle(f.Fd()), &std); err != nil {
-		f.Close()
+		_ = f.Close()
 		return nil, err
 	}
 	fh := NewFileHandle(f)
@@ -57,7 +57,7 @@ func (s *Server) platformOpen(path string) (*FileHandle, error) {
 	if fh.isDir {
 		reader, err := NewDirReader(f, path)
 		if err != nil {
-			f.Close()
+			_ = f.Close()
 			return nil, err
 		}
 		fh.dirReader = reader
@@ -70,7 +70,7 @@ func (s *Server) platformStat(path string) (fswire.AgentFileInfo, error) {
 	if err != nil {
 		return fswire.AgentFileInfo{}, err
 	}
-	defer windows.CloseHandle(h)
+	defer func() { _ = windows.CloseHandle(h) }()
 	var nfo fileNetworkOpenInformation
 	if err := ntQueryFileNetworkOpenInformation(h, &nfo); err != nil {
 		return fswire.AgentFileInfo{}, err
@@ -98,7 +98,7 @@ func (s *Server) platformXstat(path string, aclOnly bool) (fswire.AgentFileInfo,
 	if err != nil {
 		return fswire.AgentFileInfo{}, err
 	}
-	defer windows.CloseHandle(h)
+	defer func() { _ = windows.CloseHandle(h) }()
 	info := fswire.AgentFileInfo{}
 	if !aclOnly {
 		var nfo fileNetworkOpenInformation

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"net"
 	"net/http"
 	"sync"
@@ -100,7 +101,10 @@ func TestServeAcceptAndCloseControlPipesPreservesDataPipes(t *testing.T) {
 	acceptCancel()
 	_ = wrappedLn.Close()
 	select {
-	case <-serveDone:
+	case err := <-serveDone:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("ServeAccept error = %v, want %v", err, context.Canceled)
+		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("ServeAccept did not stop after acceptCancel+Close")
 	}

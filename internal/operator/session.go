@@ -21,7 +21,12 @@ import (
 	"k8s.io/client-go/kubernetes"
 )
 
-const restoreKeyPrefix = "restore:"
+const (
+	restoreKeyPrefix       = "restore:"
+	rollbackCleanupTimeout = 30 * time.Second
+	logFieldBackupID       = "backupID"
+	logFieldRestoreID      = "restoreID"
+)
 
 func restoreSessionKey(id string) string {
 	return restoreKeyPrefix + id
@@ -189,11 +194,9 @@ func (m *SessionManager) StartBackup(ctx context.Context, req fswire.BackupReq) 
 	success := false
 	defer func() {
 		if !success {
-			cleanupCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			defer cancel()
-			if cerr := m.CleanupBackup(cleanupCtx, req.BackupID); cerr != nil {
-				log.Error(cerr, "failed rolling back backup session", "backupID", req.BackupID)
-			}
+			rollbackSessionStart(sess, nil, func(cleanupCtx context.Context) error {
+				return m.CleanupBackup(cleanupCtx, req.BackupID)
+			}, "failed rolling back backup session", logFieldBackupID, req.BackupID)
 		}
 	}()
 
@@ -229,7 +232,7 @@ func (m *SessionManager) StartBackup(ctx context.Context, req fswire.BackupReq) 
 		"pod", namespace+"/"+createdPod.Name,
 		"pvc", namespace+"/"+pvcName,
 		"useSnapshot", useSnapshot,
-		"backupID", req.BackupID)
+		logFieldBackupID, req.BackupID)
 
 	if err := m.waitForWorkerReady(ctx, sess); err != nil {
 		return "", err
@@ -281,16 +284,9 @@ func (m *SessionManager) startDatabaseBackup(ctx context.Context, req fswire.Bac
 	success := false
 	defer func() {
 		if !success {
-			if startErr != nil {
-				sess.mu.Lock()
-				sess.outcomeErr = startErr.Error()
-				sess.mu.Unlock()
-			}
-			cleanupCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			defer cancel()
-			if cerr := m.CleanupBackup(cleanupCtx, req.BackupID); cerr != nil {
-				log.Error(cerr, "failed rolling back database backup session", "backupID", req.BackupID)
-			}
+			rollbackSessionStart(sess, startErr, func(cleanupCtx context.Context) error {
+				return m.CleanupBackup(cleanupCtx, req.BackupID)
+			}, "failed rolling back database backup session", logFieldBackupID, req.BackupID)
 		}
 	}()
 
@@ -327,7 +323,7 @@ func (m *SessionManager) startDatabaseBackup(ctx context.Context, req fswire.Bac
 		"target", dbTarget.Key(),
 		"engine", dbTarget.Engine,
 		"scope", dbTarget.Scope,
-		"backupID", req.BackupID)
+		logFieldBackupID, req.BackupID)
 
 	if err := m.waitForWorkerReady(ctx, sess); err != nil {
 		startErr = err
@@ -346,19 +342,17 @@ func (m *SessionManager) createDBStagingPVC(ctx context.Context, dbTarget Databa
 	pvcName := fmt.Sprintf("%s%s", prefix, sessionHash)
 	sc := dbTarget.StagingStorageClass
 	pvc := &corev1.PersistentVolumeClaim{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      pvcName,
-			Namespace: dbTarget.Namespace,
-			Labels: map[string]string{
-				ManagedByLabel: ManagedByValue,
-				ComponentLabel: component,
-				SessionLabel:   sessionHash,
-			},
-			Annotations: map[string]string{
-				idAnnotation:             jobID,
-				DatabaseTargetAnnotation: dbTarget.Namespace + "/" + dbTarget.Name,
-				SessionCreatedAnnotation: time.Now().UTC().Format(time.RFC3339),
-			},
+		Name:      pvcName,
+		Namespace: dbTarget.Namespace,
+		Labels: map[string]string{
+			ManagedByLabel: ManagedByValue,
+			ComponentLabel: component,
+			SessionLabel:   sessionHash,
+		},
+		Annotations: map[string]string{
+			idAnnotation:             jobID,
+			DatabaseTargetAnnotation: dbTarget.Namespace + "/" + dbTarget.Name,
+			SessionCreatedAnnotation: time.Now().UTC().Format(time.RFC3339),
 		},
 		Spec: corev1.PersistentVolumeClaimSpec{
 			AccessModes:      []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
@@ -484,11 +478,9 @@ func (m *SessionManager) startPVCRestore(ctx context.Context, drive string, req 
 	success := false
 	defer func() {
 		if !success {
-			cleanupCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			defer cancel()
-			if cerr := m.CleanupRestore(cleanupCtx, req.RestoreID); cerr != nil {
-				log.Error(cerr, "failed rolling back PVC restore session", "restoreID", req.RestoreID)
-			}
+			rollbackSessionStart(sess, nil, func(cleanupCtx context.Context) error {
+				return m.CleanupRestore(cleanupCtx, req.RestoreID)
+			}, "failed rolling back PVC restore session", logFieldRestoreID, req.RestoreID)
 		}
 	}()
 
@@ -512,7 +504,7 @@ func (m *SessionManager) startPVCRestore(ctx context.Context, drive string, req 
 		"pod", namespace+"/"+createdPod.Name,
 		"pvc", namespace+"/"+pvcName,
 		"subpath", destSubpath,
-		"restoreID", req.RestoreID)
+		logFieldRestoreID, req.RestoreID)
 
 	if err := m.waitForWorkerReady(ctx, sess); err != nil {
 		return err
@@ -596,16 +588,9 @@ func (m *SessionManager) startDatabaseRestore(ctx context.Context, drive string,
 	success := false
 	defer func() {
 		if !success {
-			if startErr != nil {
-				sess.mu.Lock()
-				sess.outcomeErr = startErr.Error()
-				sess.mu.Unlock()
-			}
-			cleanupCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			defer cancel()
-			if cerr := m.CleanupRestore(cleanupCtx, req.RestoreID); cerr != nil {
-				log.Error(cerr, "failed rolling back database restore session", "restoreID", req.RestoreID)
-			}
+			rollbackSessionStart(sess, startErr, func(cleanupCtx context.Context) error {
+				return m.CleanupRestore(cleanupCtx, req.RestoreID)
+			}, "failed rolling back database restore session", logFieldRestoreID, req.RestoreID)
 		}
 	}()
 
@@ -643,7 +628,7 @@ func (m *SessionManager) startDatabaseRestore(ctx context.Context, drive string,
 		"pod", dbTarget.Namespace+"/"+createdPod.Name,
 		"target", dbTarget.Key(),
 		"engine", dbTarget.Engine,
-		"restoreID", req.RestoreID)
+		logFieldRestoreID, req.RestoreID)
 
 	if err := m.waitForWorkerReady(ctx, sess); err != nil {
 		startErr = err
@@ -712,11 +697,11 @@ func (m *SessionManager) CleanupRestoreWithReason(ctx context.Context, restoreID
 				m.onDBRestoreStatus(ctx, sess.dbTarget, "Succeeded", "target registered with PBS Plus")
 			}
 		}
-		log.Info("cleaned up database restore session", "restoreID", restoreID, "target", sess.dbTarget.Key())
+		log.Info("cleaned up database restore session", logFieldRestoreID, restoreID, "target", sess.dbTarget.Key())
 		return errors.Join(errs...)
 	}
 
-	log.Info("cleaned up PVC restore session", "restoreID", restoreID, "pvc", sess.namespace+"/"+sess.originalPVCName)
+	log.Info("cleaned up PVC restore session", logFieldRestoreID, restoreID, "pvc", sess.namespace+"/"+sess.originalPVCName)
 	return errors.Join(errs...)
 }
 
@@ -773,7 +758,7 @@ func (m *SessionManager) OnStreamClosed(sessionKey string) {
 		}
 
 		if err := m.CleanupRestore(ctx, restoreID); err != nil {
-			log.Error(err, "failed cleaning up finished restore session", "restoreID", restoreID)
+			log.Error(err, "failed cleaning up finished restore session", logFieldRestoreID, restoreID)
 		}
 	}()
 }
@@ -868,11 +853,11 @@ func (m *SessionManager) CleanupBackup(ctx context.Context, backupID string) err
 				m.onDBStatus(ctx, sess.dbTarget, "Succeeded", "target registered with PBS Plus")
 			}
 		}
-		log.Info("cleaned up database backup session", "backupID", backupID, "target", sess.dbTarget.Key())
+		log.Info("cleaned up database backup session", logFieldBackupID, backupID, "target", sess.dbTarget.Key())
 		return errors.Join(errs...)
 	}
 
-	log.Info("cleaned up backup session", "backupID", backupID, "pvc", sess.namespace+"/"+sess.originalPVCName)
+	log.Info("cleaned up backup session", logFieldBackupID, backupID, "pvc", sess.namespace+"/"+sess.originalPVCName)
 	return errors.Join(errs...)
 }
 
@@ -886,17 +871,76 @@ func (m *SessionManager) CleanupAll(ctx context.Context) {
 	m.mu.Unlock()
 
 	for _, key := range keys {
-		if strings.HasPrefix(key, restoreKeyPrefix) {
-			id := strings.TrimPrefix(key, restoreKeyPrefix)
+		if after, ok := strings.CutPrefix(key, restoreKeyPrefix); ok {
+			id := after
 			if err := m.CleanupRestore(ctx, id); err != nil {
-				log.Error(err, "failed cleaning up restore session on shutdown", "restoreID", id)
+				log.Error(err, "failed cleaning up restore session on shutdown", logFieldRestoreID, id)
 			}
 			continue
 		}
 		if err := m.CleanupBackup(ctx, key); err != nil {
-			log.Error(err, "failed cleaning up session on shutdown", "backupID", key)
+			log.Error(err, "failed cleaning up session on shutdown", logFieldBackupID, key)
 		}
 	}
+}
+
+func rollbackSessionStart(
+	sess *backupSession,
+	startErr error,
+	cleanup func(context.Context) error,
+	errMsg string,
+	idKey string,
+	idVal string,
+) {
+	if startErr != nil {
+		sess.mu.Lock()
+		sess.outcomeErr = startErr.Error()
+		sess.mu.Unlock()
+	}
+	cleanupCtx, cancel := context.WithTimeout(context.Background(), rollbackCleanupTimeout)
+	defer cancel()
+	if cerr := cleanup(cleanupCtx); cerr != nil {
+		log.Error(cerr, errMsg, idKey, idVal)
+	}
+}
+
+func (m *SessionManager) isSessionActive(sessionKey string) bool {
+	if sessionKey == "" {
+		return false
+	}
+	m.mu.Lock()
+	_, ok := m.sessions[sessionKey]
+	m.mu.Unlock()
+	return ok
+}
+
+func (m *SessionManager) shouldSweepOrphan(
+	labels map[string]string,
+	annotations map[string]string,
+	createdAt time.Time,
+	backupComponent string,
+	restoreComponent string,
+	now time.Time,
+	gracePeriod time.Duration,
+) bool {
+	var sessionKey string
+	switch labels[ComponentLabel] {
+	case backupComponent:
+		sessionKey = annotations[BackupIDAnnotation]
+	case restoreComponent:
+		if rid := annotations[RestoreIDAnnotation]; rid != "" {
+			sessionKey = restoreSessionKey(rid)
+		}
+	default:
+		return false
+	}
+	if m.isSessionActive(sessionKey) {
+		return false
+	}
+	if gracePeriod > 0 && now.Sub(createdAt) < gracePeriod {
+		return false
+	}
+	return true
 }
 
 // SweepOrphans deletes operator-managed Pods, restored PVCs, and VolumeSnapshots that do not belong
@@ -905,36 +949,12 @@ func (m *SessionManager) SweepOrphans(ctx context.Context, watchNamespace string
 	selector := fmt.Sprintf("%s=%s", ManagedByLabel, ManagedByValue)
 	now := time.Now()
 
-	isActive := func(backupID string) bool {
-		if backupID == "" {
-			return false
-		}
-		m.mu.Lock()
-		_, ok := m.sessions[backupID]
-		m.mu.Unlock()
-		return ok
-	}
-
 	pods, err := m.clientset.CoreV1().Pods(watchNamespace).List(ctx, metav1.ListOptions{LabelSelector: selector})
 	if err != nil {
 		log.Error(err, "orphan sweep failed listing pods")
 	} else {
 		for _, pod := range pods.Items {
-			var sessionKey string
-			switch pod.Labels[ComponentLabel] {
-			case "backup-worker":
-				sessionKey = pod.Annotations[BackupIDAnnotation]
-			case "restore-worker":
-				if rid := pod.Annotations[RestoreIDAnnotation]; rid != "" {
-					sessionKey = restoreSessionKey(rid)
-				}
-			default:
-				continue
-			}
-			if isActive(sessionKey) {
-				continue
-			}
-			if gracePeriod > 0 && now.Sub(pod.CreationTimestamp.Time) < gracePeriod {
+			if !m.shouldSweepOrphan(pod.Labels, pod.Annotations, pod.CreationTimestamp.Time, "backup-worker", "restore-worker", now, gracePeriod) {
 				continue
 			}
 			log.Info("sweeping orphan worker pod", "pod", pod.Namespace+"/"+pod.Name)
@@ -949,21 +969,7 @@ func (m *SessionManager) SweepOrphans(ctx context.Context, watchNamespace string
 		log.Error(err, "orphan sweep failed listing PVCs")
 	} else {
 		for _, pvc := range pvcs.Items {
-			var sessionKey string
-			switch pvc.Labels[ComponentLabel] {
-			case "backup-pvc":
-				sessionKey = pvc.Annotations[BackupIDAnnotation]
-			case "restore-pvc":
-				if rid := pvc.Annotations[RestoreIDAnnotation]; rid != "" {
-					sessionKey = restoreSessionKey(rid)
-				}
-			default:
-				continue
-			}
-			if isActive(sessionKey) {
-				continue
-			}
-			if gracePeriod > 0 && now.Sub(pvc.CreationTimestamp.Time) < gracePeriod {
+			if !m.shouldSweepOrphan(pvc.Labels, pvc.Annotations, pvc.CreationTimestamp.Time, "backup-pvc", "restore-pvc", now, gracePeriod) {
 				continue
 			}
 			log.Info("sweeping orphan temporary PVC", "pvc", pvc.Namespace+"/"+pvc.Name)
@@ -979,7 +985,7 @@ func (m *SessionManager) SweepOrphans(ctx context.Context, watchNamespace string
 			log.Error(err, "orphan sweep failed listing VolumeSnapshots")
 		} else {
 			for _, snap := range snaps {
-				if isActive(snap.GetAnnotations()[BackupIDAnnotation]) {
+				if m.isSessionActive(snap.GetAnnotations()[BackupIDAnnotation]) {
 					continue
 				}
 				if gracePeriod > 0 && now.Sub(snap.GetCreationTimestamp().Time) < gracePeriod {

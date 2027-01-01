@@ -16,7 +16,7 @@ func TestEngine_ListDedupeAndExecutionUPID(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 
-	engine, _ := newTestEngine(t, ctx)
+	engine, _ := newTestEngine(t)
 	if err := engine.Register("test.start", func(w *WorkflowContext) error {
 		_, err := w.Activity("start", json.RawMessage(`{}`), func(context.Context, ActivityInfo) (json.RawMessage, error) {
 			return json.RawMessage(`{"upid":"UPID:node1:00000001:00000002:00000003:67500000:backup:job1:root@pam:"}`), nil

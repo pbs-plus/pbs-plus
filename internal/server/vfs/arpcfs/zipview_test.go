@@ -14,11 +14,15 @@ import (
 	"math/rand"
 	"os"
 	"path"
+	"path/filepath"
 	"sync"
 	"syscall"
 	"testing"
 
 	"github.com/hanwen/go-fuse/v2/fuse"
+	"github.com/pbs-plus/pbs-plus/internal/agent/agentfs"
+	"github.com/pbs-plus/pbs-plus/internal/agent/snapshots"
+	"github.com/pbs-plus/pbs-plus/internal/arpc"
 	"github.com/pbs-plus/pbs-plus/internal/server/coredb"
 	"github.com/pbs-plus/pbs-plus/internal/server/vfs"
 	"github.com/puzpuzpuz/xsync/v4"
@@ -76,7 +80,7 @@ func buildZipFiles(t testing.TB, files map[string][]byte) []byte {
 
 func testOverlay(t testing.TB, data []byte) *zipOverlay {
 	t.Helper()
-	ov, err := parseZipOverlay(readAtBytes(data), int64(len(data)), zipMaxEntries)
+	ov, err := parseZipOverlay(t.Context(), readAtBytes(data), int64(len(data)), zipMaxEntries)
 	if err != nil {
 		t.Fatalf("parseZipOverlay: %v", err)
 	}
@@ -148,19 +152,19 @@ func TestZipParseAndResolve(t *testing.T) {
 	}
 
 	fs := testFS(ov)
-	if fi, errno, ok := fs.zipAttr("/data/test.zip"); !ok || !errors.Is(errno, syscall.ENOENT) {
+	if fi, ok, errno := fs.zipAttr("/data/test.zip"); !ok || !errors.Is(errno, syscall.ENOENT) {
 		t.Errorf("hidden zip: ok=%v errno=%v fi=%+v", ok, errno, fi)
 	}
-	if fi, errno, ok := fs.zipAttr("/data/store.txt"); !ok || errno != nil || fi.Size != 4096 || fi.IsDir {
+	if fi, ok, errno := fs.zipAttr("/data/store.txt"); !ok || errno != nil || fi.Size != 4096 || fi.IsDir {
 		t.Errorf("file attr: ok=%v errno=%v fi=%+v", ok, errno, fi)
 	}
-	if fi, errno, ok := fs.zipAttr("/data/dir"); !ok || errno != nil || !fi.IsDir {
+	if fi, ok, errno := fs.zipAttr("/data/dir"); !ok || errno != nil || !fi.IsDir {
 		t.Errorf("dir attr: ok=%v errno=%v fi=%+v", ok, errno, fi)
 	}
-	if fi, errno, ok := fs.zipAttr("/data/dir/nested.tx"); !ok || errno != nil || fi.Size != 1000 {
+	if fi, ok, errno := fs.zipAttr("/data/dir/nested.tx"); !ok || errno != nil || fi.Size != 1000 {
 		t.Errorf("nested attr: ok=%v errno=%v fi=%+v", ok, errno, fi)
 	}
-	if _, _, ok := fs.zipAttr("/data/nope"); ok {
+	if _, ok, _ := fs.zipAttr("/data/nope"); ok {
 		t.Error("unknown path handled; must fall through to agent")
 	}
 }
@@ -296,13 +300,13 @@ func TestZipRootAnchor(t *testing.T) {
 	ov.zipPath = "/test.zip"
 	fs := testFS(ov)
 
-	if _, err, virt := fs.zipAttr("/alpha.txt"); !virt || err != nil {
+	if _, virt, err := fs.zipAttr("/alpha.txt"); !virt || err != nil {
 		t.Fatalf("root child attr: virt=%v err=%v", virt, err)
 	}
-	if _, err, virt := fs.zipAttr("/sub/beta.txt"); !virt || err != nil {
+	if _, virt, err := fs.zipAttr("/sub/beta.txt"); !virt || err != nil {
 		t.Fatalf("root nested attr: virt=%v err=%v", virt, err)
 	}
-	if _, ok := fs.zipOpen(context.Background(), "/alpha.txt"); !ok {
+	if _, ok := fs.zipOpen("/alpha.txt"); !ok {
 		t.Error("root child not openable")
 	}
 
@@ -452,14 +456,14 @@ func buildRawZip(entries []rawEntry) []byte {
 
 func TestZipGatesAndNames(t *testing.T) {
 	bomb := buildRawZip([]rawEntry{{name: "huge.bin", method: 0, uncomp: 300 << 20, comp: 4}})
-	if _, err := parseZipOverlay(readAtBytes(bomb), int64(len(bomb)), zipMaxEntries); !errors.Is(err, errZipBomb) {
+	if _, err := parseZipOverlay(t.Context(), readAtBytes(bomb), int64(len(bomb)), zipMaxEntries); !errors.Is(err, errZipBomb) {
 		t.Errorf("bomb: err=%v", err)
 	}
 
 	big := buildRawZip([]rawEntry{{name: "a", method: 0, uncomp: 1, comp: 1}})
 	eocdOff := len(big) - 22
 	binary.LittleEndian.PutUint16(big[eocdOff+10:], zipMaxEntries+1)
-	if _, err := parseZipOverlay(readAtBytes(big), int64(len(big)), zipMaxEntries); !errors.Is(err, errZipTooMany) {
+	if _, err := parseZipOverlay(t.Context(), readAtBytes(big), int64(len(big)), zipMaxEntries); !errors.Is(err, errZipTooMany) {
 		t.Errorf("too many: err=%v", err)
 	}
 
@@ -470,16 +474,18 @@ func TestZipGatesAndNames(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		w.Write([]byte("x"))
+		if _, err := w.Write([]byte("x")); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := mzw.Close(); err != nil {
 		t.Fatal(err)
 	}
 	many := manyBuf.Bytes()
-	if _, err := parseZipOverlay(readAtBytes(many), int64(len(many)), zipMaxEntries); !errors.Is(err, errZipTooMany) {
+	if _, err := parseZipOverlay(t.Context(), readAtBytes(many), int64(len(many)), zipMaxEntries); !errors.Is(err, errZipTooMany) {
 		t.Errorf("real many: err=%v", err)
 	}
-	if _, err := parseZipOverlay(readAtBytes(many), int64(len(many)), zipMaxEntries+1); err != nil {
+	if _, err := parseZipOverlay(t.Context(), readAtBytes(many), int64(len(many)), zipMaxEntries+1); err != nil {
 		t.Errorf("entry limit override rejected: %v", err)
 	}
 
@@ -487,7 +493,7 @@ func TestZipGatesAndNames(t *testing.T) {
 		{name: "../../evil", method: 0, uncomp: 1, comp: 1},
 		{name: "ok.txt", method: 0, uncomp: 1, comp: 1},
 	})
-	ov, err := parseZipOverlay(readAtBytes(trav), int64(len(trav)), zipMaxEntries)
+	ov, err := parseZipOverlay(t.Context(), readAtBytes(trav), int64(len(trav)), zipMaxEntries)
 	if err != nil {
 		t.Fatalf("traversal parse: %v", err)
 	}
@@ -500,7 +506,7 @@ func TestZipGatesAndNames(t *testing.T) {
 
 	enc := buildRawZip([]rawEntry{{name: "x", method: 8, uncomp: 1, comp: 1}})
 	binary.LittleEndian.PutUint16(enc[30+8:], 1)
-	if _, err := parseZipOverlay(readAtBytes(enc), int64(len(enc)), zipMaxEntries); !errors.Is(err, errZipUnsupported) {
+	if _, err := parseZipOverlay(t.Context(), readAtBytes(enc), int64(len(enc)), zipMaxEntries); !errors.Is(err, errZipUnsupported) {
 		t.Errorf("encrypted: err=%v", err)
 	}
 }
@@ -595,10 +601,10 @@ func TestZipNestedArchivesExposeMergedTree(t *testing.T) {
 	if !listed["deep.txt"] || listed["inner.zip"] {
 		t.Fatalf("nested listing = %v", listed)
 	}
-	if _, err, ok := fs.zipAttr("/data/nested/inner.zip"); !ok || !errors.Is(err, syscall.ENOENT) {
+	if _, ok, err := fs.zipAttr("/data/nested/inner.zip"); !ok || !errors.Is(err, syscall.ENOENT) {
 		t.Fatalf("nested archive attr = %v, %v; want hidden", err, ok)
 	}
-	file, ok := fs.zipOpen(context.Background(), "/data/nested/deep.txt")
+	file, ok := fs.zipOpen("/data/nested/deep.txt")
 	if !ok {
 		t.Fatal("nested archive content not openable")
 	}
@@ -643,10 +649,10 @@ func TestZipMergeStreamRealEntryShadowsVirtual(t *testing.T) {
 	}
 
 	fs.zipMarkShadowed("/data/alpha.txt")
-	if _, _, ok := fs.zipAttr("/data/alpha.txt"); ok {
+	if _, ok, _ := fs.zipAttr("/data/alpha.txt"); ok {
 		t.Fatal("shadowed virtual attr remained visible")
 	}
-	if _, ok := fs.zipOpen(context.Background(), "/data/alpha.txt"); ok {
+	if _, ok := fs.zipOpen("/data/alpha.txt"); ok {
 		t.Fatal("shadowed virtual file remained openable")
 	}
 }
@@ -665,7 +671,7 @@ func contentOf(t *testing.T, data []byte, name string) []byte {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer rc.Close()
+		defer func() { _ = rc.Close() }()
 		b, err := io.ReadAll(rc)
 		if err != nil {
 			t.Fatal(err)
@@ -674,4 +680,35 @@ func contentOf(t *testing.T, data []byte, name string) []byte {
 	}
 	t.Fatalf("entry %s not found", name)
 	return nil
+}
+
+func TestZipProbeIgnoresCanceledCallerContext(t *testing.T) {
+	dir := t.TempDir()
+	zipBytes := buildZipFiles(t, map[string][]byte{
+		"hello.txt": []byte("hello from archive"),
+	})
+	if err := os.WriteFile(filepath.Join(dir, "sample.zip"), zipBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	agentFS := agentfs.NewServer("job", "standard", snapshots.Snapshot{Path: dir})
+	router := arpc.NewRouter()
+	agentFS.RegisterHandlers(&router)
+	sess := newE2ESession(t, router)
+	defer sess.close()
+	defer sess.fs.zipShutdown(t.Context())
+	sess.fs.expandZip = true
+
+	canceledCtx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	if !sess.fs.zipProbe(canceledCtx, "/sample.zip", int64(len(zipBytes))) {
+		t.Fatal("zipProbe returned false for a valid zip when caller context was canceled")
+	}
+	sess.fs.zipMu.RLock()
+	_, skipped := sess.fs.zipSkipped["/sample.zip"]
+	sess.fs.zipMu.RUnlock()
+	if skipped {
+		t.Fatal("zipProbe negatively cached /sample.zip after a canceled caller context")
+	}
 }

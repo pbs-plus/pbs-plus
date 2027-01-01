@@ -23,10 +23,12 @@ var (
 	ErrNotAgentTarget    = errors.New("verification requires an agent target")
 )
 
+const verifyBufSize = 256 * 1024
+
 var (
 	bufPool = sync.Pool{
 		New: func() any {
-			buf := make([]byte, 256*1024)
+			buf := make([]byte, verifyBufSize)
 			return &buf
 		},
 	}
@@ -59,7 +61,7 @@ type verificationJob struct {
 // selectCandidates picks the backup jobs to verify, in verification
 // order. The weighted shuffle lives here so the durable activity
 // result pins a stable order for the checkpointed verify stage.
-func (v *verificationJob) selectCandidates(ctx context.Context) []coredb.Backup {
+func (v *verificationJob) selectCandidates() []coredb.Backup {
 	job := v.job
 	var backups []coredb.Backup
 
@@ -144,7 +146,7 @@ func (v *verificationJob) executeVerification(
 	v.mu.Unlock()
 
 	// Enumerate files from the pxar archive and sample
-	sampledFiles, err := v.sampleFiles(ctx, job, vs, snapshot)
+	sampledFiles, err := v.sampleFiles(job, vs)
 	if err != nil {
 		// Mark the stale result as skipped so we don't leave orphaned "running" records
 		if err := v.app.CoreDB.MarkVerificationResultStatus(result.ID, "skipped", time.Now().Unix()); err != nil {

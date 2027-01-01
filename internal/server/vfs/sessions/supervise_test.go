@@ -5,16 +5,18 @@ package sessions
 import (
 	"testing"
 	"time"
+
+	"github.com/pbs-plus/pbs-plus/internal/server/vfs/arpcfs"
 )
 
 func TestSessionWatchExpiresOnlyAfterUninterruptedOutage(t *testing.T) {
-	const grace = 2 * time.Minute
+	const grace = arpcfs.SessionGrace
 	base := time.Unix(1700000000, 0)
 
 	t.Run("connected never expires", func(t *testing.T) {
 		var w sessionWatch
 		for i := range 100 {
-			if w.observe(true, base.Add(time.Duration(i)*time.Minute), grace) {
+			if w.observe(true, base.Add(time.Duration(i)*time.Minute)) {
 				t.Fatalf("expired while connected at sample %d", i)
 			}
 		}
@@ -22,39 +24,39 @@ func TestSessionWatchExpiresOnlyAfterUninterruptedOutage(t *testing.T) {
 
 	t.Run("first missing sample starts the timer", func(t *testing.T) {
 		var w sessionWatch
-		if w.observe(false, base, grace) {
+		if w.observe(false, base) {
 			t.Fatal("expired on the very first missing sample")
 		}
 	})
 
 	t.Run("outage shorter than grace survives", func(t *testing.T) {
 		var w sessionWatch
-		w.observe(false, base, grace)
-		if w.observe(false, base.Add(grace-time.Second), grace) {
+		w.observe(false, base)
+		if w.observe(false, base.Add(grace-time.Second)) {
 			t.Fatal("expired before the grace period elapsed")
 		}
 	})
 
 	t.Run("outage reaching grace expires", func(t *testing.T) {
 		var w sessionWatch
-		w.observe(false, base, grace)
-		if !w.observe(false, base.Add(grace), grace) {
+		w.observe(false, base)
+		if !w.observe(false, base.Add(grace)) {
 			t.Fatal("did not expire after the grace period elapsed")
 		}
 	})
 
 	t.Run("reconnect resets the timer", func(t *testing.T) {
 		var w sessionWatch
-		w.observe(false, base, grace)
-		w.observe(true, base.Add(time.Minute), grace)
+		w.observe(false, base)
+		w.observe(true, base.Add(time.Minute))
 
-		if w.observe(false, base.Add(2*time.Minute), grace) {
+		if w.observe(false, base.Add(2*time.Minute)) {
 			t.Fatal("expired using the pre-reconnect outage start")
 		}
-		if w.observe(false, base.Add(2*time.Minute+grace-time.Second), grace) {
+		if w.observe(false, base.Add(2*time.Minute+grace-time.Second)) {
 			t.Fatal("grace did not restart from the reconnect")
 		}
-		if !w.observe(false, base.Add(2*time.Minute+grace), grace) {
+		if !w.observe(false, base.Add(2*time.Minute+grace)) {
 			t.Fatal("did not expire after the second outage ran past grace")
 		}
 	})

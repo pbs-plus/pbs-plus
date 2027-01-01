@@ -388,7 +388,7 @@ func workerRelayTLSConfig(expectedFingerprint string) (*tls.Config, error) {
 		return nil, errors.New("--relay-ca-fingerprint is required")
 	}
 	cfg := crypto.FIPSClientTLSConfig(tls.VersionTLS13)
-	cfg.InsecureSkipVerify = true
+	cfg.InsecureSkipVerify = true //nolint:gosec
 	cfg.VerifyConnection = func(cs tls.ConnectionState) error {
 		for _, cert := range cs.PeerCertificates {
 			sum := sha256.Sum256(cert.Raw)

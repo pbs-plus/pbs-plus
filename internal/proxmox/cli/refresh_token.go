@@ -3,6 +3,7 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -16,37 +17,8 @@ import (
 	"github.com/pbs-plus/pbs-plus/internal/proxmox"
 )
 
-type Token struct {
-	CSRFToken string `json:"CSRFPreventionToken"`
-	Ticket    string `json:"ticket"`
-	Username  string `json:"username"`
-}
-
-type TokenResponse struct {
-	Data Token `json:"data"`
-}
-
-type TokenRequest struct {
-	Username string `json:"username"`
-	Password string `json:"password"`
-}
-
-type APITokenRequest struct {
-	Comment string `json:"comment"`
-}
-
-type APITokenResponse struct {
-	Data APIToken `json:"data"`
-}
-
-type ACLRequest struct {
-	Path   string `json:"path"`
-	Role   string `json:"role"`
-	AuthId string `json:"auth-id"`
-}
-
 type APIToken struct {
-	TokenId string `json:"tokenid"`
+	TokenID string `json:"tokenid"`
 	Value   string `json:"value"`
 }
 
@@ -75,7 +47,7 @@ func runCommandAndIgnoreExists(cmd *exec.Cmd, alreadyExistsKeywords []string) er
 	return nil
 }
 
-func extractJsonFromResult(output string) string {
+func extractJSONFromResult(output string) string {
 	startIndex := strings.Index(output, "{")
 	if startIndex == -1 {
 		return ""
@@ -110,7 +82,8 @@ func createAPIToken() (*APIToken, error) {
 	var cmdErr error
 	var finalToken *APIToken
 
-	cmdUserCreate := exec.Command(
+	cmdUserCreate := exec.CommandContext(
+		context.Background(),
 		"proxmox-backup-manager",
 		"user",
 		"create",
@@ -126,7 +99,8 @@ func createAPIToken() (*APIToken, error) {
 		return nil, err
 	}
 
-	cmdAclUser := exec.Command(
+	cmdACLUser := exec.CommandContext(
+		context.Background(),
 		"proxmox-backup-manager",
 		"acl",
 		"update",
@@ -137,12 +111,13 @@ func createAPIToken() (*APIToken, error) {
 		"--propagate",
 		"true",
 	)
-	if err := runCommandAndIgnoreExists(cmdAclUser, []string{"entry '" + proxmox.AuthUser + "' already exists"}); err != nil {
+	if err := runCommandAndIgnoreExists(cmdACLUser, []string{"entry '" + proxmox.AuthUser + "' already exists"}); err != nil {
 		return nil, err
 	}
 
 	generateTokenCmd := func() *exec.Cmd {
-		return exec.Command(
+		return exec.CommandContext(
+			context.Background(),
 			"proxmox-backup-manager",
 			"user",
 			"generate-token",
@@ -154,7 +129,7 @@ func createAPIToken() (*APIToken, error) {
 	}
 
 	processTokenGeneration := func(rawOutput string) (*APIToken, error) {
-		jsonStr := extractJsonFromResult(rawOutput)
+		jsonStr := extractJSONFromResult(rawOutput)
 		if jsonStr == "" {
 			err := fmt.Errorf("could not extract JSON from token generation output")
 			log.Error(err, "Output was: "+rawOutput)
@@ -184,7 +159,8 @@ func createAPIToken() (*APIToken, error) {
 		if strings.Contains(rawOutputStr, alreadyExistsTokenMsg) {
 			log.Info("token " + proxmox.AuthID + " already exists. Attempting to delete and regenerate.")
 
-			cmdTokenDelete := exec.Command(
+			cmdTokenDelete := exec.CommandContext(
+				context.Background(),
 				"proxmox-backup-manager",
 				"user",
 				"delete-token",
@@ -229,7 +205,8 @@ func createAPIToken() (*APIToken, error) {
 		}
 	}
 
-	cmdAclToken := exec.Command(
+	cmdACLToken := exec.CommandContext(
+		context.Background(),
 		"proxmox-backup-manager",
 		"acl",
 		"update",
@@ -240,7 +217,7 @@ func createAPIToken() (*APIToken, error) {
 		"--propagate",
 		"true",
 	)
-	if err := runCommandAndIgnoreExists(cmdAclToken, []string{"entry '" + proxmox.AuthID + "' already exists"}); err != nil {
+	if err := runCommandAndIgnoreExists(cmdACLToken, []string{"entry '" + proxmox.AuthID + "' already exists"}); err != nil {
 		return nil, err
 	}
 	log.Info("created the user API token")
@@ -252,7 +229,7 @@ func (token *APIToken) saveToFile() error {
 		return nil
 	}
 
-	if err := os.MkdirAll(conf.DbBasePath, os.FileMode(0755)); err != nil {
+	if err := os.MkdirAll(conf.DbBasePath, os.FileMode(0o755)); err != nil {
 		return err
 	}
 
@@ -260,7 +237,7 @@ func (token *APIToken) saveToFile() error {
 	if err != nil {
 		return err
 	}
-	file, err := os.OpenFile(filepath.Join(conf.DbBasePath, "pbs-plus-token.json"), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644)
+	file, err := os.OpenFile(filepath.Join(conf.DbBasePath, "pbs-plus-token.json"), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
 		return err
 	}
@@ -295,7 +272,7 @@ func getAPITokenFromFile() (*APIToken, error) {
 	}
 
 	var result APIToken
-	err = json.Unmarshal([]byte(byteValue), &result)
+	err = json.Unmarshal(byteValue, &result)
 	if err != nil {
 		return nil, err
 	}

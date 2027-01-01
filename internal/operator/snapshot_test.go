@@ -30,8 +30,9 @@ func TestSnapshotManagerPrepareDoesNotBlockOnWaitForFirstConsumer(t *testing.T) 
 
 	// Simulate CSI snapshot controller setting status.readyToUse=true upon creation.
 	dyn.PrependReactor("create", "volumesnapshots", func(action k8stesting.Action) (bool, runtime.Object, error) {
-		ca := action.(k8stesting.CreateAction)
-		obj := ca.GetObject().(*unstructured.Unstructured).DeepCopy()
+		ca, _ := action.(k8stesting.CreateAction)
+		uObj, _ := ca.GetObject().(*unstructured.Unstructured)
+		obj := uObj.DeepCopy()
 		obj.Object["status"] = map[string]any{"readyToUse": true}
 		if err := dyn.Tracker().Add(obj); err != nil {
 			return true, nil, err
@@ -45,11 +46,9 @@ func TestSnapshotManagerPrepareDoesNotBlockOnWaitForFirstConsumer(t *testing.T) 
 
 	sc := "ebs-gp3-wffc"
 	orig := &corev1.PersistentVolumeClaim{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:        "postgres-data",
-			Namespace:   "db",
-			Annotations: map[string]string{VolumeSnapshotClassAnnotation: "ebs-snap"},
-		},
+		Name:        "postgres-data",
+		Namespace:   "db",
+		Annotations: map[string]string{VolumeSnapshotClassAnnotation: "ebs-snap"},
 		Spec: corev1.PersistentVolumeClaimSpec{
 			StorageClassName: &sc,
 			AccessModes:      []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
@@ -104,8 +103,9 @@ func TestSnapshotManagerFailsFastOnStatusErrorAndRollsBack(t *testing.T) {
 	dyn := newFakeDynamicSnapshots()
 
 	dyn.PrependReactor("create", "volumesnapshots", func(action k8stesting.Action) (bool, runtime.Object, error) {
-		ca := action.(k8stesting.CreateAction)
-		obj := ca.GetObject().(*unstructured.Unstructured).DeepCopy()
+		ca, _ := action.(k8stesting.CreateAction)
+		uObj, _ := ca.GetObject().(*unstructured.Unstructured)
+		obj := uObj.DeepCopy()
 		obj.Object["status"] = map[string]any{
 			"readyToUse": false,
 			"error": map[string]any{
@@ -123,7 +123,7 @@ func TestSnapshotManagerFailsFastOnStatusErrorAndRollsBack(t *testing.T) {
 	sm.snapshotTimeout = 10 * time.Second
 
 	orig := &corev1.PersistentVolumeClaim{
-		ObjectMeta: metav1.ObjectMeta{Name: "data", Namespace: "default"},
+		Name: "data", Namespace: "default",
 		Spec: corev1.PersistentVolumeClaimSpec{
 			Resources: corev1.VolumeResourceRequirements{
 				Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("1Gi")},

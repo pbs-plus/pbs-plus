@@ -59,43 +59,37 @@ func (s *StreamPipe) SetHeaders(headers http.Header) {
 }
 
 func ConnectToServer(ctx context.Context, serverAddr string, headers http.Header, tlsConfig *tls.Config) (*StreamPipe, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	if tlsConfig == nil || len(tlsConfig.Certificates) == 0 {
 		return nil, fmt.Errorf("TLS configuration must include client certificate")
 	}
 
-	arpcTls := tlsConfig.Clone()
-	arpcTls.NextProtos = []string{"pbsarpc"}
+	arpcTLS := tlsConfig.Clone()
+	arpcTLS.NextProtos = []string{"pbsarpc"}
 
-	conn, err := dialServerContext(ctx, serverAddr, arpcTls)
+	conn, err := dialServerContext(ctx, serverAddr, arpcTLS)
 	if err != nil {
 		return nil, fmt.Errorf("server not reachable (%s): %w", serverAddr, err)
 	}
 
-	return connectOverConn(ctx, conn, serverAddr, arpcTls, headers)
+	return connectOverConn(ctx, conn, serverAddr, arpcTLS, headers)
 }
 
 // ConnectOverConn establishes an aRPC client session over an already-connected transport.
 func ConnectOverConn(ctx context.Context, conn net.Conn, headers http.Header) (*StreamPipe, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	if conn == nil {
 		return nil, fmt.Errorf("connection cannot be nil")
 	}
 	return connectOverConn(ctx, conn, "", nil, headers)
 }
 
-func connectOverConn(ctx context.Context, conn net.Conn, serverAddr string, arpcTls *tls.Config, headers http.Header) (*StreamPipe, error) {
+func connectOverConn(ctx context.Context, conn net.Conn, serverAddr string, arpcTLS *tls.Config, headers http.Header) (*StreamPipe, error) {
 	smuxC, err := smux.Client(conn, defaultConfig())
 	if err != nil {
 		_ = conn.Close()
 		return nil, fmt.Errorf("failed to create smux client: %w", err)
 	}
 
-	pipe, err := newStreamPipe(ctx, smuxC, conn, serverAddr, arpcTls)
+	pipe, err := newStreamPipe(ctx, smuxC, conn, serverAddr, arpcTLS)
 	if err != nil {
 		log.Debug("closing tun and conn due to stream pipe err init")
 		_ = smuxC.Close()
@@ -132,10 +126,6 @@ func connectOverConn(ctx context.Context, conn net.Conn, serverAddr string, arpc
 }
 
 func AcceptConnection(ctx context.Context, tun *smux.Session, conn net.Conn) (*StreamPipe, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-
 	pipe, err := newStreamPipe(ctx, tun, conn, "", nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create server pipe: %w", err)

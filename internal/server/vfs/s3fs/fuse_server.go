@@ -4,6 +4,7 @@ package s3fs
 
 import (
 	"context"
+	"errors"
 	"io"
 	"os"
 	"path"
@@ -63,7 +64,7 @@ type Node struct {
 }
 
 func (n *Node) getPath() string {
-	path := n.Inode.Path(nil)
+	path := n.Path(nil)
 	if path == "" {
 		return "/"
 	}
@@ -124,20 +125,20 @@ func (n *Node) Statx(
 	// Use actual STATX mask values
 	// These values come from Linux's statx flags in <linux/stat.h>
 	const (
-		STATX_TYPE  = 0x00000001
-		STATX_MODE  = 0x00000002
-		STATX_NLINK = 0x00000004
-		STATX_SIZE  = 0x00000200
-		STATX_MTIME = 0x00000020 // Want stx_mtime
+		statxType  = 0x00000001
+		statxMode  = 0x00000002
+		statxNlink = 0x00000004
+		statxSize  = 0x00000200
+		statxMtime = 0x00000020
 	)
 
-	out.Mask = STATX_TYPE | STATX_MODE | STATX_NLINK | STATX_SIZE
+	out.Mask = statxType | statxMode | statxNlink | statxSize
 	out.Mode = uint16(attrOut.Mode)
 	out.Size = attrOut.Size
 	out.Nlink = attrOut.Nlink
 
-	if mask&STATX_MTIME != 0 {
-		out.Mask |= STATX_MTIME
+	if mask&statxMtime != 0 {
+		out.Mask |= statxMtime
 		out.Mtime.Sec = attrOut.Mtime
 		out.Mtime.Nsec = attrOut.Mtimensec
 	}
@@ -194,11 +195,12 @@ func (n *Node) Lookup(
 	}
 
 	mode := fi.Mode
-	if fi.IsDir {
+	switch {
+	case fi.IsDir:
 		mode |= syscall.S_IFDIR
-	} else if os.FileMode(fi.Mode)&os.ModeSymlink != 0 {
+	case os.FileMode(fi.Mode)&os.ModeSymlink != 0:
 		mode |= syscall.S_IFLNK
-	} else {
+	default:
 		mode |= syscall.S_IFREG
 	}
 
@@ -281,7 +283,7 @@ func (fh *FileHandle) Read(
 	offset int64,
 ) (fuse.ReadResult, syscall.Errno) {
 	n, err := fh.file.ReadAt(dest, offset)
-	if err != nil && err != io.EOF {
+	if err != nil && !errors.Is(err, io.EOF) {
 		fh.fs.logOnce(fh.file.key, err, "Read")
 		return fuse.ReadResultData(nil), 0
 	}

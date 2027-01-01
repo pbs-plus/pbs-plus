@@ -50,7 +50,7 @@ func normalizeTaskID(id string) string {
 }
 
 func registerWorker(wt *WorkerTask) {
-	workerTaskList.Store(normalizeTaskID(wt.Task.TaskId), wt)
+	workerTaskList.Store(normalizeTaskID(wt.Task.TaskID), wt)
 }
 
 func unregisterWorker(taskID string) {

@@ -3,20 +3,15 @@
 package v1api
 
 import (
-	"errors"
+	"context"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/pbs-plus/pbs-plus/internal/log"
 	"github.com/pbs-plus/pbs-plus/internal/server/coredb"
 	"github.com/pbs-plus/pbs-plus/internal/server/jobs"
-	"github.com/pbs-plus/pbs-plus/internal/server/jobs/jobdb"
 	"github.com/pbs-plus/pbs-plus/internal/server/mtf"
 	"github.com/pbs-plus/pbs-plus/internal/server/mtf/mtfdb"
-	"github.com/pbs-plus/pbs-plus/internal/server/web/api/extjs"
-	"github.com/pbs-plus/pbs-plus/internal/server/web/api/respond"
-	"github.com/pbs-plus/pbs-plus/internal/validate"
 )
 
 type MtfJobView struct {
@@ -61,10 +56,6 @@ func mtfJobToView(j mtfdb.MTFJob, activeExecID string) MtfJobView {
 		RetryCount:            j.History.RetryCount,
 		Duration:              j.History.Duration,
 	}
-	parsed := extjs.ParseTaskStatus(hist.LastRunState)
-	running := activeExecID != "" || parsed.Category == "queued" || (hist.LastRunUpid != "" && hist.LastRunEndtime == 0)
-	jobStatus := extjs.ClassifyJob(running, hist, parsed)
-
 	return MtfJobView{
 		ID:                    j.ID,
 		SourceKind:            j.SourceKind,
@@ -78,7 +69,7 @@ func mtfJobToView(j mtfdb.MTFJob, activeExecID string) MtfJobView {
 		KeepLoaded:            j.KeepLoaded,
 		Changer:               j.Changer,
 		Drive:                 j.Drive,
-		JobStatus:             jobStatus,
+		JobStatus:             jobStatus(activeExecID, hist),
 		ActiveExecutionID:     activeExecID,
 		LastRunUPID:           j.History.LastRunUpid,
 		LastRunState:          j.History.LastRunState,
@@ -90,156 +81,84 @@ func mtfJobToView(j mtfdb.MTFJob, activeExecID string) MtfJobView {
 	}
 }
 
-func (a *API) requireMtfStore(w http.ResponseWriter) (*mtfdb.Store, bool) {
+func (a *API) listMtfJobs(ctx context.Context) ([]mtfdb.MTFJob, error) {
 	if a.app == nil || a.app.MtfDB == nil {
-		respond.Error(w, http.StatusServiceUnavailable, errors.New("MTF store is unavailable"))
-		return nil, false
+		return nil, errMtfStoreUnavailable
 	}
-	return a.app.MtfDB, true
+	return a.app.MtfDB.ListMtfJobs(ctx)
+}
+
+func (a *API) getMtfJob(ctx context.Context, id string) (mtfdb.MTFJob, error) {
+	if a.app == nil || a.app.MtfDB == nil {
+		return mtfdb.MTFJob{}, errMtfStoreUnavailable
+	}
+	return a.app.MtfDB.GetMtfJob(ctx, id)
+}
+
+func (a *API) readMtfJobLookup() jobLookup[mtfdb.MTFJob] {
+	return jobLookup[mtfdb.MTFJob]{
+		method:       http.MethodGet,
+		fetch:        a.getMtfJob,
+		allowed:      func(c Caller, item mtfdb.MTFJob) bool { return c.CanReadStore(item.Datastore) },
+		forbiddenMsg: "insufficient PBS permissions for MTF job datastore",
+	}
 }
 
 // MtfJobsHandler serves GET /api/v1/mtf-jobs.
 func (a *API) MtfJobsHandler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet {
-			respond.MethodNotAllowed(w, r)
-			return
-		}
-		caller, ok := callerOrForbid(w, r)
-		if !ok {
-			return
-		}
-		ms, ok := a.requireMtfStore(w)
+		caller, ok := a.guardRequest(w, r, http.MethodGet, false)
 		if !ok {
 			return
 		}
 
-		all, err := ms.ListMtfJobs(r.Context())
+		all, err := a.listMtfJobs(r.Context())
 		if err != nil {
 			writeDomainError(w, err)
 			return
 		}
-		activeMap := loadActiveExecutionMap(r.Context(), a.app.Engine, jobs.WorkflowMtfMigration)
 
-		q := r.URL.Query()
-		filterStore := strings.TrimSpace(q.Get("store"))
-		filterStatus := strings.TrimSpace(q.Get("status"))
-
-		out := make([]MtfJobView, 0, len(all))
-		for _, item := range all {
-			if !caller.CanReadStore(item.Datastore) {
-				continue
-			}
-			if filterStore != "" && item.Datastore != filterStore {
-				continue
-			}
-			view := mtfJobToView(item, activeMap[item.ID])
-			if filterStatus != "" && !strings.EqualFold(view.JobStatus, filterStatus) {
-				continue
-			}
-			out = append(out, view)
-		}
-		writeJSON(w, http.StatusOK, out)
+		writeFilteredJobList(a, w, r, caller, jobListSpec[mtfdb.MTFJob, MtfJobView]{
+			workflowKind: jobs.WorkflowMtfMigration,
+			items:        all,
+			id:           func(item mtfdb.MTFJob) string { return item.ID },
+			store:        func(item mtfdb.MTFJob) string { return item.Datastore },
+			toView: func(_ context.Context, item mtfdb.MTFJob, activeExecID string) (MtfJobView, string) {
+				v := mtfJobToView(item, activeExecID)
+				return v, v.JobStatus
+			},
+		})
 	}
 }
 
 // MtfJobSingleHandler serves GET /api/v1/mtf-jobs/{id}.
 func (a *API) MtfJobSingleHandler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet {
-			respond.MethodNotAllowed(w, r)
-			return
-		}
-		caller, ok := callerOrForbid(w, r)
-		if !ok {
-			return
-		}
-		ms, ok := a.requireMtfStore(w)
+		job, ok := loadAuthorizedJob(a, w, r, a.readMtfJobLookup())
 		if !ok {
 			return
 		}
 
-		id := strings.TrimSpace(r.PathValue("id"))
-		if err := validate.ValidateJobId(id); err != nil {
-			respond.BadRequest(w, "%v", err)
-			return
-		}
-
-		job, err := ms.GetMtfJob(r.Context(), id)
-		if err != nil {
-			writeDomainError(w, err)
-			return
-		}
-		if !caller.CanReadStore(job.Datastore) {
-			respond.Error(w, http.StatusForbidden, errors.New("insufficient PBS permissions for MTF job datastore"))
-			return
-		}
-
-		activeID := ""
-		if a.app.Engine != nil {
-			if exec, err := a.app.Engine.ActiveExecution(r.Context(), jobs.WorkflowMtfMigration, job.ID); err == nil {
-				activeID = exec.ID
-			}
-		}
-		writeJSON(w, http.StatusOK, mtfJobToView(job, activeID))
+		writeSingleJobView(a, w, r, jobs.WorkflowMtfMigration, job.ID, func(_ context.Context, activeID string) MtfJobView {
+			return mtfJobToView(job, activeID)
+		})
 	}
 }
 
 // MtfJobRunsHandler serves GET /api/v1/mtf-jobs/{id}/runs.
 func (a *API) MtfJobRunsHandler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet {
-			respond.MethodNotAllowed(w, r)
-			return
-		}
-		caller, ok := callerOrForbid(w, r)
-		if !ok {
-			return
-		}
-		ms, ok := a.requireMtfStore(w)
+		job, ok := loadAuthorizedJob(a, w, r, a.readMtfJobLookup())
 		if !ok {
 			return
 		}
 
-		id := strings.TrimSpace(r.PathValue("id"))
-		if err := validate.ValidateJobId(id); err != nil {
-			respond.BadRequest(w, "%v", err)
-			return
-		}
-
-		job, err := ms.GetMtfJob(r.Context(), id)
-		if err != nil {
-			writeDomainError(w, err)
-			return
-		}
-		if !caller.CanReadStore(job.Datastore) {
-			respond.Error(w, http.StatusForbidden, errors.New("insufficient PBS permissions for MTF job datastore"))
-			return
-		}
-
-		tasks := []TaskSummary{}
-		if job.History.LastRunUpid != "" {
-			tasks = append(tasks, taskSummaryFromHistory(job.History.LastRunUpid, job.History.LastRunStarttime, job.History.LastRunEndtime, job.History.LastRunState))
-		}
-
-		execViews := []ExecutionView{}
-		if a.app.Engine != nil {
-			execs, err := a.app.Engine.ListExecutions(r.Context(), jobdb.ListExecutionsFilter{
-				Kind:         jobs.WorkflowMtfMigration,
-				DefinitionID: job.ID,
-				Limit:        20,
-			})
-			if err != nil {
-				writeDomainError(w, err)
-				return
+		a.writeJobRuns(w, r, jobs.WorkflowMtfMigration, job.ID, func(context.Context) []TaskSummary {
+			tasks := []TaskSummary{}
+			if job.History.LastRunUpid != "" {
+				tasks = append(tasks, taskSummaryFromHistory(job.History.LastRunUpid, job.History.LastRunStarttime, job.History.LastRunEndtime, job.History.LastRunState))
 			}
-			execViews = a.executionsToViews(r.Context(), execs)
-		}
-
-		writeJSON(w, http.StatusOK, JobRunsView{
-			JobID:      job.ID,
-			Tasks:      tasks,
-			Executions: execViews,
+			return tasks
 		})
 	}
 }
@@ -247,35 +166,14 @@ func (a *API) MtfJobRunsHandler() http.HandlerFunc {
 // MtfJobRunHandler serves POST /api/v1/mtf-jobs/{id}/run.
 func (a *API) MtfJobRunHandler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			respond.MethodNotAllowed(w, r)
-			return
-		}
-		caller, ok := callerOrForbid(w, r)
+		job, ok := loadAuthorizedJob(a, w, r, jobLookup[mtfdb.MTFJob]{
+			method:       http.MethodPost,
+			needEngine:   true,
+			fetch:        a.getMtfJob,
+			allowed:      func(c Caller, item mtfdb.MTFJob) bool { return c.CanTriggerMtf(item.Datastore) },
+			forbiddenMsg: "insufficient PBS permissions to trigger MTF job",
+		})
 		if !ok {
-			return
-		}
-		if !requireEngine(w, a.app) {
-			return
-		}
-		ms, ok := a.requireMtfStore(w)
-		if !ok {
-			return
-		}
-
-		id := strings.TrimSpace(r.PathValue("id"))
-		if err := validate.ValidateJobId(id); err != nil {
-			respond.BadRequest(w, "%v", err)
-			return
-		}
-
-		job, err := ms.GetMtfJob(r.Context(), id)
-		if err != nil {
-			writeDomainError(w, err)
-			return
-		}
-		if !caller.CanTriggerMtf(job.Datastore) {
-			respond.Error(w, http.StatusForbidden, errors.New("insufficient PBS permissions to trigger MTF job"))
 			return
 		}
 
@@ -284,95 +182,22 @@ func (a *API) MtfJobRunHandler() http.HandlerFunc {
 			return
 		}
 
-		idemKey, err := idempotencyKeyFromRequest(r, req.IdempotencyKey)
-		if err != nil {
-			respond.BadRequest(w, "%v", err)
-			return
-		}
-		dedupeKey := ""
-		if idemKey != "" {
-			dedupeKey = "api:mtf:" + job.ID + ":" + idemKey
-			existing, getErr := a.app.Engine.GetByDedupeKey(r.Context(), dedupeKey)
-			if getErr == nil {
-				timedOut := false
-				if req.Wait && !isTerminalExecutionState(existing.State) {
-					var waitErr error
-					existing, timedOut, waitErr = waitForExecution(w, r, a.app.Engine, existing.ID, req.WaitTimeoutSeconds)
-					if waitErr != nil && r.Context().Err() != nil {
-						return
-					}
+		a.triggerJobExecution(w, r, jobTriggerSpec{
+			workflowKind:       jobs.WorkflowMtfMigration,
+			jobKindLabel:       "mtf",
+			jobID:              job.ID,
+			idempotencyKey:     req.IdempotencyKey,
+			wait:               req.Wait,
+			waitTimeoutSeconds: req.WaitTimeoutSeconds,
+			input:              struct{}{},
+			locks:              []string{"mtf:" + job.ID, "mtf-tape"},
+			maxAttempts:        1,
+			retryInterval:      time.Minute,
+			onCreated: func(ctx context.Context) {
+				if prepErr := mtf.PrepareQueue(ctx, a.app, job.ID, false); prepErr != nil {
+					log.Error(prepErr, "v1api: failed to prepare MTF queue task", "mtfJobID", job.ID)
 				}
-				writeTriggerResult(w, http.StatusOK, TriggerResponse{
-					JobID:     job.ID,
-					Replayed:  true,
-					TimedOut:  timedOut,
-					Execution: a.executionToView(r.Context(), existing, false),
-				})
-				return
-			} else if !errors.Is(getErr, jobdb.ErrNotFound) {
-				writeDomainError(w, getErr)
-				return
-			}
-		}
-
-		if active, err := a.app.Engine.ActiveExecution(r.Context(), jobs.WorkflowMtfMigration, job.ID); err == nil {
-			writeActiveConflict(w, "mtf", job.ID, active.ID)
-			return
-		} else if !errors.Is(err, jobdb.ErrNotFound) {
-			writeDomainError(w, err)
-			return
-		}
-
-		submitReq, err := jobs.NewWorkflowSubmit(
-			jobs.WorkflowMtfMigration,
-			job.ID,
-			"api",
-			dedupeKey,
-			struct{}{},
-			[]string{"mtf:" + job.ID, "mtf-tape"},
-			1,
-			time.Minute,
-		)
-		if err != nil {
-			writeDomainError(w, err)
-			return
-		}
-
-		execution, created, err := a.app.Engine.Submit(r.Context(), submitReq)
-		if err != nil {
-			writeDomainError(w, err)
-			return
-		}
-		if created {
-			if prepErr := mtf.PrepareQueue(a.app, job.ID, false); prepErr != nil {
-				log.Error(prepErr, "v1api: failed to prepare MTF queue task", "mtfJobID", job.ID)
-			}
-		}
-
-		timedOut := false
-		status := http.StatusAccepted
-		if !created {
-			status = http.StatusOK
-		}
-		if req.Wait {
-			waited, tOut, waitErr := waitForExecution(w, r, a.app.Engine, execution.ID, req.WaitTimeoutSeconds)
-			if waitErr != nil && r.Context().Err() != nil {
-				return
-			}
-			if waitErr == nil {
-				execution = waited
-			}
-			timedOut = tOut
-			if !timedOut {
-				status = http.StatusOK
-			}
-		}
-
-		writeTriggerResult(w, status, TriggerResponse{
-			JobID:     job.ID,
-			Replayed:  !created,
-			TimedOut:  timedOut,
-			Execution: a.executionToView(r.Context(), execution, false),
+			},
 		})
 	}
 }
@@ -380,62 +205,19 @@ func (a *API) MtfJobRunHandler() http.HandlerFunc {
 // MtfJobStopHandler serves POST /api/v1/mtf-jobs/{id}/stop.
 func (a *API) MtfJobStopHandler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			respond.MethodNotAllowed(w, r)
-			return
-		}
-		caller, ok := callerOrForbid(w, r)
-		if !ok {
-			return
-		}
-		if !requireEngine(w, a.app) {
-			return
-		}
-		ms, ok := a.requireMtfStore(w)
+		job, ok := loadAuthorizedJob(a, w, r, jobLookup[mtfdb.MTFJob]{
+			method:       http.MethodPost,
+			needEngine:   true,
+			fetch:        a.getMtfJob,
+			allowed:      func(c Caller, item mtfdb.MTFJob) bool { return c.CanTriggerMtf(item.Datastore) },
+			forbiddenMsg: "insufficient PBS permissions to stop MTF job",
+		})
 		if !ok {
 			return
 		}
 
-		id := strings.TrimSpace(r.PathValue("id"))
-		if err := validate.ValidateJobId(id); err != nil {
-			respond.BadRequest(w, "%v", err)
-			return
-		}
-
-		job, err := ms.GetMtfJob(r.Context(), id)
-		if err != nil {
-			writeDomainError(w, err)
-			return
-		}
-		if !caller.CanTriggerMtf(job.Datastore) {
-			respond.Error(w, http.StatusForbidden, errors.New("insufficient PBS permissions to stop MTF job"))
-			return
-		}
-
-		active, err := a.app.Engine.ActiveExecution(r.Context(), jobs.WorkflowMtfMigration, job.ID)
-		if errors.Is(err, jobdb.ErrNotFound) {
-			writeJSON(w, http.StatusOK, StopResponse{JobID: job.ID, Stopped: false})
-			return
-		}
-		if err != nil {
-			writeDomainError(w, err)
-			return
-		}
-
-		if err := mtf.CancelQueued(a.app, job.ID); err != nil {
-			writeDomainError(w, err)
-			return
-		}
-
-		state := active.State
-		if updated, getErr := a.app.Engine.Get(r.Context(), active.ID); getErr == nil {
-			state = updated.State
-		}
-		writeJSON(w, http.StatusOK, StopResponse{
-			JobID:       job.ID,
-			ExecutionID: active.ID,
-			Stopped:     true,
-			State:       state,
+		a.stopJobExecution(w, r, jobs.WorkflowMtfMigration, job.ID, func(ctx context.Context) error {
+			return mtf.CancelQueued(ctx, a.app, job.ID)
 		})
 	}
 }

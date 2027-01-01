@@ -120,7 +120,7 @@ func (s *Scanner) Scan(ctx context.Context, opts Options) (*Result, error) {
 		defer func() { _ = lock.Close() }()
 		scanErr = s.scanDrive(ctx, opts.TapeDevice, "", res)
 	default:
-		scanErr = s.scanBKFFile(ctx, opts.BKFPath, "", res)
+		scanErr = s.scanBKFFile(ctx, opts.BKFPath, res)
 	}
 	res.Duration = time.Since(runStart)
 
@@ -263,7 +263,7 @@ func (s *Scanner) indexSetMap(ctx context.Context, rc *tapeio.TapeReader, barcod
 	if _, err := s.db.Queries().UpsertMediaFamily(ctx, mtfquery.UpsertMediaFamilyParams{
 		ID:          famID,
 		Name:        nullStr(famName),
-		TotalTapes:  nullInt(int64(maxi(fam.TotalTapes, int(fam.TapeSequence)))),
+		TotalTapes:  nullInt(int64(maxi(fam.TotalTapes, fam.TapeSequence))),
 		HasCatalog:  nullInt(1),
 		LastScanned: nullInt(time.Now().Unix()),
 	}); err != nil {
@@ -336,7 +336,7 @@ func (s *Scanner) scanDrive(ctx context.Context, dev, barcode string, res *Resul
 	return s.processTape(ctx, rc, barcode, res)
 }
 
-func (s *Scanner) scanBKFFile(ctx context.Context, path, label string, res *Result) error {
+func (s *Scanner) scanBKFFile(ctx context.Context, path string, res *Result) error {
 	s.logger.Info("mtf: scanning BKF", "path", path)
 	info, err := os.Stat(path)
 	if err != nil {
@@ -407,7 +407,7 @@ func (s *Scanner) indexReader(ctx context.Context, r *mtflib.Reader, barcode str
 	if _, err := s.db.Queries().UpsertMediaFamily(ctx, mtfquery.UpsertMediaFamilyParams{
 		ID:          famID,
 		Name:        nullStr(famName),
-		TotalTapes:  nullInt(int64(maxi(fam.TotalTapes, int(fam.TapeSequence)))),
+		TotalTapes:  nullInt(int64(maxi(fam.TotalTapes, fam.TapeSequence))),
 		HasCatalog:  mtfqueryHasCatalog(fam),
 		LastScanned: nullInt(time.Now().Unix()),
 	}); err != nil {
@@ -496,6 +496,7 @@ func cartridgeParams(barcode string, famID int64, cen mtflib.Census, isBKF bool,
 		role = "data"
 	case mtflib.RoleCatalog:
 		role = "catalog"
+	case mtflib.RoleUnknown:
 	}
 	label := ""
 	if cen.Tape != nil {

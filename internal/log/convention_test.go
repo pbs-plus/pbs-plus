@@ -120,7 +120,7 @@ func scanRepo(t *testing.T, visit func(path string, fset *token.FileSet, file *a
 		fset := token.NewFileSet()
 		parsed, perr := parser.ParseFile(fset, path, nil, 0)
 		if perr != nil {
-			return nil
+			return nil //nolint:nilerr
 		}
 		rel, rerr := filepath.Rel(root, path)
 		if rerr != nil {

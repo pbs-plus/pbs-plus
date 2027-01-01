@@ -1,14 +1,12 @@
 package backupapi
 
 import (
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
 
-	"github.com/pbs-plus/pbs-plus/internal/server/web/api/digest"
 	"github.com/pbs-plus/pbs-plus/internal/server/web/api/extjs"
 	"github.com/pbs-plus/pbs-plus/internal/server/web/api/respond"
 
@@ -128,28 +126,8 @@ func D2DTargetTreeHandler(app *application.Runtime) http.HandlerFunc {
 				statused = append(statused, t)
 			}
 		}
-		statuses := app.Target.GetStatusEntries(statused)
+		statuses := app.Target.GetStatusEntries(r.Context(), statused)
 		tree := extjs.BuildTargetTree(statused, statuses, kind)
-
-		digest, err := digest.Calculate(tree)
-		if err != nil {
-			respond.WriteErrorResponse(w, err)
-			return
-		}
-
-		toReturn := TargetsTreeResponse{
-			Data:   tree,
-			Digest: digest,
-		}
-
-		w.Header().Set("Content-Type", "application/json")
-		if err := json.NewEncoder(w).Encode(toReturn); err != nil {
-			log.Error(err, "")
-		}
+		respond.DigestEnvelope(w, tree)
 	}
-}
-
-type TargetsTreeResponse struct {
-	Data   []extjs.TargetTreeNode `json:"data"`
-	Digest string                 `json:"digest"`
 }

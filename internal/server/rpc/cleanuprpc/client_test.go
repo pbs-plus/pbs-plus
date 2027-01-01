@@ -6,12 +6,12 @@ import (
 	"context"
 	"net"
 	"net/rpc"
-	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/pbs-plus/pbs-plus/internal/conf"
+	"github.com/pbs-plus/pbs-plus/internal/sockettest"
 )
 
 type fakeCleanupService struct {
@@ -31,7 +31,7 @@ func (f *fakeCleanupService) AgentCleanupBackup(_ *BackupArgs, reply *Reply) err
 
 func TestCleanupBackupRetriesTransient404(t *testing.T) {
 	origSock := conf.JobMutateSocketPath
-	sock := filepath.Join(t.TempDir(), "jobmutate.sock")
+	sock := sockettest.Path(t, "j.sock")
 	conf.JobMutateSocketPath = sock
 	t.Cleanup(func() { conf.JobMutateSocketPath = origSock })
 
@@ -49,7 +49,8 @@ func TestCleanupBackupRetriesTransient404(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	ln, err := net.Listen("unix", sock)
+	var lc net.ListenConfig
+	ln, err := lc.Listen(t.Context(), "unix", sock)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,7 +66,7 @@ func TestCleanupBackupRetriesTransient404(t *testing.T) {
 		}
 	}()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
 
 	if err := CleanupBackup(ctx, "host-a", "C", "bkp-1"); err != nil {

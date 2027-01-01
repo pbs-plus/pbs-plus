@@ -78,7 +78,7 @@ func (b *restoreJob) execute(ctx context.Context, idempotencyKey string) error {
 	}
 }
 
-func (b *restoreJob) finalizeFailure(err error) {
+func (b *restoreJob) finalizeFailure(ctx context.Context, err error) {
 	b.logger.Error(err, "restore job failed")
 
 	if errors.Is(err, jobs.ErrOneInstance) {
@@ -106,7 +106,7 @@ func (b *restoreJob) finalizeFailure(err error) {
 	b.task.WriteString(fmt.Sprintf("End Time: %s", time.Now().Format("Mon Jan 2 15:04:05 2006")))
 	b.task.CloseErr(err)
 
-	if err := updateRestoreStatus(false, 0, b.job, b.task.Task, b.executionID, b.app); err != nil {
+	if err := updateRestoreStatus(context.WithoutCancel(ctx), false, 0, b.job, b.task.Task, b.executionID, b.app); err != nil {
 		b.logger.Error(err, "failed to update restore status on error")
 	}
 
@@ -127,21 +127,22 @@ func (b *restoreJob) finalizeFailure(err error) {
 	}
 }
 
-func (b *restoreJob) finalizeSuccess() {
+func (b *restoreJob) finalizeSuccess(ctx context.Context) {
 	b.task.WriteString("Restore job summary:")
 	b.writeStatsSummary()
 	b.task.WriteString(fmt.Sprintf("End Time: %s", time.Now().Format("Mon Jan 2 15:04:05 2006")))
 
+	statusCtx := context.WithoutCancel(ctx)
 	errCount := b.errCount.Load()
 	if errCount > 0 {
 		b.task.CloseWarn(int(errCount))
-		if err := updateRestoreStatus(true, int(errCount), b.job, b.task.Task, b.executionID, b.app); err != nil {
+		if err := updateRestoreStatus(statusCtx, true, int(errCount), b.job, b.task.Task, b.executionID, b.app); err != nil {
 			b.logger.Error(err, "failed to update restore status with warnings")
 		}
 	} else {
 		b.task.CloseOK()
 		b.logger.Info("restore completed successfully")
-		if err := updateRestoreStatus(true, 0, b.job, b.task.Task, b.executionID, b.app); err != nil {
+		if err := updateRestoreStatus(statusCtx, true, 0, b.job, b.task.Task, b.executionID, b.app); err != nil {
 			b.logger.Error(err, "failed to update restore status on success")
 		}
 	}
@@ -168,7 +169,7 @@ func (b *restoreJob) finalizeSuccess() {
 	}
 }
 
-func (b *restoreJob) cleanup() {
+func (b *restoreJob) cleanup(ctx context.Context) {
 	childKey := b.job.GetStreamID()
 
 	agentRPC, ok := b.app.Agents.GetStreamPipe(childKey)
@@ -189,7 +190,7 @@ func (b *restoreJob) cleanup() {
 			cleanReq.Failed = true
 			cleanReq.Error = errMsg
 		}
-		cleanCtx, cleanCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		cleanCtx, cleanCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		if qSess, qOk := b.app.Agents.GetQuicPipe(b.job.DestTarget.GetHostname()); qOk {
 			_, _ = qSess.CallMessage(cleanCtx, "cleanup_restore", &cleanReq)
 		} else if tSess, tOk := b.app.Agents.GetStreamPipe(b.job.DestTarget.GetHostname()); tOk {
@@ -222,7 +223,7 @@ func (b *restoreJob) cleanup() {
 		}
 	}
 
-	cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 30*time.Second)
+	cleanupCtx, cleanupCancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cleanupCancel()
 	if b.mountSession != nil {
 		if err := b.mountSession.Disconnect(cleanupCtx); err != nil {
@@ -433,9 +434,7 @@ func (b *restoreJob) agentExecute(ctx context.Context, idempotencyKey string) er
 		return fmt.Errorf("b.remoteServer is nil")
 	}
 
-	b.waitGroup.Add(1)
-	go func() {
-		defer b.waitGroup.Done()
+	b.waitGroup.Go(func() {
 		for {
 			select {
 			case <-ctx.Done():
@@ -451,7 +450,7 @@ func (b *restoreJob) agentExecute(ctx context.Context, idempotencyKey string) er
 				}
 			}
 		}
-	}()
+	})
 
 	agentRPC.SetRouter(*b.remoteServer.Router())
 	b.mountSession, err = sessions.NewPxarReader(ctx, childKey, reader)
@@ -547,7 +546,7 @@ func (b *restoreJob) waitForCompletion(ctx context.Context) error {
 		return err
 	}
 	if ctx.Err() == nil {
-		b.runPostScript()
+		b.runPostScript(ctx)
 	}
 	return ctx.Err()
 }
@@ -614,7 +613,7 @@ func (b *restoreJob) waitForTransfer(ctx context.Context) error {
 	return ctx.Err()
 }
 
-func (b *restoreJob) runPostScript() {
+func (b *restoreJob) runPostScript(ctx context.Context) {
 	b.mu.RLock()
 	job := b.job
 	b.mu.RUnlock()
@@ -632,10 +631,10 @@ func (b *restoreJob) runPostScript() {
 		envVars = []string{}
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	postCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Minute)
 	defer cancel()
 
-	scriptOut, _, err := jobs.RunShellScript(ctx, job.PostScript, envVars)
+	scriptOut, _, err := jobs.RunShellScript(postCtx, job.PostScript, envVars)
 	if err != nil {
 		b.task.WriteString(err.Error())
 		b.task.WriteString(fmt.Sprintf("encountered error while running %s", b.job.PostScript))

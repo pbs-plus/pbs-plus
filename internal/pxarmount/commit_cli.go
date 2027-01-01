@@ -2,6 +2,7 @@ package pxarmount
 
 import (
 	"bufio"
+	"context"
 	"flag"
 	"fmt"
 	"net"
@@ -41,48 +42,53 @@ func RunCommitSubcommand() {
 		tok = token.ReadLocal()
 	}
 
-	conn, err := net.Dial("unix", *socketPath)
+	var dialer net.Dialer
+	conn, err := dialer.DialContext(context.Background(), "unix", *socketPath)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "  \u2717 error connecting to socket %s: %v\n", *socketPath, err)
 		os.Exit(1)
 	}
-	defer func() {
-		if err := conn.Close(); err != nil {
-			log.Error(err, "")
-		}
-	}()
+	exitCode := runCommitConn(conn, *socketPath, *pbsURL, *datastoreName, tok, *namespace, *backupType, *backupID, *detach)
+	if err := conn.Close(); err != nil {
+		log.Error(err, "")
+	}
+	if exitCode != 0 {
+		os.Exit(exitCode)
+	}
+}
 
+func runCommitConn(conn net.Conn, socketPath, pbsURL, datastoreName, tok, namespace, backupType, backupID string, detach bool) int {
 	cmd := fmt.Sprintf("COMMIT %s %s %s %s %s %s\n",
-		*pbsURL, *datastoreName, tok, *namespace, *backupType, *backupID)
+		pbsURL, datastoreName, tok, namespace, backupType, backupID)
 	if _, err := fmt.Fprint(conn, cmd); err != nil {
 		fmt.Fprintf(os.Stderr, "  \u2717 error sending command: %v\n", err)
-		os.Exit(1)
+		return 1
 	}
 
-	if *detach {
+	if detach {
 		if _, err := fmt.Fprintln(conn, "DETACH"); err != nil {
 			fmt.Fprintf(os.Stderr, "  \u2717 error sending detach: %v\n", err)
-			os.Exit(1)
+			return 1
 		}
 
 		scanner := bufio.NewScanner(conn)
 		if !scanner.Scan() {
 			fmt.Fprintf(os.Stderr, "  \u2717 error: no response from daemon\n")
-			os.Exit(1)
+			return 1
 		}
 		resp := scanner.Text()
 		if after, ok := strings.CutPrefix(resp, "ERR "); ok {
 			fmt.Fprintf(os.Stderr, "  \u2717 %s\n", after)
-			os.Exit(1)
+			return 1
 		}
 		if after, ok := strings.CutPrefix(resp, "JOB "); ok {
 			jobID := after
 			fmt.Fprintf(os.Stderr, "  Commit started in background (job %s)\n", jobID)
-			fmt.Fprintf(os.Stderr, "  Use 'pxar-mount attach --socket %s' to watch progress\n", *socketPath)
-			return
+			fmt.Fprintf(os.Stderr, "  Use 'pxar-mount attach --socket %s' to watch progress\n", socketPath)
+			return 0
 		}
 		fmt.Fprintf(os.Stderr, "  \u2717 unexpected response: %s\n", resp)
-		os.Exit(1)
+		return 1
 	}
 
 	sigCh := make(chan os.Signal, 1)
@@ -98,7 +104,7 @@ func RunCommitSubcommand() {
 		if _, err := fmt.Fprintln(conn, "DETACH"); err != nil {
 			log.Error(err, "")
 		}
-		fmt.Fprintf(os.Stderr, "\r  ↗ Commit detached  -  use 'pxar-mount attach --socket %s' to watch\n", *socketPath)
+		fmt.Fprintf(os.Stderr, "\r  ↗ Commit detached  -  use 'pxar-mount attach --socket %s' to watch\n", socketPath)
 		os.Exit(0)
 	}()
 
@@ -108,10 +114,10 @@ func RunCommitSubcommand() {
 		if processMonitorLine(line, display) {
 			continue
 		}
-		return
+		return 0
 	}
 	fmt.Fprintf(os.Stderr, "  \u2717 error: no response from daemon\n")
-	os.Exit(1)
+	return 1
 }
 
 func RunAttachSubcommand() {
@@ -130,7 +136,8 @@ func RunAttachSubcommand() {
 	}
 
 	monPath := *socketPath + ".monitor"
-	conn, err := net.DialTimeout("unix", monPath, 5*time.Second)
+	dialer := net.Dialer{Timeout: 5 * time.Second}
+	conn, err := dialer.DialContext(context.Background(), "unix", monPath)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "  Nothing to attach to. No commit in progress.\n")
 		os.Exit(1)

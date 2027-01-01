@@ -204,7 +204,7 @@ func TestStartFailureIsReported(t *testing.T) {
 }
 
 func TestForwardedConnBridgesBothWays(t *testing.T) {
-	l := newListener(addr{hostport: "web01.lan:2049"}, nil)
+	l := newListener(t.Context(), addr{hostport: "web01.lan:2049"}, nil)
 	t.Cleanup(func() { _ = l.Close() })
 	agentSide, serverSide := net.Pipe()
 	resp := l.handleConn("192.0.2.10:51000")

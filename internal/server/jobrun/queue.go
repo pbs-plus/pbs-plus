@@ -23,7 +23,7 @@ type Queue struct {
 	JobID      string
 	WorkerType string
 	WorkerID   func() (string, error)
-	Record     func(executionID string, queued *tasklog.QueuedTask, end int64) error
+	Record     func(ctx context.Context, executionID string, queued *tasklog.QueuedTask, end int64) error
 }
 
 func (q Queue) Prepare(ctx context.Context, web bool) error {
@@ -38,13 +38,13 @@ func (q Queue) Prepare(ctx context.Context, web bool) error {
 	if err != nil {
 		return err
 	}
-	queued, err := tasklog.NewQueuedTask(q.WorkerType, workerID, web)
+	queued, err := tasklog.NewQueuedTask(context.WithoutCancel(ctx), q.WorkerType, workerID, web)
 	if err != nil {
 		return err
 	}
 	abortCtx := context.WithoutCancel(ctx)
 	queued.OnAbort(func() { _ = q.Cancel(abortCtx) })
-	if err := q.Record(exec.ID, queued, 0); err != nil {
+	if err := q.Record(abortCtx, exec.ID, queued, 0); err != nil {
 		if errors.Is(err, jobs.ErrRunFinalized) {
 			queued.Close()
 			return nil
@@ -76,12 +76,13 @@ func (q Queue) Cancel(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	queued, err := tasklog.NewQueuedTask(q.WorkerType, workerID, false)
+	cancelCtx := context.WithoutCancel(ctx)
+	queued, err := tasklog.NewQueuedTask(cancelCtx, q.WorkerType, workerID, false)
 	if err != nil {
 		return err
 	}
 	queued.CloseErr(jobs.ErrCanceled)
-	return IgnoreFinalized(q.Record(exec.ID, queued, time.Now().Unix()))
+	return IgnoreFinalized(q.Record(cancelCtx, exec.ID, queued, time.Now().Unix()))
 }
 
 func StaticWorkerID(id string) func() (string, error) {

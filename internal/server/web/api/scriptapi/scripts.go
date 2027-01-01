@@ -3,13 +3,10 @@
 package scriptapi
 
 import (
-	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"os"
 
-	"github.com/pbs-plus/pbs-plus/internal/server/web/api/digest"
 	"github.com/pbs-plus/pbs-plus/internal/server/web/api/respond"
 
 	"github.com/pbs-plus/pbs-plus/internal/server/application"
@@ -32,45 +29,28 @@ func D2DScriptHandler(app *application.Runtime) http.HandlerFunc {
 			return
 		}
 
-		digest, err := digest.Calculate(all)
-		if err != nil {
-			respond.WriteErrorResponse(w, err)
-			return
-		}
-
-		toReturn := ScriptsResponse{
-			Data:   all,
-			Digest: digest,
-		}
-
-		w.Header().Set("Content-Type", "application/json")
-		if err := json.NewEncoder(w).Encode(toReturn); err != nil {
-			log.Error(err, "")
-		}
-
-		return
+		respond.DigestEnvelope(w, all)
 	}
 }
 
+const scriptDescriptionField = "description"
+
 func ExtJsScriptHandler(app *application.Runtime) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		response := ScriptConfigResponse{}
 		if r.Method != http.MethodPost {
 			respond.MethodNotAllowed(w, r)
 			return
 		}
 
-		w.Header().Set("Content-Type", "application/json")
-
 		err := r.ParseForm()
 		if err != nil {
-			respond.WriteErrorResponse(w, err)
+			respond.Error(w, http.StatusBadRequest, err)
 			return
 		}
 
 		scriptValue := r.FormValue("script")
 		if !validate.IsValidShellScriptWithShebang(scriptValue) {
-			respond.WriteErrorResponse(w, errors.New("invalid script, no shebang detected"))
+			respond.BadRequest(w, "invalid script, no shebang detected")
 			return
 		}
 
@@ -85,46 +65,34 @@ func ExtJsScriptHandler(app *application.Runtime) http.HandlerFunc {
 			Description: r.FormValue("description"),
 		}
 
-		err = app.Script.CreateScript(newScript)
-		if err != nil {
-			respond.WriteErrorResponse(w, err)
-			return
-		}
-
-		response.Status = http.StatusOK
-		response.Success = true
-		if err := json.NewEncoder(w).Encode(response); err != nil {
-			log.Error(err, "")
-		}
+		respond.ExtJSResult[coredb.Script](w, app.Script.CreateScript(newScript))
 	}
 }
 
 func ExtJsScriptSingleHandler(app *application.Runtime) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		response := ScriptConfigResponse{}
 		if r.Method != http.MethodPut && r.Method != http.MethodGet && r.Method != http.MethodDelete {
 			respond.MethodNotAllowed(w, r)
 			return
 		}
-
-		w.Header().Set("Content-Type", "application/json")
 
 		currentPath := validate.DecodePath(r.PathValue("path"))
 
 		if r.Method == http.MethodPut {
 			err := r.ParseForm()
 			if err != nil {
-				respond.WriteErrorResponse(w, err)
+				respond.Error(w, http.StatusBadRequest, err)
 				return
 			}
 
 			if currentPath == "" {
-				respond.WriteErrorResponse(w, errors.New("path is empty"))
+				respond.BadRequest(w, "path is empty")
+				return
 			}
 
 			scriptValue := r.FormValue("script")
 			if !validate.IsValidShellScriptWithShebang(scriptValue) {
-				respond.WriteErrorResponse(w, errors.New("invalid script, no shebang detected"))
+				respond.BadRequest(w, "invalid script, no shebang detected")
 				return
 			}
 
@@ -144,25 +112,13 @@ func ExtJsScriptSingleHandler(app *application.Runtime) http.HandlerFunc {
 
 			if delArr, ok := r.Form["delete"]; ok {
 				for _, attr := range delArr {
-					switch attr {
-					case "description":
+					if attr == scriptDescriptionField {
 						script.Description = ""
 					}
 				}
 			}
 
-			err = app.Script.UpdateScript(script)
-			if err != nil {
-				respond.WriteErrorResponse(w, err)
-				return
-			}
-
-			response.Status = http.StatusOK
-			response.Success = true
-			if err := json.NewEncoder(w).Encode(response); err != nil {
-				log.Error(err, "")
-			}
-
+			respond.ExtJSResult[coredb.Script](w, app.Script.UpdateScript(script))
 			return
 		}
 
@@ -181,46 +137,17 @@ func ExtJsScriptSingleHandler(app *application.Runtime) http.HandlerFunc {
 
 			script.Script = scriptContent
 
-			response.Status = http.StatusOK
-			response.Success = true
-			response.Data = script
-			if err := json.NewEncoder(w).Encode(response); err != nil {
-				log.Error(err, "")
-			}
-
+			respond.ExtJSOK(w, script)
 			return
 		}
 
 		if r.Method == http.MethodDelete {
-			err := app.Script.DeleteScript(currentPath)
-			if err != nil {
-				respond.WriteErrorResponse(w, err)
-				return
-			}
-
-			if err := os.Remove(currentPath); err != nil && !os.IsNotExist(err) {
-				log.Error(err, "")
-			}
-
-			response.Status = http.StatusOK
-			response.Success = true
-			if err := json.NewEncoder(w).Encode(response); err != nil {
-				log.Error(err, "")
-			}
+			respond.ExtJSUpdateResult[coredb.Script](w, app.Script.DeleteScript(currentPath), func() {
+				if err := os.Remove(currentPath); err != nil && !os.IsNotExist(err) {
+					log.Error(err, "")
+				}
+			})
 			return
 		}
 	}
-}
-
-type ScriptsResponse struct {
-	Data   []coredb.Script `json:"data"`
-	Digest string          `json:"digest"`
-}
-
-type ScriptConfigResponse struct {
-	Errors  map[string]string `json:"errors"`
-	Message string            `json:"message"`
-	Data    coredb.Script     `json:"data"`
-	Status  int               `json:"status"`
-	Success bool              `json:"success"`
 }

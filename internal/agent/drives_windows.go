@@ -12,69 +12,67 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-const _IOCTL_STORAGE_QUERY_PROPERTY = uint32(0x2D1400)
+const ioctlStorageQueryProperty = uint32(0x2D1400)
 
-type _STORAGE_PROPERTY_ID int32
-
-const (
-	_StorageDeviceProperty           _STORAGE_PROPERTY_ID = 0
-	_StorageAdapterProperty          _STORAGE_PROPERTY_ID = 1
-	_StorageDeviceIdProperty         _STORAGE_PROPERTY_ID = 2
-	_StorageDeviceUniqueIdProperty   _STORAGE_PROPERTY_ID = 3
-	_StorageDeviceWriteCacheProperty _STORAGE_PROPERTY_ID = 4
-	_StorageMiniportProperty         _STORAGE_PROPERTY_ID = 5
-	_StorageAccessAlignmentProperty  _STORAGE_PROPERTY_ID = 6
-)
-
-type _STORAGE_QUERY_TYPE int32
+type storagePropertyID int32
 
 const (
-	_PropertyStandardQuery   _STORAGE_QUERY_TYPE = 0
-	_PropertyExistsQuery     _STORAGE_QUERY_TYPE = 1
-	_PropertyMaskQuery       _STORAGE_QUERY_TYPE = 2
-	_PropertyQueryMaxDefined _STORAGE_QUERY_TYPE = 3
+	storageDeviceProperty           storagePropertyID = 0
+	storageAdapterProperty          storagePropertyID = 1
+	storageDeviceIDProperty         storagePropertyID = 2
+	storageDeviceUniqueIDProperty   storagePropertyID = 3
+	storageDeviceWriteCacheProperty storagePropertyID = 4
+	storageMiniportProperty         storagePropertyID = 5
+	storageAccessAlignmentProperty  storagePropertyID = 6
 )
 
-type _STORAGE_BUS_TYPE uint32
+type storageQueryType int32
 
 const (
-	_BusTypeUnknown _STORAGE_BUS_TYPE = 0x00
-	_BusTypeScsi    _STORAGE_BUS_TYPE = 0x01
-	_BusTypeAtapi   _STORAGE_BUS_TYPE = 0x02
-	_BusTypeAta     _STORAGE_BUS_TYPE = 0x03
-	_BusType1394    _STORAGE_BUS_TYPE = 0x04
-	_BusTypeSsa     _STORAGE_BUS_TYPE = 0x05
-	_BusTypeFibre   _STORAGE_BUS_TYPE = 0x06
-	_BusTypeUsb     _STORAGE_BUS_TYPE = 0x07
-	_BusTypeRAID    _STORAGE_BUS_TYPE = 0x08
-	_BusTypeiScsi   _STORAGE_BUS_TYPE = 0x09
-	_BusTypeSas     _STORAGE_BUS_TYPE = 0x0A
-	_BusTypeSata    _STORAGE_BUS_TYPE = 0x0B
-	_BusTypeSd      _STORAGE_BUS_TYPE = 0x0C
-	_BusTypeMmc     _STORAGE_BUS_TYPE = 0x0D
-	_BusTypeNvme    _STORAGE_BUS_TYPE = 0x11
+	propertyStandardQuery   storageQueryType = 0
+	propertyExistsQuery     storageQueryType = 1
+	propertyMaskQuery       storageQueryType = 2
+	propertyQueryMaxDefined storageQueryType = 3
 )
 
-// STORAGE_PROPERTY_QUERY structure (matches C struct layout)
-type _STORAGE_PROPERTY_QUERY struct {
-	PropertyId           _STORAGE_PROPERTY_ID
-	QueryType            _STORAGE_QUERY_TYPE
-	AdditionalParameters [1]byte // Can be larger if needed for specific queries
+type storageBusType uint32
+
+const (
+	busTypeUnknown storageBusType = 0x00
+	busTypeScsi    storageBusType = 0x01
+	busTypeAtapi   storageBusType = 0x02
+	busTypeAta     storageBusType = 0x03
+	busType1394    storageBusType = 0x04
+	busTypeSsa     storageBusType = 0x05
+	busTypeFibre   storageBusType = 0x06
+	busTypeUsb     storageBusType = 0x07
+	busTypeRAID    storageBusType = 0x08
+	busTypeiScsi   storageBusType = 0x09
+	busTypeSas     storageBusType = 0x0A
+	busTypeSata    storageBusType = 0x0B
+	busTypeSd      storageBusType = 0x0C
+	busTypeMmc     storageBusType = 0x0D
+	busTypeNvme    storageBusType = 0x11
+)
+
+type storagePropertyQuery struct {
+	PropertyID           storagePropertyID
+	QueryType            storageQueryType
+	AdditionalParameters [1]byte
 }
 
-// STORAGE_DEVICE_DESCRIPTOR structure (matches C struct layout)
-type _STORAGE_DEVICE_DESCRIPTOR struct {
+type storageDeviceDescriptor struct {
 	Version               uint32
 	Size                  uint32
 	DeviceType            byte
 	DeviceTypeModifier    byte
 	RemovableMedia        byte
 	CommandQueueing       byte
-	VendorIdOffset        uint32
-	ProductIdOffset       uint32
+	VendorIDOffset        uint32
+	ProductIDOffset       uint32
 	ProductRevisionOffset uint32
 	SerialNumberOffset    uint32
-	BusType               _STORAGE_BUS_TYPE
+	BusType               storageBusType
 	RawPropertiesLength   uint32
 	RawDeviceProperties   [1]byte
 }
@@ -100,11 +98,11 @@ func getDriveTypeString(dt uint32) string {
 	}
 }
 
-func getBusType(driveLetter string) (_STORAGE_BUS_TYPE, error) {
+func getBusType(driveLetter string) (storageBusType, error) {
 	volumePath := fmt.Sprintf("\\\\.\\%s:", driveLetter)
 	volumePathUtf16, err := windows.UTF16PtrFromString(volumePath)
 	if err != nil {
-		return _BusTypeUnknown, fmt.Errorf("failed to create UTF16 pointer for %s: %w", volumePath, err)
+		return busTypeUnknown, fmt.Errorf("failed to create UTF16 pointer for %s: %w", volumePath, err)
 	}
 
 	handle, err := windows.CreateFile(
@@ -117,18 +115,18 @@ func getBusType(driveLetter string) (_STORAGE_BUS_TYPE, error) {
 		0,
 	)
 	if err != nil {
-		if errno, ok := err.(windows.Errno); ok {
+		if errno, ok := errors.AsType[windows.Errno](err); ok {
 			if errno == windows.ERROR_NOT_READY || errno == windows.ERROR_ACCESS_DENIED || errno == windows.ERROR_SHARING_VIOLATION {
-				return _BusTypeUnknown, fmt.Errorf("drive %s not ready, access denied, or sharing violation: %w", driveLetter, err)
+				return busTypeUnknown, fmt.Errorf("drive %s not ready, access denied, or sharing violation: %w", driveLetter, err)
 			}
 		}
-		return _BusTypeUnknown, fmt.Errorf("CreateFile failed for %s: %w", volumePath, err)
+		return busTypeUnknown, fmt.Errorf("CreateFile failed for %s: %w", volumePath, err)
 	}
-	defer windows.CloseHandle(handle)
+	defer func() { _ = windows.CloseHandle(handle) }()
 
-	var propertyQuery _STORAGE_PROPERTY_QUERY
-	propertyQuery.PropertyId = _StorageDeviceProperty
-	propertyQuery.QueryType = _PropertyStandardQuery
+	var propertyQuery storagePropertyQuery
+	propertyQuery.PropertyID = storageDeviceProperty
+	propertyQuery.QueryType = propertyStandardQuery
 
 	bufferSize := uint32(1024)
 	outBuffer := make([]byte, bufferSize)
@@ -136,7 +134,7 @@ func getBusType(driveLetter string) (_STORAGE_BUS_TYPE, error) {
 
 	err = windows.DeviceIoControl(
 		handle,
-		_IOCTL_STORAGE_QUERY_PROPERTY,
+		ioctlStorageQueryProperty,
 		(*byte)(unsafe.Pointer(&propertyQuery)),
 		uint32(unsafe.Sizeof(propertyQuery)),
 		&outBuffer[0],
@@ -146,17 +144,17 @@ func getBusType(driveLetter string) (_STORAGE_BUS_TYPE, error) {
 	)
 
 	if err != nil {
-		if errno, ok := err.(windows.Errno); ok && errno == windows.ERROR_INVALID_FUNCTION {
-			return _BusTypeUnknown, fmt.Errorf("DeviceIoControl returned ERROR_INVALID_FUNCTION for %s (unsupported device?): %w", volumePath, err)
+		if errno, ok := errors.AsType[windows.Errno](err); ok && errno == windows.ERROR_INVALID_FUNCTION {
+			return busTypeUnknown, fmt.Errorf("DeviceIoControl returned ERROR_INVALID_FUNCTION for %s (unsupported device?): %w", volumePath, err)
 		}
-		return _BusTypeUnknown, fmt.Errorf("DeviceIoControl failed for %s: %w", volumePath, err)
+		return busTypeUnknown, fmt.Errorf("DeviceIoControl failed for %s: %w", volumePath, err)
 	}
 
-	if bytesReturned < uint32(unsafe.Sizeof(_STORAGE_DEVICE_DESCRIPTOR{})) {
-		return _BusTypeUnknown, fmt.Errorf("DeviceIoControl returned insufficient data (%d bytes) for %s", bytesReturned, volumePath)
+	if bytesReturned < uint32(unsafe.Sizeof(storageDeviceDescriptor{})) {
+		return busTypeUnknown, fmt.Errorf("DeviceIoControl returned insufficient data (%d bytes) for %s", bytesReturned, volumePath)
 	}
 
-	descriptor := (*_STORAGE_DEVICE_DESCRIPTOR)(unsafe.Pointer(&outBuffer[0]))
+	descriptor := (*storageDeviceDescriptor)(unsafe.Pointer(&outBuffer[0]))
 
 	return descriptor.BusType, nil
 }
@@ -194,14 +192,12 @@ func GetLocalDrives() ([]fswire.DriveInfo, error) {
 		if err == nil {
 			volumeNameStr = windows.UTF16ToString(volumeName[:])
 			fileSystemStr = windows.UTF16ToString(fileSystemName[:])
-		} else if errno, ok := err.(windows.Errno); ok && (errno == windows.ERROR_NOT_READY || errno == windows.ERROR_GEN_FAILURE || errno == windows.ERROR_ACCESS_DENIED) {
 		}
 
 		var totalFreeBytes uint64
 		err = windows.GetDiskFreeSpaceEx(pathUtf16, nil, &totalBytes, &totalFreeBytes)
 		if err == nil {
 			freeBytes = totalFreeBytes
-		} else if errno, ok := err.(windows.Errno); ok && (errno == windows.ERROR_NOT_READY || errno == windows.ERROR_GEN_FAILURE || errno == windows.ERROR_ACCESS_DENIED) {
 		}
 
 		usedBytes := uint64(0)
@@ -215,7 +211,8 @@ func GetLocalDrives() ([]fswire.DriveInfo, error) {
 
 		driveTypeStr := getDriveTypeString(driveType)
 
-		if driveType == windows.DRIVE_FIXED {
+		switch driveType {
+		case windows.DRIVE_FIXED:
 			busType, busErr := getBusType(driveLetter)
 
 			if busErr != nil {
@@ -225,32 +222,31 @@ func GetLocalDrives() ([]fswire.DriveInfo, error) {
 				if isErrno && (errno == windows.ERROR_NOT_READY || errno == windows.ERROR_SHARING_VIOLATION) {
 					driveTypeStr = "Fixed (Error)"
 				} else {
-					// Treat ERROR_INVALID_FUNCTION, ACCESS_DENIED, GEN_FAILURE,
 					driveTypeStr = "Virtual"
-					// fmt.Printf("Debug: Classifying as 'Virtual' for %s due to error: %v\n", driveLetter, busErr)
 				}
 			} else {
 				switch busType {
-				case _BusTypeUsb:
+				case busTypeUsb:
 					driveTypeStr = "External (USB)"
-				case _BusTypeSata, _BusTypeNvme, _BusTypeSas, _BusTypeAta, _BusTypeScsi, _BusTypeRAID:
+				case busTypeSata, busTypeNvme, busTypeSas, busTypeAta, busTypeScsi, busTypeRAID:
 					driveTypeStr = "Internal (Fixed)"
-				case _BusTypeUnknown:
+				case busTypeUnknown:
 					driveTypeStr = "Virtual"
 				default:
 					driveTypeStr = "Virtual"
 				}
 			}
-		} else if driveType == windows.DRIVE_REMOVABLE {
+		case windows.DRIVE_REMOVABLE:
 			busType, busErr := getBusType(driveLetter)
 			if busErr == nil {
 				switch busType {
-				case _BusTypeUsb:
+				case busTypeUsb:
 					driveTypeStr = "Removable (USB)"
-				case _BusTypeSd:
+				case busTypeSd:
 					driveTypeStr = "Removable (SD)"
-				case _BusTypeMmc:
+				case busTypeMmc:
 					driveTypeStr = "Removable (MMC)"
+				default:
 				}
 			}
 		}

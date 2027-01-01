@@ -8,7 +8,7 @@ import (
 	"github.com/pbs-plus/pbs-plus/internal/log"
 )
 
-func SnapshotRefForInit(namespace string) snapshotRef {
+func snapshotRefForInit(namespace string) snapshotRef {
 	if namespace == "-" {
 		namespace = ""
 	}
@@ -30,7 +30,7 @@ func RunInitSubcommand() {
 	aclOwner := fs.Int("acl-owner", 0, "Default owner UID for new files/dirs (0 = inherit)")
 	aclGroup := fs.Int("acl-group", 0, "Default group GID for new files/dirs (0 = inherit)")
 	aclSpec := fs.String("acl-spec", "", "POSIX ACL spec string (setfacl-style) served as virtual xattrs")
-	defaultAclSpec := fs.String("default-acl-spec", "", "Default POSIX ACL spec string served as virtual xattrs")
+	defaultACLSpec := fs.String("default-acl-spec", "", "Default POSIX ACL spec string served as virtual xattrs")
 	forceACLOwner := fs.Bool("force-acl-owner", false, "Apply acl-owner even when it is UID 0")
 	forceACLGroup := fs.Bool("force-acl-group", false, "Apply acl-group even when it is GID 0")
 
@@ -61,6 +61,6 @@ func RunInitSubcommand() {
 		Verbose:    *verbose,
 		InitMode:   true,
 		NFS:        *nfsBackend,
-		ACL:        BuildACLConfig(*aclOwner, *aclGroup, *forceACLOwner, *forceACLGroup, *aclSpec, *defaultAclSpec),
+		ACL:        BuildACLConfig(*aclOwner, *aclGroup, *forceACLOwner, *forceACLGroup, *aclSpec, *defaultACLSpec),
 	})
 }

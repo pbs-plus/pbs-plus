@@ -28,7 +28,7 @@ func TestMCRepro(t *testing.T) {
 
 	alias := fmt.Sprintf("http://%s", server.Listener.Addr())
 	run := func(args ...string) (string, error) {
-		cmd := exec.Command("/tmp/mc", args...)
+		cmd := exec.CommandContext(t.Context(), "/tmp/mc", args...)
 		out, err := cmd.CombinedOutput()
 		return string(out), err
 	}

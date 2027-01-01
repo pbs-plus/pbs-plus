@@ -153,7 +153,7 @@ func (b *backupJob) awaitExit(done <-chan error, upid string) {
 }
 
 type mountProgressReporter interface {
-	Progress() (mountrpc.StatusReply, error)
+	Progress(context.Context) (mountrpc.StatusReply, error)
 }
 
 func (b *backupJob) watchStall(ctx context.Context, upid string, finished <-chan struct{}, mount mountProgressReporter) <-chan error {
@@ -183,7 +183,7 @@ func (b *backupJob) watchStall(ctx context.Context, upid string, finished <-chan
 			if mount == nil {
 				return
 			}
-			p, err := mount.Progress()
+			p, err := mount.Progress(ctx)
 			if err != nil {
 				rpcFailures++
 				if rpcFailures < statusRPCAttempts {
@@ -246,7 +246,7 @@ func (b *backupJob) waitForCompletion(ctx context.Context, cmd *exec.Cmd, upid s
 			case <-ctx.Done():
 			case <-waitDone:
 			case <-ticker.C:
-				task, err := tasklog.GetTaskByUPID(upid)
+				task, err := tasklog.GetTaskByUPID(ctx, upid)
 				if err != nil || task.Status == "running" {
 					continue
 				}
@@ -327,7 +327,7 @@ func (b *backupJob) waitTaskByUPID(ctx context.Context, upid string) error {
 		case <-ctx.Done():
 			return jobs.ErrCanceled
 		case <-ticker.C:
-			task, err := tasklog.GetTaskByUPID(upid)
+			task, err := tasklog.GetTaskByUPID(ctx, upid)
 			if err == nil && task.Status != "running" {
 				return nil
 			}
@@ -335,7 +335,7 @@ func (b *backupJob) waitTaskByUPID(ctx context.Context, upid string) error {
 	}
 }
 
-func (b *backupJob) startBackup(ctx context.Context, srcPath string, target coredb.Target, info jobs.ActivityInfo) (*exec.Cmd, proxmox.Task, string, error) {
+func (b *backupJob) startBackup(ctx context.Context, srcPath string, info jobs.ActivityInfo) (*exec.Cmd, proxmox.Task, string, error) {
 	select {
 	case <-ctx.Done():
 		return nil, proxmox.Task{}, "", jobs.ErrCanceled
@@ -375,19 +375,19 @@ func (b *backupJob) startBackup(ctx context.Context, srcPath string, target core
 		}
 	}
 
-	cmd, err := prepareBackupCommand(ctx, job, b.app, srcPath, target.IsAgent(), extraExclusions, b.logger)
+	cmd, err := prepareBackupCommand(ctx, job, b.app, srcPath, extraExclusions, b.logger)
 	if err != nil {
 		return nil, proxmox.Task{}, "", fmt.Errorf("%w: %w", ErrPrepareBackupCommand, err)
 	}
 
-	currOwner, err := GetCurrentOwner(job, b.app)
+	currOwner, err := GetCurrentOwner(ctx, job, b.app)
 	if err != nil && !os.IsNotExist(err) {
 		b.logger.Error(err, "failed to get current datastore owner")
 	}
 	if checkpoint.WorkerID != "" {
 		currOwner = checkpoint.Owner
 	}
-	if err := FixDatastore(job, b.app); err != nil {
+	if err := FixDatastore(ctx, job, b.app); err != nil {
 		b.logger.Error(err, "failed to fix datastore")
 	}
 
@@ -420,7 +420,7 @@ func (b *backupJob) startBackup(ctx context.Context, srcPath string, target core
 
 	if err := cmd.Start(); err != nil {
 		if currOwner != "" {
-			if err := SetDatastoreOwner(job, b.app, currOwner); err != nil {
+			if err := SetDatastoreOwner(context.WithoutCancel(ctx), job, b.app, currOwner); err != nil {
 				b.logger.Error(err, "failed to restore datastore owner after start failure")
 			}
 		}
@@ -435,7 +435,7 @@ func (b *backupJob) startBackup(ctx context.Context, srcPath string, target core
 			_ = cmd.Wait()
 		}
 		if currOwner != "" {
-			if err := SetDatastoreOwner(job, b.app, currOwner); err != nil {
+			if err := SetDatastoreOwner(context.WithoutCancel(ctx), job, b.app, currOwner); err != nil {
 				b.logger.Error(err, "failed to restore datastore owner")
 			}
 		}

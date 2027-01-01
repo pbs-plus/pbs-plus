@@ -3,6 +3,7 @@
 package updater
 
 import (
+	"context"
 	"os"
 	"os/exec"
 
@@ -28,10 +29,10 @@ func cleanUp() error {
 
 	if foundLegacy {
 		if _, err := exec.LookPath("systemctl"); err == nil {
-			if err := exec.Command("systemctl", "daemon-reload").Run(); err != nil {
+			if err := exec.CommandContext(context.Background(), "systemctl", "daemon-reload").Run(); err != nil {
 				log.Error(err, "")
 			}
-			if err := exec.Command("systemctl", "reset-failed").Run(); err != nil {
+			if err := exec.CommandContext(context.Background(), "systemctl", "reset-failed").Run(); err != nil {
 				log.Error(err, "")
 			}
 		}

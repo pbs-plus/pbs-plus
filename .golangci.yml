@@ -1,0 +1,150 @@
+version: "2"
+
+run:
+  build-tags:
+    - agent
+
+linters:
+  default: none
+  enable:
+    - bodyclose
+    - contextcheck
+    - errcheck
+    - errorlint
+    - exhaustive
+    - gocritic
+    - gosec
+    - govet
+    - importas
+    - ineffassign
+    - misspell
+    - modernize
+    - nilerr
+    - noctx
+    - revive
+    - sqlclosecheck
+    - staticcheck
+    - unconvert
+    - unparam
+    - unused
+  settings:
+    errcheck:
+      check-type-assertions: true
+    exhaustive:
+      default-signifies-exhaustive: true
+    gosec:
+      excludes:
+        - G104
+        - G115
+        - G204
+        - G304
+        - G703
+      config:
+        G301: "0755"
+        G302: "0644"
+        G306: "0644"
+    importas:
+      alias:
+        - pkg: github\.com/pbs-plus/pbs-plus/(.+/)?([^/]+)$
+          alias: ""
+    revive:
+      rules:
+        - name: package-directory-mismatch
+        - name: package-naming
+          arguments:
+            - check-extra-bad-name: true
+              user-defined-bad-names:
+                - types
+                - store
+                - common
+                - shared
+                - util
+                - utils
+                - helpers
+                - misc
+                - base
+                - core
+                - lib
+                - data
+        - name: var-naming
+        - name: blank-imports
+        - name: context-as-argument
+        - name: dot-imports
+        - name: error-return
+        - name: error-strings
+        - name: error-naming
+        - name: increment-decrement
+        - name: var-declaration
+        - name: range
+        - name: receiver-naming
+        - name: time-naming
+        - name: unexported-return
+        - name: indent-error-flow
+        - name: errorf
+        - name: empty-block
+        - name: superfluous-else
+        - name: unreachable-code
+        - name: redefines-builtin-id
+  exclusions:
+    generated: lax
+    paths:
+      - ^internal/server/coredb/corequery/
+      - ^internal/server/jobs/jobdb/jobquery/
+      - ^internal/server/mtf/mtfdb/mtfquery/
+      - ^internal/server/objectstore/objectstorequery/
+      - ^internal/sevenzip/
+    rules:
+      # internal/log intentionally writes via package-level ctxNone without taking context.Context,
+      # which makes contextcheck flag every log.* call inside context-bearing functions.
+      - linters:
+          - contextcheck
+        text: "write->writePlatform"
+      - path: ^internal/log/
+        linters:
+          - revive
+        text: "package-naming"
+      - path: _test\.go
+        linters:
+          - gosec
+          - unparam
+          - bodyclose
+      - path: ^(internal/agent/agentfs/(acls_windows|readdir_linux|readdir_windows|server_windows|syscalls_nt_windows|syscalls_windows)|internal/agent/drives_windows|internal/changer/sgio|internal/pxar/restore_windows|internal/pxarmount/(journal_codec|pxarfs))\.go$
+        linters:
+          - gosec
+        text: "G103"
+      - path: ^(internal/server/notification/notification|internal/tapeio/tapelock)\.go$
+        linters:
+          - gosec
+        text: "G301"
+      - path: ^(internal/database/(dump|restore|version)|internal/operator/worker|internal/proxmox/tasklog/(active|path)|internal/pxarmount/(commit_listener|monitor)|internal/server/dovecot/(dovecot|maildir)|internal/server/jobs/shell|internal/server/notification/notification|internal/server/pbspublish/publish|internal/server/restore/database|internal/tapeio/tapelock)\.go$
+        linters:
+          - gosec
+        text: "G302"
+      - path: ^(internal/operator/worker|internal/server/web/token_auth|internal/server/web/api/s3repoapi/scopes)\.go$
+        linters:
+          - gosec
+        text: "G101"
+      - path: ^internal/server/s3repo/audit\.go$
+        linters:
+          - gosec
+        text: "G117"
+      - path: ^(internal/sqldb/handle|internal/tapeio/converter)\.go$
+        linters:
+          - revive
+        text: "blank-imports"
+      - path: ^internal/agent/agentfs/(acls_windows|server_windows)\.go$
+        linters:
+          - govet
+        text: "unsafeptr"
+
+formatters:
+  enable:
+    - gofmt
+  exclusions:
+    generated: lax
+    paths:
+      - ^internal/server/coredb/corequery/
+      - ^internal/server/jobs/jobdb/jobquery/
+      - ^internal/server/mtf/mtfdb/mtfquery/
+      - ^internal/server/objectstore/objectstorequery/
+      - ^internal/sevenzip/

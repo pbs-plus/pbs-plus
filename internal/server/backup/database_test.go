@@ -68,7 +68,7 @@ func TestDatabaseBackupCommandPolicy(t *testing.T) {
 }
 
 func TestRegisterSelectsBackupWorkflowVersion2(t *testing.T) {
-	db, err := jobdb.Open(filepath.Join(t.TempDir(), "jobs.db"))
+	db, err := jobdb.Open(t.Context(), filepath.Join(t.TempDir(), "jobs.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

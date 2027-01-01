@@ -3,7 +3,6 @@
 package backupapi
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -13,7 +12,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/pbs-plus/pbs-plus/internal/server/web/api/digest"
 	"github.com/pbs-plus/pbs-plus/internal/server/web/api/extjs"
 	"github.com/pbs-plus/pbs-plus/internal/server/web/api/notificationapi"
 	"github.com/pbs-plus/pbs-plus/internal/server/web/api/respond"
@@ -44,13 +42,13 @@ func D2DBackupHandler(app *application.Runtime) http.HandlerFunc {
 		var staleDays int
 		var skipUnscheduled bool
 		var excludedJobs map[string]bool
-		if setting, err := app.CoreDB.GetAlertSetting("stale-backup"); err == nil {
+		if setting, err := app.CoreDB.GetAlertSetting(r.Context(), "stale-backup"); err == nil {
 			staleDays = setting.Threshold
 			skipUnscheduled = setting.SkipUnscheduled
 			if staleDays <= 0 {
 				staleDays = 7
 			}
-			excluded, err := app.CoreDB.GetExcludedValues("stale-backup", "job")
+			excluded, err := app.CoreDB.GetExcludedValues(r.Context(), "stale-backup", "job")
 			if err != nil {
 				log.Error(err, "")
 			}
@@ -59,27 +57,14 @@ func D2DBackupHandler(app *application.Runtime) http.HandlerFunc {
 
 		flatBackups := extjs.FlattenBackups(allBackups, staleDays, skipUnscheduled, excludedJobs, extjs.LoadActiveJobs(r.Context(), app.Engine, jobs.WorkflowBackup))
 		for i := range flatBackups {
-			flatBackups[i].RecentRuns = extjs.WithStatus(allBackups[i].RecentTasks(extjs.RecentRunCount))
+			flatBackups[i].RecentRuns = extjs.WithStatus(allBackups[i].RecentTasks(r.Context(), extjs.RecentRunCount))
 		}
 
-		digest, err := digest.Calculate(flatBackups)
-		if err != nil {
-			respond.WriteErrorResponse(w, err)
-			return
-		}
-
-		toReturn := map[string]any{
-			"data":    flatBackups,
-			"digest":  digest,
-			"success": true,
-		}
-
-		w.Header().Set("Content-Type", "application/json")
-		if err := json.NewEncoder(w).Encode(toReturn); err != nil {
-			log.Error(err, "")
-		}
+		respond.DigestEnvelope(w, flatBackups)
 	}
 }
+
+const backupRPCDialTimeout = 10 * time.Second
 
 func ExtJsBackupRunHandler(app *application.Runtime) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -106,7 +91,8 @@ func ExtJsBackupRunHandler(app *application.Runtime) http.HandlerFunc {
 		response.Errors = map[string]string{}
 		var messages []string
 
-		conn, err := net.DialTimeout("unix", conf.JobMutateSocketPath, 10*time.Second)
+		dialer := net.Dialer{Timeout: backupRPCDialTimeout}
+		conn, err := dialer.DialContext(r.Context(), "unix", conf.JobMutateSocketPath)
 		if err != nil {
 			log.Error(err, "", "backups", decodedBackupIDs)
 			respond.WriteErrorResponse(w, err)
@@ -149,17 +135,46 @@ func ExtJsBackupRunHandler(app *application.Runtime) http.HandlerFunc {
 			}
 		}
 
-		w.Header().Set("Content-Type", "application/json")
 		response.Status = http.StatusOK
 		response.Success = len(response.Errors) == 0
 		if !response.Success {
 			response.Status = http.StatusConflict
 			response.Message = strings.Join(messages, "; ")
 		}
-		if err := json.NewEncoder(w).Encode(response); err != nil {
-			log.Error(err, "")
-		}
+		respond.JSON(w, http.StatusOK, response)
 	}
+}
+
+const (
+	backupJobType          = "backup"
+	notificationBatchField = "notification-batch"
+	defaultMaxDirEntries   = 1048576
+)
+
+func parseBackupID(r *http.Request) (string, error) {
+	backupID := validate.DecodePath(r.PathValue(backupJobType))
+	if err := validate.ValidateJobID(backupID); err != nil {
+		return "", err
+	}
+	return backupID, nil
+}
+
+func parseRawExclusions(raw, jobID string) ([]coredb.Exclusion, error) {
+	exclusions := []coredb.Exclusion{}
+	for exclusion := range strings.SplitSeq(raw, "\n") {
+		exclusion = strings.TrimSpace(exclusion)
+		if exclusion == "" {
+			continue
+		}
+		if err := validate.ValidateExclusionPath(exclusion); err != nil {
+			return nil, err
+		}
+		exclusions = append(exclusions, coredb.Exclusion{
+			Path:  exclusion,
+			JobID: jobID,
+		})
+	}
+	return exclusions, nil
 }
 
 func parseExpandLimit(raw, name string, fallback int) (int, error) {
@@ -197,13 +212,10 @@ func parseStallMinProgress(raw string) (int, error) {
 
 func ExtJsBackupHandler(app *application.Runtime) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		response := BackupConfigResponse{}
 		if r.Method != http.MethodPost {
 			respond.MethodNotAllowed(w, r)
 			return
 		}
-
-		w.Header().Set("Content-Type", "application/json")
 
 		err := r.ParseForm()
 		if err != nil {
@@ -211,34 +223,22 @@ func ExtJsBackupHandler(app *application.Runtime) http.HandlerFunc {
 			return
 		}
 
-		retry, err := strconv.Atoi(r.FormValue("retry"))
+		retry, err := extjs.OptionalInt(r.FormValue("retry"), 0)
 		if err != nil {
-			if r.FormValue("retry") == "" {
-				retry = 0
-			} else {
-				respond.WriteErrorResponse(w, err)
-				return
-			}
+			respond.WriteErrorResponse(w, err)
+			return
 		}
 
-		retryInterval, err := strconv.Atoi(r.FormValue("retry-interval"))
+		retryInterval, err := extjs.OptionalInt(r.FormValue("retry-interval"), 1)
 		if err != nil {
-			if r.FormValue("retry-interval") == "" {
-				retryInterval = 1
-			} else {
-				respond.WriteErrorResponse(w, err)
-				return
-			}
+			respond.WriteErrorResponse(w, err)
+			return
 		}
 
-		maxDirEntries, err := strconv.Atoi(r.FormValue("max-dir-entries"))
+		maxDirEntries, err := extjs.OptionalInt(r.FormValue("max-dir-entries"), defaultMaxDirEntries)
 		if err != nil {
-			if r.FormValue("max-dir-entries") == "" {
-				maxDirEntries = 1048576
-			} else {
-				respond.WriteErrorResponse(w, err)
-				return
-			}
+			respond.WriteErrorResponse(w, err)
+			return
 		}
 
 		includeXattr, err := strconv.ParseBool(r.FormValue("include-xattr"))
@@ -286,7 +286,7 @@ func ExtJsBackupHandler(app *application.Runtime) http.HandlerFunc {
 		}
 
 		id := r.FormValue("id")
-		err = validate.ValidateJobId(id)
+		err = validate.ValidateJobID(id)
 		if err != nil && id != "" {
 			respond.WriteErrorResponse(w, err)
 			return
@@ -361,59 +361,33 @@ func ExtJsBackupHandler(app *application.Runtime) http.HandlerFunc {
 			DovecotMailbox:   r.FormValue("dovecot_mailbox"),
 		}
 
-		rawExclusions := r.FormValue("rawexclusions")
-		for exclusion := range strings.SplitSeq(rawExclusions, "\n") {
-			exclusion = strings.TrimSpace(exclusion)
-			if exclusion == "" {
-				continue
-			}
-
-			if err := validate.ValidateExclusionPath(exclusion); err != nil {
-				respond.WriteErrorResponse(w, err)
-				return
-			}
-
-			exclusionInst := coredb.Exclusion{
-				Path:  exclusion,
-				JobID: newBackup.ID,
-			}
-
-			newBackup.Exclusions = append(newBackup.Exclusions, exclusionInst)
-		}
-
-		err = app.Backup.CreateBackup(newBackup)
+		exclusions, err := parseRawExclusions(r.FormValue("rawexclusions"), newBackup.ID)
 		if err != nil {
 			respond.WriteErrorResponse(w, err)
 			return
 		}
+		newBackup.Exclusions = exclusions
 
-		notificationapi.ApplyJobBatchAssignment(app, "backup", newBackup.ID, r.FormValue("notification-batch"))
-
-		response.Status = http.StatusOK
-		response.Success = true
-		if err := json.NewEncoder(w).Encode(response); err != nil {
-			log.Error(err, "")
-		}
+		respond.ExtJSUpdateResult[any](w, app.Backup.CreateBackup(newBackup), func() {
+			notificationapi.ApplyJobBatchAssignment(app, backupJobType, newBackup.ID, r.FormValue(notificationBatchField))
+		})
 	}
 }
 
 func ExtJsBackupSingleHandler(app *application.Runtime) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		response := BackupConfigResponse{}
 		if r.Method != http.MethodPut && r.Method != http.MethodGet && r.Method != http.MethodDelete {
 			respond.MethodNotAllowed(w, r)
 			return
 		}
 
-		w.Header().Set("Content-Type", "application/json")
+		backupID, err := parseBackupID(r)
+		if err != nil {
+			respond.WriteErrorResponse(w, err)
+			return
+		}
 
 		if r.Method == http.MethodPut {
-			backupID := validate.DecodePath(r.PathValue("backup"))
-			if err := validate.ValidateJobId(backupID); err != nil {
-				respond.WriteErrorResponse(w, err)
-				return
-			}
-
 			backup, err := app.Backup.GetBackup(backupID)
 			if err != nil {
 				respond.WriteErrorResponse(w, err)
@@ -591,29 +565,12 @@ func ExtJsBackupSingleHandler(app *application.Runtime) http.HandlerFunc {
 			}
 			backup.Subpath = subpath
 			backup.Namespace = namespace
-			backup.Exclusions = []coredb.Exclusion{}
-
-			if r.FormValue("rawexclusions") != "" {
-				rawExclusions := r.FormValue("rawexclusions")
-				for exclusion := range strings.SplitSeq(rawExclusions, "\n") {
-					exclusion = strings.TrimSpace(exclusion)
-					if exclusion == "" {
-						continue
-					}
-
-					if err := validate.ValidateExclusionPath(exclusion); err != nil {
-						respond.WriteErrorResponse(w, err)
-						return
-					}
-
-					exclusionInst := coredb.Exclusion{
-						Path:  exclusion,
-						JobID: backup.ID,
-					}
-
-					backup.Exclusions = append(backup.Exclusions, exclusionInst)
-				}
+			exclusions, err := parseRawExclusions(r.FormValue("rawexclusions"), backup.ID)
+			if err != nil {
+				respond.WriteErrorResponse(w, err)
+				return
 			}
+			backup.Exclusions = exclusions
 
 			if delArr, ok := r.Form["delete"]; ok {
 				for _, attr := range delArr {
@@ -668,66 +625,24 @@ func ExtJsBackupSingleHandler(app *application.Runtime) http.HandlerFunc {
 				}
 			}
 
-			err = app.Backup.UpdateBackup(backup)
-			if err != nil {
-				respond.WriteErrorResponse(w, err)
-				return
-			}
-
-			notificationapi.ApplyJobBatchAssignment(app, "backup", backup.ID, r.FormValue("notification-batch"))
-
-			response.Status = http.StatusOK
-			response.Success = true
-			if err := json.NewEncoder(w).Encode(response); err != nil {
-				log.Error(err, "")
-			}
-
+			respond.ExtJSUpdateResult[any](w, app.Backup.UpdateBackup(backup), func() {
+				notificationapi.ApplyJobBatchAssignment(app, backupJobType, backup.ID, r.FormValue(notificationBatchField))
+			})
 			return
 		}
 
 		if r.Method == http.MethodGet {
-			backupID := validate.DecodePath(r.PathValue("backup"))
-			if err := validate.ValidateJobId(backupID); err != nil {
-				respond.WriteErrorResponse(w, err)
-				return
-			}
-
-			backup, err := app.Backup.GetBackup(backupID)
-			if err != nil {
-				respond.WriteErrorResponse(w, err)
-				return
-			}
-
-			response.Status = http.StatusOK
-			response.Success = true
-			flat := extjs.FlattenBackupForEdit(backup)
-			flat["notification-batch"] = notificationapi.GetJobBatchName(app, "backup", backup.ID)
-			response.Data = flat
-			if err := json.NewEncoder(w).Encode(response); err != nil {
-				log.Error(err, "")
-			}
-
+			respond.ExtJSGetForEdit(w,
+				func() (coredb.Backup, error) { return app.Backup.GetBackup(backupID) },
+				extjs.FlattenBackupForEdit,
+				notificationBatchField,
+				func(b coredb.Backup) string { return notificationapi.GetJobBatchName(app, backupJobType, b.ID) },
+			)
 			return
 		}
 
 		if r.Method == http.MethodDelete {
-			backupID := validate.DecodePath(r.PathValue("backup"))
-			if err := validate.ValidateJobId(backupID); err != nil {
-				respond.WriteErrorResponse(w, err)
-				return
-			}
-
-			err := app.Backup.DeleteBackup(backupID)
-			if err != nil {
-				respond.WriteErrorResponse(w, err)
-				return
-			}
-
-			response.Status = http.StatusOK
-			response.Success = true
-			if err := json.NewEncoder(w).Encode(response); err != nil {
-				log.Error(err, "")
-			}
+			respond.ExtJSResult[any](w, app.Backup.DeleteBackup(backupID))
 			return
 		}
 	}
@@ -741,39 +656,23 @@ func ExtJsBackupUPIDsHandler(app *application.Runtime) http.HandlerFunc {
 			return
 		}
 
-		w.Header().Set("Content-Type", "application/json")
-
-		if r.Method == http.MethodGet {
-			backupID := validate.DecodePath(r.PathValue("backup"))
-			if err := validate.ValidateJobId(backupID); err != nil {
-				respond.WriteErrorResponse(w, err)
-				return
-			}
-
-			backup, err := app.Backup.GetBackup(backupID)
-			if err != nil {
-				respond.WriteErrorResponse(w, err)
-				return
-			}
-
-			response.Status = http.StatusOK
-			response.Success = true
-			response.Data = extjs.WithStatus(backup.GetAllUPIDs())
-			if err := json.NewEncoder(w).Encode(response); err != nil {
-				log.Error(err, "")
-			}
-
+		backupID, err := parseBackupID(r)
+		if err != nil {
+			respond.WriteErrorResponse(w, err)
 			return
 		}
-	}
-}
 
-type BackupConfigResponse struct {
-	Errors  map[string]string `json:"errors"`
-	Message string            `json:"message"`
-	Data    any               `json:"data"`
-	Status  int               `json:"status"`
-	Success bool              `json:"success"`
+		backup, err := app.Backup.GetBackup(backupID)
+		if err != nil {
+			respond.WriteErrorResponse(w, err)
+			return
+		}
+
+		response.Status = http.StatusOK
+		response.Success = true
+		response.Data = extjs.WithStatus(backup.GetAllUPIDs(r.Context()))
+		respond.JSON(w, http.StatusOK, response)
+	}
 }
 
 type BackupUPIDsResponse struct {

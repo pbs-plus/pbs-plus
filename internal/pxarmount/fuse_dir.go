@@ -120,7 +120,7 @@ func (fs *MutableFS) readDirImpl(input *fuse.ReadIn, out *fuse.DirEntryList, plu
 		pxarNode := fs.findPxarNode(pxarDirPath)
 		if pxarNode != nil && pxarNode.isDir {
 			var rerr error
-			pxarEntries, rerr = fs.pxar.ReadDirRaw(pxarNode.inode)
+			pxarEntries, rerr = fs.pxar.readDirRaw(pxarNode.inode)
 			if rerr != nil {
 				fs.debugf("ReadDir: pxar readdir %q err: %v", pxarDirPath, rerr)
 			}
@@ -237,10 +237,8 @@ func (fs *MutableFS) readDirImpl(input *fuse.ReadIn, out *fuse.DirEntryList, plu
 				break
 			}
 			fs.fillEntryOutForPath(joinPath(parentPath, merged[i].name), eo)
-		} else {
-			if !out.AddDirEntry(de) {
-				break
-			}
+		} else if !out.AddDirEntry(de) {
+			break
 		}
 	}
 	return fuse.OK

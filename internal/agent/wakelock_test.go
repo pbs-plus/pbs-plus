@@ -1,10 +1,10 @@
 package agent
 
 import (
+	"encoding/json"
+	"os"
 	"path/filepath"
 	"testing"
-
-	"github.com/gofrs/flock"
 )
 
 func resetWakeLock(t *testing.T) {
@@ -20,15 +20,21 @@ func resetWakeLock(t *testing.T) {
 
 func newTestBackupStore(dir string) *BackupStore {
 	return &BackupStore{
-		filePath: filepath.Join(dir, "backup_sessions.json"),
-		fileLock: flock.New(filepath.Join(dir, "backup_sessions.lock")),
+		store: newSessionStore(
+			filepath.Join(dir, "backup_sessions.json"),
+			filepath.Join(dir, "backup_sessions.lock"),
+			"backup:",
+		),
 	}
 }
 
 func newTestRestoreStore(dir string) *RestoreStore {
 	return &RestoreStore{
-		filePath: filepath.Join(dir, "restore_sessions.json"),
-		fileLock: flock.New(filepath.Join(dir, "restore_sessions.lock")),
+		store: newSessionStore(
+			filepath.Join(dir, "restore_sessions.json"),
+			filepath.Join(dir, "restore_sessions.lock"),
+			"restore:",
+		),
 	}
 }
 
@@ -146,5 +152,35 @@ func TestStoresDoNotHoldWakeLockWhenStartFails(t *testing.T) {
 	}
 	if held := wakeLockHeld(); held != 0 {
 		t.Fatalf("held after failed ends = %d, want 0", held)
+	}
+}
+
+func TestSessionStorePreservesJSONFieldNames(t *testing.T) {
+	t.Cleanup(func() { resetWakeLock(t) })
+
+	dir := t.TempDir()
+	backups := newTestBackupStore(dir)
+	if err := backups.StartBackup("job-json"); err != nil {
+		t.Fatal(err)
+	}
+
+	raw, err := os.ReadFile(filepath.Join(dir, "backup_sessions.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded map[string]map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("unmarshal session json: %v", err)
+	}
+	rec, ok := decoded["job-json"]
+	if !ok {
+		t.Fatalf("missing job-json entry in %s", raw)
+	}
+	var jobID string
+	if err := json.Unmarshal(rec["job_id"], &jobID); err != nil || jobID != "job-json" {
+		t.Fatalf("job_id = %s (err=%v), want job-json", rec["job_id"], err)
+	}
+	if _, ok := rec["start_time"]; !ok {
+		t.Fatalf("missing start_time field in %s", raw)
 	}
 }

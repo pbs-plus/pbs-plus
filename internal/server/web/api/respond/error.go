@@ -32,7 +32,7 @@ var (
 )
 
 func statusFromErr(err error) int {
-	if errors.Is(err, ErrBadRequest) {
+	if errors.Is(err, ErrBadRequest) || errors.Is(err, coredb.ErrValidationFailed) {
 		return http.StatusBadRequest
 	}
 
@@ -49,6 +49,7 @@ func statusFromErr(err error) int {
 	}
 
 	if errors.Is(err, ErrNotFound) ||
+		errors.Is(err, coredb.ErrNotFound) ||
 		errors.Is(err, coredb.ErrBackupNotFound) ||
 		errors.Is(err, coredb.ErrTargetNotFound) ||
 		errors.Is(err, coredb.ErrRestoreNotFound) ||
@@ -82,10 +83,6 @@ func WriteErrorResponse(w http.ResponseWriter, err error) {
 
 func Error(w http.ResponseWriter, status int, err error) {
 	writeError(w, status, err, nil)
-}
-
-func Errorf(w http.ResponseWriter, status int, format string, args ...any) {
-	writeError(w, status, fmt.Errorf(format, args...), nil)
 }
 
 func FieldErrors(w http.ResponseWriter, status int, err error, fields map[string]string) {

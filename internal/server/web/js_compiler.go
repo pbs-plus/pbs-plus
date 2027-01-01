@@ -78,7 +78,7 @@ func sortedWalk(embedded fs.FS, root string) ([][]byte, error) {
 	return results, nil
 }
 
-func restoreLegacyFiles() error {
+func restoreLegacyFiles() {
 	var restoredAny bool
 
 	for _, jsPath := range legacyJSPaths {
@@ -120,8 +120,6 @@ func restoreLegacyFiles() error {
 	} else {
 		log.Info("no legacy JavaScript modifications found to clean up")
 	}
-
-	return nil
 }
 
 func writeJSFiles(jsDir string) error {
@@ -321,9 +319,7 @@ func ModifyPBSHandlebars(hbsPath, jsDir string) (*HandlebarsHandle, error) {
 		return nil, fmt.Errorf("failed to create backup directory: %w", err)
 	}
 	log.Info("checking for legacy JavaScript modifications to clean up...")
-	if err := restoreLegacyFiles(); err != nil {
-		return nil, fmt.Errorf("failed to restore legacy files: %w", err)
-	}
+	restoreLegacyFiles()
 
 	if err := writeJSFiles(jsDir); err != nil {
 		return nil, fmt.Errorf("failed to write JS files: %w", err)

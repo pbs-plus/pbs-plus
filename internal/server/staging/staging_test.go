@@ -17,7 +17,7 @@ func TestRootPrefersOverride(t *testing.T) {
 	override := filepath.Join(t.TempDir(), "nested", "staging")
 	conf.Env.StagingDir = override
 
-	if got := Root("any-store"); got != override {
+	if got := Root(t.Context(), "any-store"); got != override {
 		t.Fatalf("Root = %q, want %q", got, override)
 	}
 	info, err := os.Stat(override)
@@ -39,7 +39,7 @@ func TestRootMakesExistingDirectoryTraversable(t *testing.T) {
 	}
 	conf.Env.StagingDir = override
 
-	if got := Root("any-store"); got != override {
+	if got := Root(t.Context(), "any-store"); got != override {
 		t.Fatalf("Root = %q, want %q", got, override)
 	}
 	info, err := os.Stat(override)
@@ -56,7 +56,7 @@ func TestRootWithoutStore(t *testing.T) {
 	t.Cleanup(func() { conf.Env.StagingDir = previous })
 	conf.Env.StagingDir = ""
 
-	if got := Root(""); got != "" {
+	if got := Root(t.Context(), ""); got != "" {
 		t.Fatalf("Root = %q, want the system temporary directory", got)
 	}
 }
@@ -71,7 +71,7 @@ func TestRootFallsBackWhenUnusable(t *testing.T) {
 	}
 	conf.Env.StagingDir = filepath.Join(blocker, "staging")
 
-	if got := Root("any-store"); got != "" {
+	if got := Root(t.Context(), "any-store"); got != "" {
 		t.Fatalf("Root = %q, want the system temporary directory", got)
 	}
 }

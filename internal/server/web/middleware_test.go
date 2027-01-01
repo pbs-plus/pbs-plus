@@ -20,7 +20,7 @@ func TestRequestID_SetsHeader(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	}))
 
-	req := httptest.NewRequest(http.MethodGet, "/test", nil)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/test", nil)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 
@@ -41,7 +41,7 @@ func TestRequestID_UniquePerRequest(t *testing.T) {
 	}))
 
 	for range 10 {
-		req := httptest.NewRequest(http.MethodGet, "/test", nil)
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/test", nil)
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, req)
 	}
@@ -59,7 +59,7 @@ func TestGetRequestID_EmptyWithoutMiddleware(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	})
 
-	req := httptest.NewRequest(http.MethodGet, "/test", nil)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/test", nil)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 }
@@ -69,7 +69,7 @@ func TestRecovery_CatchesPanic(t *testing.T) {
 		panic("test panic")
 	}))
 
-	req := httptest.NewRequest(http.MethodGet, "/test", nil)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/test", nil)
 	rec := httptest.NewRecorder()
 
 	// Should not panic
@@ -86,10 +86,10 @@ func TestRecovery_CatchesPanic(t *testing.T) {
 func TestRecovery_NormalRequestPassthrough(t *testing.T) {
 	handler := Recovery(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
-		w.Write([]byte("ok"))
+		_, _ = w.Write([]byte("ok"))
 	}))
 
-	req := httptest.NewRequest(http.MethodGet, "/test", nil)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/test", nil)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 
@@ -109,7 +109,7 @@ func TestRequestLogger_LogsRequest(t *testing.T) {
 		w.WriteHeader(http.StatusTeapot)
 	}))
 
-	req := httptest.NewRequest(http.MethodPost, "/api/test", nil)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/test", nil)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 
@@ -139,7 +139,7 @@ func TestStatusRecorder_CapturesStatus(t *testing.T) {
 
 func TestStatusRecorder_DefaultStatus(t *testing.T) {
 	rec := &statusRecorder{ResponseWriter: httptest.NewRecorder(), status: http.StatusOK}
-	rec.Write([]byte("hello"))
+	_, _ = rec.Write([]byte("hello"))
 
 	if rec.status != http.StatusOK {
 		t.Errorf("expected default 200, got %d", rec.status)

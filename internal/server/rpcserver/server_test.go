@@ -6,9 +6,10 @@ import (
 	"context"
 	"net/rpc"
 	"os"
-	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/pbs-plus/pbs-plus/internal/sockettest"
 )
 
 type testEchoService struct {
@@ -35,7 +36,7 @@ func waitSocketReady(t *testing.T, sock string) {
 }
 
 func TestRunInodeSafeCleanup(t *testing.T) {
-	sock := filepath.Join(t.TempDir(), "test.sock")
+	sock := sockettest.Path(t, "r.sock")
 
 	ctx1, cancel1 := context.WithCancel(context.Background())
 	done1 := make(chan error, 1)

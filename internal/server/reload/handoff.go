@@ -47,7 +47,6 @@ type fdSpec struct {
 type Inherited struct {
 	mu        sync.Mutex
 	isReload  bool
-	parentPID int
 	tcp       map[string]*net.TCPListener
 	udp       map[string]net.PacketConn
 	readyPipe *os.File
@@ -80,7 +79,6 @@ func AdoptFromEnv() (*Inherited, error) {
 		if err != nil || pid <= 0 {
 			return nil, fmt.Errorf("reload: invalid parent pid %q", parentStr)
 		}
-		inh.parentPID = pid
 	}
 
 	if readyStr != "" {
@@ -172,13 +170,6 @@ func (i *Inherited) IsReload() bool {
 		return false
 	}
 	return i.isReload
-}
-
-func (i *Inherited) ParentPID() int {
-	if i == nil {
-		return 0
-	}
-	return i.parentPID
 }
 
 func (i *Inherited) TakeTCP(name string) *net.TCPListener {
@@ -371,7 +362,7 @@ func SpawnReplacement(
 		fmt.Sprintf("%s=%d", envReloadParentPID, os.Getpid()),
 	)
 
-	cmd := exec.Command(exePath, args...)
+	cmd := exec.CommandContext(context.WithoutCancel(ctx), exePath, args...)
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 	cmd.ExtraFiles = extraFiles
@@ -404,11 +395,13 @@ func SpawnReplacement(
 		if cmd.Process != nil {
 			_ = cmd.Process.Signal(syscall.SIGTERM)
 			select {
-			case <-waitCh:
+			case err := <-waitCh:
+				_ = err
 				return
 			case <-time.After(2 * time.Second):
 				_ = cmd.Process.Kill()
-				<-waitCh
+				err := <-waitCh
+				_ = err
 			}
 		}
 	}

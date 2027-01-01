@@ -176,7 +176,8 @@ func TestOutpostHandlersS3Export(t *testing.T) {
 	view := decodeList(t, w)
 	export, _ := view[0]["s3-export"].(map[string]any)
 	credentials, _ := export["credentials"].([]any)
-	if len(credentials) != 1 || credentials[0].(map[string]any)["access_key"] != "reader" || credentials[0].(map[string]any)["secret_key"] != "" {
+	firstCred, ok := credentials[0].(map[string]any)
+	if len(credentials) != 1 || !ok || firstCred["access_key"] != "reader" || firstCred["secret_key"] != "" {
 		t.Fatalf("view s3-export = %v", view[0]["s3-export"])
 	}
 

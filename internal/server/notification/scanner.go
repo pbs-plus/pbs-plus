@@ -24,7 +24,7 @@ func NewAlertScanner(db *coredb.Store) *AlertScanner {
 
 func (s *AlertScanner) Start(ctx context.Context, interval time.Duration) {
 	log.Info("alert scanner started")
-	s.ensureDefaults()
+	s.ensureDefaults(ctx)
 
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
@@ -49,7 +49,7 @@ func (s *AlertScanner) RunChecks(ctx context.Context) {
 	s.checkStaleBackups(ctx)
 }
 
-func (s *AlertScanner) ensureDefaults() {
+func (s *AlertScanner) ensureDefaults(ctx context.Context) {
 	defaults := []struct {
 		name      string
 		threshold int
@@ -60,7 +60,7 @@ func (s *AlertScanner) ensureDefaults() {
 		{string(AlertTargetOffline), 0, "warning"},
 	}
 	for _, d := range defaults {
-		if _, err := s.db.EnsureAlertSetting(d.name, d.threshold, d.severity); err != nil {
+		if _, err := s.db.EnsureAlertSetting(ctx, d.name, d.threshold, d.severity); err != nil {
 			log.Error(err, "")
 		}
 	}
@@ -87,12 +87,12 @@ func isExcluded(exclusions map[string]bool, value string) bool {
 }
 
 func (s *AlertScanner) checkUnconfiguredTargets(ctx context.Context) {
-	setting, err := s.db.GetAlertSetting(string(AlertUnconfiguredTarget))
+	setting, err := s.db.GetAlertSetting(ctx, string(AlertUnconfiguredTarget))
 	if err != nil || shouldSkip(setting) {
 		return
 	}
 
-	excludedTargets, err := s.db.GetExcludedValues(string(AlertUnconfiguredTarget), "target")
+	excludedTargets, err := s.db.GetExcludedValues(ctx, string(AlertUnconfiguredTarget), "target")
 	if err != nil {
 		log.Error(err, "")
 	}
@@ -102,7 +102,7 @@ func (s *AlertScanner) checkUnconfiguredTargets(ctx context.Context) {
 		return
 	}
 
-	backups, err := s.db.GetAllBackups()
+	backups, err := s.db.GetAllBackupsContext(ctx)
 	if err != nil {
 		return
 	}
@@ -146,13 +146,13 @@ func (s *AlertScanner) checkUnconfiguredTargets(ctx context.Context) {
 	SendAlertWithData(AlertUnconfiguredTarget, setting.Severity, details, map[string]any{
 		"targets": names,
 	})
-	if err := s.db.UpdateAlertLastSent(string(AlertUnconfiguredTarget), time.Now().Unix()); err != nil {
+	if err := s.db.UpdateAlertLastSent(ctx, string(AlertUnconfiguredTarget), time.Now().Unix()); err != nil {
 		log.Error(err, "")
 	}
 }
 
 func (s *AlertScanner) checkStaleBackups(ctx context.Context) {
-	setting, err := s.db.GetAlertSetting(string(AlertStaleBackup))
+	setting, err := s.db.GetAlertSetting(ctx, string(AlertStaleBackup))
 	if err != nil || shouldSkip(setting) {
 		return
 	}
@@ -162,12 +162,12 @@ func (s *AlertScanner) checkStaleBackups(ctx context.Context) {
 		threshold = DefaultStaleDays
 	}
 
-	excludedJobs, err := s.db.GetExcludedValues(string(AlertStaleBackup), "job")
+	excludedJobs, err := s.db.GetExcludedValues(ctx, string(AlertStaleBackup), "job")
 	if err != nil {
 		log.Error(err, "")
 	}
 
-	backups, err := s.db.GetAllBackups()
+	backups, err := s.db.GetAllBackupsContext(ctx)
 	if err != nil {
 		return
 	}
@@ -236,7 +236,7 @@ func (s *AlertScanner) checkStaleBackups(ctx context.Context) {
 		"jobs": entries,
 	})
 
-	if err := s.db.UpdateAlertLastSent(string(AlertStaleBackup), time.Now().Unix()); err != nil {
+	if err := s.db.UpdateAlertLastSent(ctx, string(AlertStaleBackup), time.Now().Unix()); err != nil {
 		log.Error(err, "")
 	}
 }

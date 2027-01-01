@@ -21,17 +21,17 @@ var (
 const fileNetworkOpenInformationClass = 34
 
 const (
-	STATUS_SUCCESS               = 0x00000000
-	FILE_LIST_DIRECTORY          = 0x0001
-	FILE_SHARE_READ              = 0x00000001
-	FILE_SHARE_WRITE             = 0x00000002
-	FILE_SHARE_DELETE            = 0x00000004
-	OPEN_EXISTING                = 3
-	FILE_DIRECTORY_FILE          = 0x00000001
-	FILE_SYNCHRONOUS_IO_NONALERT = 0x00000020
-	OBJ_CASE_INSENSITIVE         = 0x00000040
-	STATUS_NO_MORE_FILES         = 0x80000006
-	STATUS_PENDING               = 0x00000103
+	statusSuccess             = 0x00000000
+	fileListDirectory         = 0x0001
+	fileShareRead             = 0x00000001
+	fileShareWrite            = 0x00000002
+	fileShareDelete           = 0x00000004
+	openExisting              = 3
+	fileDirectoryFile         = 0x00000001
+	fileSynchronousIONonalert = 0x00000020
+	objCaseInsensitive        = 0x00000040
+	statusNoMoreFiles         = 0x80000006
+	statusPending             = 0x00000103
 )
 
 func ntStatusToError(status uintptr) error {
@@ -77,9 +77,9 @@ func ntDirectoryCall(handle uintptr, ioStatusBlock *IoStatusBlock, buffer []byte
 	switch status {
 	case 0:
 		return nil
-	case STATUS_NO_MORE_FILES:
+	case statusNoMoreFiles:
 		return os.ErrProcessDone
-	case STATUS_PENDING:
+	case statusPending:
 		return fmt.Errorf("unexpected STATUS_PENDING with synchronous I/O")
 	default:
 		return fmt.Errorf("NtQueryDirectoryFile failed with status: 0x%x", status)

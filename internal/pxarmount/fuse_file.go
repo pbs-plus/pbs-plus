@@ -1,6 +1,7 @@
 package pxarmount
 
 import (
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -63,7 +64,7 @@ func (fs *MutableFS) Open(cancel <-chan struct{}, input *fuse.OpenIn, out *fuse.
 func (fs *MutableFS) Read(cancel <-chan struct{}, input *fuse.ReadIn, buf []byte) (fuse.ReadResult, fuse.Status) {
 	if fh := fs.getFh(input.Fh); fh != nil && !fh.sparse {
 		n, err := syscall.Pread(fh.fd, buf, int64(input.Offset))
-		if err != nil && err != io.EOF {
+		if err != nil && !errors.Is(err, io.EOF) {
 			return nil, fuse.ToStatus(err)
 		}
 		if n <= 0 {
@@ -101,7 +102,7 @@ func (fs *MutableFS) Read(cancel <-chan struct{}, input *fuse.ReadIn, buf []byte
 			n, err = syscall.Pread(fh.fd, buf, int64(input.Offset))
 		}
 		if err != nil {
-			if err == io.EOF {
+			if errors.Is(err, io.EOF) {
 				return fuse.ReadResultData(nil), fuse.OK
 			}
 			fs.debugf("Read: pread err: %v", err)
@@ -186,24 +187,49 @@ func (fs *MutableFS) Write(cancel <-chan struct{}, input *fuse.WriteIn, data []b
 	}
 	inoMu := fs.getInoLock(input.NodeId)
 	var blockSize uint64
-	write := func(target *passFh) (int, error) {
+	record := func(sparse bool, n int, err error) {
+		newSize := input.Offset + uint64(n)
+		now := time.Now().UnixNano()
+		fs.dirtyMeta.Compute(input.NodeId, func(old pendingMeta, exists bool) (pendingMeta, xsync.ComputeOp) {
+			next := pendingMeta{size: newSize, mtimeNs: now, ctimeNs: now}
+			if exists {
+				if old.size > next.size {
+					next.size = old.size
+				}
+				next.dataExtents = old.dataExtents
+				next.writeErr = old.writeErr
+			}
+			if sparse && n > 0 {
+				next.dataExtents = insertDataExtent(next.dataExtents,
+					alignDown(input.Offset, blockSize), alignUp(newSize, blockSize))
+			}
+			if err != nil && next.writeErr == nil {
+				next.writeErr = err
+			}
+			return next, xsync.UpdateOp
+		})
+	}
+	write := func(target *passFh) (n int, err error) {
 		if target.sparse {
 			inoMu.Lock()
 			defer inoMu.Unlock()
-			var err error
 			blockSize, err = fs.fillSparseMargins(target, input.Offset, end)
 			if err != nil {
 				return 0, err
 			}
-			return syscall.Pwrite(target.fd, data, int64(input.Offset))
+		} else {
+			inoMu.RLock()
+			defer inoMu.RUnlock()
 		}
-		inoMu.RLock()
-		defer inoMu.RUnlock()
-		return syscall.Pwrite(target.fd, data, int64(input.Offset))
+		n, err = syscall.Pwrite(target.fd, data, int64(input.Offset))
+		if n >= 0 {
+			record(target.sparse, n, err)
+		}
+		return n, err
 	}
 
 	n, err := write(fh)
-	if err == syscall.EBADF && !fromAnon {
+	if errors.Is(err, syscall.EBADF) && !fromAnon {
 		anon, status := fs.openAnonFh(input.NodeId)
 		if status != fuse.OK {
 			return 0, status
@@ -212,7 +238,6 @@ func (fs *MutableFS) Write(cancel <-chan struct{}, input *fuse.WriteIn, data []b
 		if cerr := syscall.Close(anon.fd); cerr != nil {
 			fs.logNonFatal("close-fd", anon.path, cerr)
 		}
-		fh = anon
 	}
 
 	if n < 0 {
@@ -221,27 +246,6 @@ func (fs *MutableFS) Write(cancel <-chan struct{}, input *fuse.WriteIn, data []b
 	if n == 0 && err != nil {
 		return 0, fuse.ToStatus(err)
 	}
-
-	newSize := uint64(input.Offset) + uint64(n)
-	now := time.Now().UnixNano()
-	fs.dirtyMeta.Compute(input.NodeId, func(old pendingMeta, exists bool) (pendingMeta, xsync.ComputeOp) {
-		next := pendingMeta{size: newSize, mtimeNs: now, ctimeNs: now}
-		if exists {
-			if old.size > next.size {
-				next.size = old.size
-			}
-			next.dataExtents = old.dataExtents
-			next.writeErr = old.writeErr
-		}
-		if fh.sparse && n > 0 {
-			next.dataExtents = insertDataExtent(next.dataExtents,
-				alignDown(uint64(input.Offset), blockSize), alignUp(newSize, blockSize))
-		}
-		if err != nil && next.writeErr == nil {
-			next.writeErr = err
-		}
-		return next, xsync.UpdateOp
-	})
 
 	return uint32(n), fuse.OK
 }
@@ -286,7 +290,7 @@ func (fs *MutableFS) SetAttr(cancel <-chan struct{}, input *fuse.SetAttrIn, out 
 		re.Size = v
 		sizeChanged = true
 		if re.DataIsMut {
-			if err := os.Truncate(fs.mutablePath(path), int64(v)); err != nil {
+			if err := fs.truncateBacked(re, path, int64(v)); err != nil {
 				return fuse.ToStatus(err)
 			}
 		}
@@ -533,19 +537,17 @@ func (fs *MutableFS) CopyFileRange(cancel <-chan struct{}, input *fuse.CopyFileR
 		return 0, fuse.ENOSYS
 	}
 
-	offIn := int64(input.OffIn)
-	offOut := int64(input.OffOut)
-	inoMu := fs.getInoLock(input.NodeIdOut)
-	inoMu.RLock()
-	n, err := unix.CopyFileRange(src.fd, &offIn, dst.fd, &offOut, int(input.Len), 0)
-	inoMu.RUnlock()
+	n, err := fs.copyBetween(src, dst, input)
 	if err != nil {
 		return 0, fuse.ToStatus(err)
 	}
+	return uint32(n), fuse.OK
+}
 
-	newSize := input.OffOut + uint64(n)
+func (fs *MutableFS) recordCopy(inode, offset uint64, n int, sparse bool) {
+	newSize := offset + uint64(n)
 	now := time.Now().UnixNano()
-	fs.dirtyMeta.Compute(input.NodeIdOut, func(old pendingMeta, exists bool) (pendingMeta, xsync.ComputeOp) {
+	fs.dirtyMeta.Compute(inode, func(old pendingMeta, exists bool) (pendingMeta, xsync.ComputeOp) {
 		next := pendingMeta{size: newSize, mtimeNs: now, ctimeNs: now}
 		if exists {
 			if old.size > next.size {
@@ -554,12 +556,51 @@ func (fs *MutableFS) CopyFileRange(cancel <-chan struct{}, input *fuse.CopyFileR
 			next.dataExtents = old.dataExtents
 			next.writeErr = old.writeErr
 		}
-		if dst.sparse && n > 0 {
-			next.dataExtents = insertDataExtent(next.dataExtents, input.OffOut, newSize)
+		if sparse && n > 0 {
+			next.dataExtents = insertDataExtent(next.dataExtents, offset, newSize)
 		}
 		return next, xsync.UpdateOp
 	})
-	return uint32(n), fuse.OK
+}
+
+func (fs *MutableFS) copyBetween(src, dst *passFh, input *fuse.CopyFileRangeIn) (int, error) {
+	offIn, offOut := int64(input.OffIn), int64(input.OffOut)
+	inoMu := fs.getInoLock(input.NodeIdOut)
+	if !dst.sparse {
+		inoMu.RLock()
+		defer inoMu.RUnlock()
+		n, err := unix.CopyFileRange(src.fd, &offIn, dst.fd, &offOut, int(input.Len), 0)
+		if err == nil {
+			fs.recordCopy(input.NodeIdOut, input.OffOut, n, false)
+		}
+		return n, err
+	}
+	inoMu.Lock()
+	defer inoMu.Unlock()
+	var stat syscall.Stat_t
+	if err := syscall.Fstat(src.fd, &stat); err != nil {
+		return 0, err
+	}
+	length := min(input.Len, uint64(max(stat.Size-offIn, 0)))
+	blockSize, err := fs.fillSparseMargins(dst, input.OffOut, input.OffOut+length)
+	if err != nil {
+		return 0, err
+	}
+	n, err := unix.CopyFileRange(src.fd, &offIn, dst.fd, &offOut, int(length), 0)
+	if err == nil {
+		fs.recordCopy(input.NodeIdOut, input.OffOut, n, true)
+	}
+	if copied := uint64(max(n, 0)); copied < length {
+		fillErr := fs.fillUncopied(dst, input.OffOut+copied, input.OffOut+length, blockSize)
+		if fillErr != nil {
+			if err != nil {
+				log.Error(fillErr, "copy_file_range: fill uncopied sparse blocks")
+				return n, err
+			}
+			return n, fillErr
+		}
+	}
+	return n, err
 }
 
 func (fs *MutableFS) Fallocate(cancel <-chan struct{}, input *fuse.FallocateIn) fuse.Status {

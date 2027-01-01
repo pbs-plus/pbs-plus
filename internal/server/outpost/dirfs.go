@@ -275,17 +275,17 @@ func (d *dirFS) Chroot(p string) (billy.Filesystem, error) {
 func (d *dirFS) Root() string               { return "/" }
 func (d *dirFS) Join(elem ...string) string { return path.Join(elem...) }
 
-func (d *dirFS) changeOf(p string) (billy.Change, billy.Filesystem, string, bool) {
+func (d *dirFS) changeOf(p string) (billy.Change, string, bool) {
 	child, rel, ok := d.resolve(p)
 	if !ok {
-		return nil, nil, "", false
+		return nil, "", false
 	}
 	c, isChange := child.(billy.Change)
-	return c, child, rel, isChange
+	return c, rel, isChange
 }
 
 func (d *dirFS) Chmod(p string, perm os.FileMode) error {
-	if c, _, rel, ok := d.changeOf(p); ok {
+	if c, rel, ok := d.changeOf(p); ok {
 		if c == nil {
 			return billy.ErrNotSupported
 		}
@@ -295,7 +295,7 @@ func (d *dirFS) Chmod(p string, perm os.FileMode) error {
 }
 
 func (d *dirFS) Chown(p string, uid, gid int) error {
-	if c, _, rel, ok := d.changeOf(p); ok {
+	if c, rel, ok := d.changeOf(p); ok {
 		if c == nil {
 			return billy.ErrNotSupported
 		}
@@ -305,7 +305,7 @@ func (d *dirFS) Chown(p string, uid, gid int) error {
 }
 
 func (d *dirFS) Lchown(p string, uid, gid int) error {
-	if c, _, rel, ok := d.changeOf(p); ok {
+	if c, rel, ok := d.changeOf(p); ok {
 		if c == nil {
 			return billy.ErrNotSupported
 		}
@@ -315,7 +315,7 @@ func (d *dirFS) Lchown(p string, uid, gid int) error {
 }
 
 func (d *dirFS) Chtimes(p string, atime, mtime time.Time) error {
-	if c, _, rel, ok := d.changeOf(p); ok {
+	if c, rel, ok := d.changeOf(p); ok {
 		if c == nil {
 			return billy.ErrNotSupported
 		}

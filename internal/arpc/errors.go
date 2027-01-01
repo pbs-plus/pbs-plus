@@ -7,6 +7,8 @@ import (
 	"syscall"
 )
 
+const errnoErrorFormat = "syscall.Errno(%d)"
+
 func (se *SerializableError) Error() string {
 	return se.Message
 }
@@ -30,41 +32,46 @@ func WrapError(err error) *SerializableError {
 		OriginalError: err,
 	}
 
-	if pathErr, ok := err.(*os.PathError); ok {
+	if pathErr, ok := errors.AsType[*os.PathError](err); ok {
 		serErr.Op = pathErr.Op
 		serErr.Path = pathErr.Path
-		serErr.Message = fmt.Sprintf("%s %s: %s", pathErr.Op, pathErr.Path, pathErr.Err)
 
-		if errors.Is(pathErr.Err, os.ErrNotExist) {
+		switch {
+		case errors.Is(pathErr.Err, os.ErrNotExist):
 			serErr.ErrorType = "os.ErrNotExist"
-		} else if errors.Is(pathErr.Err, os.ErrPermission) {
+		case errors.Is(pathErr.Err, os.ErrPermission):
 			serErr.ErrorType = "os.ErrPermission"
-		} else if errors.Is(pathErr.Err, os.ErrProcessDone) {
+		case errors.Is(pathErr.Err, os.ErrProcessDone):
 			serErr.ErrorType = "os.ErrProcessDone"
-		} else if errno, ok := pathErr.Err.(syscall.Errno); ok {
-			serErr.ErrorType = fmt.Sprintf("syscall.Errno(%d)", errno)
-		} else {
-			serErr.ErrorType = "os.PathError"
+		default:
+			if errno, ok := errors.AsType[syscall.Errno](pathErr.Err); ok {
+				serErr.ErrorType = fmt.Sprintf(errnoErrorFormat, errno)
+			} else {
+				serErr.ErrorType = "os.PathError"
+			}
 		}
 		return &serErr
 	}
 
-	if errno, ok := err.(syscall.Errno); ok {
-		serErr.ErrorType = fmt.Sprintf("syscall.Errno(%d)", errno)
-		serErr.Message = errno.Error()
+	errno, hasErrno := errors.AsType[syscall.Errno](err)
+	if hasErrno && errors.Unwrap(err) == nil {
+		serErr.ErrorType = fmt.Sprintf(errnoErrorFormat, errno)
 		return &serErr
 	}
 
-	if os.IsNotExist(err) {
+	switch {
+	case os.IsNotExist(err):
 		serErr.ErrorType = "os.ErrNotExist"
-	} else if os.IsPermission(err) {
+	case os.IsPermission(err):
 		serErr.ErrorType = "os.ErrPermission"
-	} else if os.IsTimeout(err) {
+	case os.IsTimeout(err):
 		serErr.ErrorType = "os.ErrTimeout"
-	} else if errors.Is(err, os.ErrClosed) {
+	case errors.Is(err, os.ErrClosed):
 		serErr.ErrorType = "os.ErrClosed"
-	} else if errors.Is(err, os.ErrProcessDone) {
+	case errors.Is(err, os.ErrProcessDone):
 		serErr.ErrorType = "os.ErrProcessDone"
+	case hasErrno:
+		serErr.ErrorType = fmt.Sprintf(errnoErrorFormat, errno)
 	}
 
 	return &serErr

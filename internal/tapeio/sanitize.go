@@ -3,8 +3,6 @@ package tapeio
 import (
 	"path/filepath"
 	"strings"
-
-	_ "github.com/pbs-plus/go-mtf/besetmap"
 )
 
 func lastNameSegment(relPath string) (name string, depth int) {

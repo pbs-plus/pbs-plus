@@ -121,7 +121,7 @@ func TestOpenJournalIntegrityCheckPasses(t *testing.T) {
 	j, cleanup := testJournal(t)
 	defer cleanup()
 
-	if err := j.VerifyIntegrity(); err != nil {
+	if err := j.verifyIntegrity(); err != nil {
 		t.Fatalf("VerifyIntegrity on clean journal: %v", err)
 	}
 }
@@ -173,7 +173,7 @@ func TestOpenJournalCleansOrphanEdges(t *testing.T) {
 	}
 	defer func() { _ = j2.Close() }()
 
-	if err := j2.VerifyIntegrity(); err != nil {
+	if err := j2.verifyIntegrity(); err != nil {
 		t.Fatalf("VerifyIntegrity after orphan cleanup: %v", err)
 	}
 }
@@ -285,29 +285,6 @@ func TestUpdateNode(t *testing.T) {
 	}
 	if got.Size != 8192 {
 		t.Errorf("size after update = %d, want 8192", got.Size)
-	}
-}
-
-func TestSetHasData(t *testing.T) {
-	j, cleanup := testJournal(t)
-	defer cleanup()
-
-	node := &GraphNode{Kind: NodeFile, Mode: 0o644, HasData: false}
-	id, err := j.EnsureNodePath("/test.txt", node, false)
-	if err != nil {
-		t.Fatalf("EnsureNodePath: %v", err)
-	}
-
-	if err := j.SetHasData(id); err != nil {
-		t.Fatalf("SetHasData: %v", err)
-	}
-
-	got, err := j.GetNode(id)
-	if err != nil {
-		t.Fatalf("GetNode: %v", err)
-	}
-	if !got.HasData {
-		t.Error("HasData should be true after SetHasData")
 	}
 }
 
@@ -947,7 +924,7 @@ func TestSyncDurability(t *testing.T) {
 	}
 
 	// Verify integrity after sync.
-	if err := j.VerifyIntegrity(); err != nil {
+	if err := j.verifyIntegrity(); err != nil {
 		t.Fatalf("VerifyIntegrity after sync: %v", err)
 	}
 }
@@ -973,36 +950,6 @@ func TestClearAndSyncIdempotent(t *testing.T) {
 	}
 }
 
-// --- AllXAttrs Batch ---
-
-func TestAllXAttrs(t *testing.T) {
-	j, cleanup := testJournal(t)
-	defer cleanup()
-
-	n1 := &GraphNode{Kind: NodeFile, Mode: 0o644}
-	n2 := &GraphNode{Kind: NodeFile, Mode: 0o644}
-	id1, _ := j.EnsureNodePath("/f1.txt", n1, false)
-	id2, _ := j.EnsureNodePath("/f2.txt", n2, false)
-
-	_ = j.SetXAttr(id1, "user.a", []byte("1"))
-	_ = j.SetXAttr(id1, "user.b", []byte("2"))
-	_ = j.SetXAttr(id2, "user.c", []byte("3"))
-
-	all, err := j.AllXAttrs()
-	if err != nil {
-		t.Fatalf("AllXAttrs: %v", err)
-	}
-	if len(all) != 2 {
-		t.Errorf("expected 2 nodes with xattrs, got %d", len(all))
-	}
-	if len(all[id1]) != 2 {
-		t.Errorf("node %d: expected 2 xattrs, got %d", id1, len(all[id1]))
-	}
-	if len(all[id2]) != 1 {
-		t.Errorf("node %d: expected 1 xattr, got %d", id2, len(all[id2]))
-	}
-}
-
 // --- VerifyIntegrity ---
 
 func TestVerifyIntegrityClean(t *testing.T) {
@@ -1014,7 +961,7 @@ func TestVerifyIntegrityClean(t *testing.T) {
 	id, _ := j.EnsureNodePath("/integrity.txt", n, false)
 	_ = j.SetXAttr(id, "user.test", []byte("value"))
 
-	if err := j.VerifyIntegrity(); err != nil {
+	if err := j.verifyIntegrity(); err != nil {
 		t.Fatalf("VerifyIntegrity clean: %v", err)
 	}
 }
@@ -1052,7 +999,7 @@ func TestConcurrentTransactions(t *testing.T) {
 	}
 
 	// Verify integrity after concurrent mutations.
-	if err := j.VerifyIntegrity(); err != nil {
+	if err := j.verifyIntegrity(); err != nil {
 		t.Fatalf("VerifyIntegrity after concurrent ops: %v", err)
 	}
 }
@@ -1157,7 +1104,7 @@ func TestBackgroundFlush(t *testing.T) {
 		t.Fatalf("Sync: %v", err)
 	}
 
-	if err := j.VerifyIntegrity(); err != nil {
+	if err := j.verifyIntegrity(); err != nil {
 		t.Fatalf("VerifyIntegrity after Sync: %v", err)
 	}
 }
@@ -1229,7 +1176,7 @@ func TestCrashRecoveryAfterPartialWrites(t *testing.T) {
 	}
 
 	// Verify integrity.
-	if err := j2.VerifyIntegrity(); err != nil {
+	if err := j2.verifyIntegrity(); err != nil {
 		t.Fatalf("VerifyIntegrity after crash recovery: %v", err)
 	}
 }
@@ -1279,7 +1226,7 @@ func TestOrphanXAttrDetected(t *testing.T) {
 	// Manually insert an xattr for a non-existent node.
 	_ = j.db.Set(xattrKey(99999, "user.orphan"), []byte("data"), pebble.Sync)
 
-	if err := j.VerifyIntegrity(); err == nil {
+	if err := j.verifyIntegrity(); err == nil {
 		t.Error("expected integrity error for orphan xattr")
 	}
 }
@@ -1317,7 +1264,7 @@ func TestDeepNesting(t *testing.T) {
 	}
 
 	// Verify integrity.
-	if err := j.VerifyIntegrity(); err != nil {
+	if err := j.verifyIntegrity(); err != nil {
 		t.Fatalf("VerifyIntegrity after deep nesting: %v", err)
 	}
 }
@@ -1354,7 +1301,7 @@ func TestLargeBatchNodes(t *testing.T) {
 		}
 	}
 
-	if err := j.VerifyIntegrity(); err != nil {
+	if err := j.verifyIntegrity(); err != nil {
 		t.Fatalf("VerifyIntegrity after large batch: %v", err)
 	}
 }
@@ -1395,7 +1342,7 @@ func TestConcurrentRenames(t *testing.T) {
 		t.Errorf("%d rename errors", errCount)
 	}
 
-	if err := j.VerifyIntegrity(); err != nil {
+	if err := j.verifyIntegrity(); err != nil {
 		t.Fatalf("VerifyIntegrity after concurrent renames: %v", err)
 	}
 }
@@ -1665,7 +1612,7 @@ func BenchmarkSetXAttr(b *testing.B) {
 	if err != nil {
 		b.Fatal(err)
 	}
-	defer j.Close()
+	defer func() { _ = j.Close() }()
 
 	val := make([]byte, 512)
 	for i := range val {
@@ -1686,7 +1633,7 @@ func BenchmarkEnsureNodePath(b *testing.B) {
 	if err != nil {
 		b.Fatal(err)
 	}
-	defer j.Close()
+	defer func() { _ = j.Close() }()
 
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
@@ -1694,5 +1641,716 @@ func BenchmarkEnsureNodePath(b *testing.B) {
 		if _, err := j.EnsureNodePath(fmt.Sprintf("/dir%d/file%d.txt", i%100, i), n, false); err != nil {
 			b.Fatal(err)
 		}
+	}
+}
+
+func BenchmarkJournalGetNode(b *testing.B) {
+	b.Run("overlay", func(b *testing.B) {
+		j, err := OpenJournal(filepath.Join(b.TempDir(), "j"))
+		if err != nil {
+			b.Fatal(err)
+		}
+		defer func() { _ = j.Close() }()
+
+		overlayID, err := j.EnsureNodePath("/dir/overlay_file.txt", &GraphNode{Kind: NodeFile, Mode: 0o644, Size: 2048}, false)
+		if err != nil {
+			b.Fatal(err)
+		}
+
+		b.ReportAllocs()
+		b.ResetTimer()
+		for b.Loop() {
+			n, err := j.GetNode(overlayID)
+			if err != nil || n == nil {
+				b.Fatalf("GetNode(%d) = %v, %v", overlayID, n, err)
+			}
+		}
+	})
+
+	b.Run("db", func(b *testing.B) {
+		j, err := OpenJournal(filepath.Join(b.TempDir(), "j"))
+		if err != nil {
+			b.Fatal(err)
+		}
+		defer func() { _ = j.Close() }()
+
+		dbID, err := j.EnsureNodePath("/dir/db_file.txt", &GraphNode{Kind: NodeFile, Mode: 0o644, Size: 1024}, false)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if err := j.Sync(); err != nil {
+			b.Fatal(err)
+		}
+
+		b.ReportAllocs()
+		b.ResetTimer()
+		for b.Loop() {
+			n, err := j.GetNode(dbID)
+			if err != nil || n == nil {
+				b.Fatalf("GetNode(%d) = %v, %v", dbID, n, err)
+			}
+		}
+	})
+}
+
+func BenchmarkJournalGetEdge(b *testing.B) {
+	b.Run("overlay", func(b *testing.B) {
+		j, err := OpenJournal(filepath.Join(b.TempDir(), "j"))
+		if err != nil {
+			b.Fatal(err)
+		}
+		defer func() { _ = j.Close() }()
+
+		parentID, err := j.EnsureNodePath("/edge_dir", &GraphNode{Kind: NodeDir, Mode: 0o755}, false)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if _, err := j.CreateNodeEdgeAndWhiteout(parentID, "target.txt", &GraphNode{Kind: NodeFile, Mode: 0o644}, false); err != nil {
+			b.Fatal(err)
+		}
+
+		b.ReportAllocs()
+		b.ResetTimer()
+		for b.Loop() {
+			j.mu.RLock()
+			childID, ok, err := j.getEdgeLocked(parentID, "target.txt")
+			j.mu.RUnlock()
+			if err != nil || !ok || childID == 0 {
+				b.Fatalf("getEdgeLocked = %d, %v, %v", childID, ok, err)
+			}
+		}
+	})
+
+	b.Run("db", func(b *testing.B) {
+		j, err := OpenJournal(filepath.Join(b.TempDir(), "j"))
+		if err != nil {
+			b.Fatal(err)
+		}
+		defer func() { _ = j.Close() }()
+
+		parentID, err := j.EnsureNodePath("/edge_dir", &GraphNode{Kind: NodeDir, Mode: 0o755}, false)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if _, err := j.CreateNodeEdgeAndWhiteout(parentID, "target.txt", &GraphNode{Kind: NodeFile, Mode: 0o644}, false); err != nil {
+			b.Fatal(err)
+		}
+		if err := j.Sync(); err != nil {
+			b.Fatal(err)
+		}
+
+		b.ReportAllocs()
+		b.ResetTimer()
+		for b.Loop() {
+			j.mu.RLock()
+			childID, ok, err := j.getEdgeLocked(parentID, "target.txt")
+			j.mu.RUnlock()
+			if err != nil || !ok || childID == 0 {
+				b.Fatalf("getEdgeLocked = %d, %v, %v", childID, ok, err)
+			}
+		}
+	})
+}
+
+func BenchmarkJournalGetWhiteout(b *testing.B) {
+	b.Run("overlay", func(b *testing.B) {
+		j, err := OpenJournal(filepath.Join(b.TempDir(), "j"))
+		if err != nil {
+			b.Fatal(err)
+		}
+		defer func() { _ = j.Close() }()
+
+		parentID, err := j.EnsureNodePath("/wo_lookup", &GraphNode{Kind: NodeDir, Mode: 0o755}, false)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if err := j.AddWhiteout(parentID, "removed.txt"); err != nil {
+			b.Fatal(err)
+		}
+
+		b.ReportAllocs()
+		b.ResetTimer()
+		for b.Loop() {
+			j.mu.RLock()
+			ok, err := j.getWhiteoutLocked(parentID, "removed.txt")
+			j.mu.RUnlock()
+			if err != nil || !ok {
+				b.Fatalf("getWhiteoutLocked = %v, %v", ok, err)
+			}
+		}
+	})
+
+	b.Run("db", func(b *testing.B) {
+		j, err := OpenJournal(filepath.Join(b.TempDir(), "j"))
+		if err != nil {
+			b.Fatal(err)
+		}
+		defer func() { _ = j.Close() }()
+
+		parentID, err := j.EnsureNodePath("/wo_lookup", &GraphNode{Kind: NodeDir, Mode: 0o755}, false)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if err := j.AddWhiteout(parentID, "removed.txt"); err != nil {
+			b.Fatal(err)
+		}
+		if err := j.Sync(); err != nil {
+			b.Fatal(err)
+		}
+
+		b.ReportAllocs()
+		b.ResetTimer()
+		for b.Loop() {
+			j.mu.RLock()
+			ok, err := j.getWhiteoutLocked(parentID, "removed.txt")
+			j.mu.RUnlock()
+			if err != nil || !ok {
+				b.Fatalf("getWhiteoutLocked = %v, %v", ok, err)
+			}
+		}
+	})
+}
+
+func BenchmarkJournalListEdges(b *testing.B) {
+	b.Run("small", func(b *testing.B) {
+		j, err := OpenJournal(filepath.Join(b.TempDir(), "j"))
+		if err != nil {
+			b.Fatal(err)
+		}
+		defer func() { _ = j.Close() }()
+
+		parentID, err := j.EnsureNodePath("/entries_small", &GraphNode{Kind: NodeDir, Mode: 0o755}, false)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if _, err := j.CreateNodeEdgeAndWhiteout(parentID, "entry_000", &GraphNode{Kind: NodeFile, Mode: 0o644}, false); err != nil {
+			b.Fatal(err)
+		}
+		if err := j.Sync(); err != nil {
+			b.Fatal(err)
+		}
+		if _, err := j.CreateNodeEdgeAndWhiteout(parentID, "overlay_00", &GraphNode{Kind: NodeFile, Mode: 0o644}, false); err != nil {
+			b.Fatal(err)
+		}
+
+		b.ReportAllocs()
+		b.ResetTimer()
+		for b.Loop() {
+			edges, err := j.ListEdges(parentID)
+			if err != nil || len(edges) != 2 {
+				b.Fatalf("ListEdges = %d, %v", len(edges), err)
+			}
+		}
+	})
+
+	b.Run("medium", func(b *testing.B) {
+		j, err := OpenJournal(filepath.Join(b.TempDir(), "j"))
+		if err != nil {
+			b.Fatal(err)
+		}
+		defer func() { _ = j.Close() }()
+
+		parentID, err := j.EnsureNodePath("/entries", &GraphNode{Kind: NodeDir, Mode: 0o755}, false)
+		if err != nil {
+			b.Fatal(err)
+		}
+		for i := range 64 {
+			if _, err := j.CreateNodeEdgeAndWhiteout(parentID, fmt.Sprintf("entry_%03d", i), &GraphNode{Kind: NodeFile, Mode: 0o644}, false); err != nil {
+				b.Fatal(err)
+			}
+		}
+		if err := j.Sync(); err != nil {
+			b.Fatal(err)
+		}
+		for i := range 8 {
+			if _, err := j.CreateNodeEdgeAndWhiteout(parentID, fmt.Sprintf("overlay_%02d", i), &GraphNode{Kind: NodeFile, Mode: 0o644}, false); err != nil {
+				b.Fatal(err)
+			}
+		}
+
+		b.ReportAllocs()
+		b.ResetTimer()
+		for b.Loop() {
+			edges, err := j.ListEdges(parentID)
+			if err != nil || len(edges) != 72 {
+				b.Fatalf("ListEdges = %d, %v", len(edges), err)
+			}
+		}
+	})
+}
+
+func BenchmarkJournalGetXAttr(b *testing.B) {
+	val := []byte("benchmark-xattr-value")
+
+	b.Run("overlay", func(b *testing.B) {
+		j, err := OpenJournal(filepath.Join(b.TempDir(), "j"))
+		if err != nil {
+			b.Fatal(err)
+		}
+		defer func() { _ = j.Close() }()
+
+		id, err := j.EnsureNodePath("/xattr_file", &GraphNode{Kind: NodeFile, Mode: 0o644}, false)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if err := j.SetXAttr(id, "user.overlay", val); err != nil {
+			b.Fatal(err)
+		}
+
+		b.ReportAllocs()
+		b.ResetTimer()
+		for b.Loop() {
+			got, err := j.GetXAttr(id, "user.overlay")
+			if err != nil || len(got) != len(val) {
+				b.Fatalf("GetXAttr = %d, %v", len(got), err)
+			}
+		}
+	})
+
+	b.Run("db", func(b *testing.B) {
+		j, err := OpenJournal(filepath.Join(b.TempDir(), "j"))
+		if err != nil {
+			b.Fatal(err)
+		}
+		defer func() { _ = j.Close() }()
+
+		id, err := j.EnsureNodePath("/xattr_file", &GraphNode{Kind: NodeFile, Mode: 0o644}, false)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if err := j.SetXAttr(id, "user.db", val); err != nil {
+			b.Fatal(err)
+		}
+		if err := j.Sync(); err != nil {
+			b.Fatal(err)
+		}
+
+		b.ReportAllocs()
+		b.ResetTimer()
+		for b.Loop() {
+			got, err := j.GetXAttr(id, "user.db")
+			if err != nil || len(got) != len(val) {
+				b.Fatalf("GetXAttr = %d, %v", len(got), err)
+			}
+		}
+	})
+}
+
+func BenchmarkJournalListXAttrs(b *testing.B) {
+	b.Run("names_small", func(b *testing.B) {
+		j, err := OpenJournal(filepath.Join(b.TempDir(), "j"))
+		if err != nil {
+			b.Fatal(err)
+		}
+		defer func() { _ = j.Close() }()
+
+		id, err := j.EnsureNodePath("/xattr_small", &GraphNode{Kind: NodeFile, Mode: 0o644}, false)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if err := j.SetXAttr(id, "user.db_00", []byte("val")); err != nil {
+			b.Fatal(err)
+		}
+		if err := j.Sync(); err != nil {
+			b.Fatal(err)
+		}
+		if err := j.SetXAttr(id, "user.ov_00", []byte("val")); err != nil {
+			b.Fatal(err)
+		}
+
+		b.ReportAllocs()
+		b.ResetTimer()
+		for b.Loop() {
+			names, err := j.ListXAttrs(id)
+			if err != nil || len(names) != 2 {
+				b.Fatalf("ListXAttrs = %d, %v", len(names), err)
+			}
+		}
+	})
+
+	b.Run("full_small", func(b *testing.B) {
+		j, err := OpenJournal(filepath.Join(b.TempDir(), "j"))
+		if err != nil {
+			b.Fatal(err)
+		}
+		defer func() { _ = j.Close() }()
+
+		id, err := j.EnsureNodePath("/xattr_small", &GraphNode{Kind: NodeFile, Mode: 0o644}, false)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if err := j.SetXAttr(id, "user.db_00", []byte("val")); err != nil {
+			b.Fatal(err)
+		}
+		if err := j.Sync(); err != nil {
+			b.Fatal(err)
+		}
+		if err := j.SetXAttr(id, "user.ov_00", []byte("val")); err != nil {
+			b.Fatal(err)
+		}
+
+		b.ReportAllocs()
+		b.ResetTimer()
+		for b.Loop() {
+			attrs, err := j.XAttrsForNode(id)
+			if err != nil || len(attrs) != 2 {
+				b.Fatalf("XAttrsForNode = %d, %v", len(attrs), err)
+			}
+		}
+	})
+
+	b.Run("names", func(b *testing.B) {
+		j, err := OpenJournal(filepath.Join(b.TempDir(), "j"))
+		if err != nil {
+			b.Fatal(err)
+		}
+		defer func() { _ = j.Close() }()
+
+		id, err := j.EnsureNodePath("/xattr_list", &GraphNode{Kind: NodeFile, Mode: 0o644}, false)
+		if err != nil {
+			b.Fatal(err)
+		}
+		for i := range 24 {
+			if err := j.SetXAttr(id, fmt.Sprintf("user.db_%02d", i), []byte("val")); err != nil {
+				b.Fatal(err)
+			}
+		}
+		if err := j.Sync(); err != nil {
+			b.Fatal(err)
+		}
+		for i := range 6 {
+			if err := j.SetXAttr(id, fmt.Sprintf("user.ov_%02d", i), []byte("val")); err != nil {
+				b.Fatal(err)
+			}
+		}
+
+		b.ReportAllocs()
+		b.ResetTimer()
+		for b.Loop() {
+			names, err := j.ListXAttrs(id)
+			if err != nil || len(names) != 30 {
+				b.Fatalf("ListXAttrs = %d, %v", len(names), err)
+			}
+		}
+	})
+
+	b.Run("full", func(b *testing.B) {
+		j, err := OpenJournal(filepath.Join(b.TempDir(), "j"))
+		if err != nil {
+			b.Fatal(err)
+		}
+		defer func() { _ = j.Close() }()
+
+		id, err := j.EnsureNodePath("/xattr_list", &GraphNode{Kind: NodeFile, Mode: 0o644}, false)
+		if err != nil {
+			b.Fatal(err)
+		}
+		for i := range 24 {
+			if err := j.SetXAttr(id, fmt.Sprintf("user.db_%02d", i), []byte("val")); err != nil {
+				b.Fatal(err)
+			}
+		}
+		if err := j.Sync(); err != nil {
+			b.Fatal(err)
+		}
+		for i := range 6 {
+			if err := j.SetXAttr(id, fmt.Sprintf("user.ov_%02d", i), []byte("val")); err != nil {
+				b.Fatal(err)
+			}
+		}
+
+		b.ReportAllocs()
+		b.ResetTimer()
+		for b.Loop() {
+			attrs, err := j.XAttrsForNode(id)
+			if err != nil || len(attrs) != 30 {
+				b.Fatalf("XAttrsForNode = %d, %v", len(attrs), err)
+			}
+		}
+	})
+}
+
+func BenchmarkJournalListWhiteouts(b *testing.B) {
+	b.Run("small", func(b *testing.B) {
+		j, err := OpenJournal(filepath.Join(b.TempDir(), "j"))
+		if err != nil {
+			b.Fatal(err)
+		}
+		defer func() { _ = j.Close() }()
+
+		parentID, err := j.EnsureNodePath("/wo_small", &GraphNode{Kind: NodeDir, Mode: 0o755}, false)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if err := j.AddWhiteout(parentID, "gone_00"); err != nil {
+			b.Fatal(err)
+		}
+		if err := j.Sync(); err != nil {
+			b.Fatal(err)
+		}
+		if err := j.AddWhiteout(parentID, "ov_gone_00"); err != nil {
+			b.Fatal(err)
+		}
+
+		b.ReportAllocs()
+		b.ResetTimer()
+		for b.Loop() {
+			wo, err := j.ListWhiteouts(parentID)
+			if err != nil || len(wo) != 2 {
+				b.Fatalf("ListWhiteouts = %d, %v", len(wo), err)
+			}
+		}
+	})
+
+	b.Run("medium", func(b *testing.B) {
+		j, err := OpenJournal(filepath.Join(b.TempDir(), "j"))
+		if err != nil {
+			b.Fatal(err)
+		}
+		defer func() { _ = j.Close() }()
+
+		parentID, err := j.EnsureNodePath("/wo_dir", &GraphNode{Kind: NodeDir, Mode: 0o755}, false)
+		if err != nil {
+			b.Fatal(err)
+		}
+		for i := range 32 {
+			if err := j.AddWhiteout(parentID, fmt.Sprintf("gone_%02d", i)); err != nil {
+				b.Fatal(err)
+			}
+		}
+		if err := j.Sync(); err != nil {
+			b.Fatal(err)
+		}
+		for i := range 4 {
+			if err := j.AddWhiteout(parentID, fmt.Sprintf("ov_gone_%02d", i)); err != nil {
+				b.Fatal(err)
+			}
+		}
+
+		b.ReportAllocs()
+		b.ResetTimer()
+		for b.Loop() {
+			wo, err := j.ListWhiteouts(parentID)
+			if err != nil || len(wo) != 36 {
+				b.Fatalf("ListWhiteouts = %d, %v", len(wo), err)
+			}
+		}
+	})
+}
+
+func assertOverlayPopulated(t *testing.T, j *Journal) {
+	t.Helper()
+	j.mu.RLock()
+	n := len(j.overlay)
+	j.mu.RUnlock()
+	if n == 0 {
+		t.Fatal("precondition failed: journal overlay was drained before scan")
+	}
+}
+
+func TestJournalScanPrefixOverlayPromotionAndOverride(t *testing.T) {
+	j, cleanup := testJournal(t)
+	defer cleanup()
+
+	id, err := j.EnsureNodePath("/xattr_promo", &GraphNode{Kind: NodeFile, Mode: 0o644}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 12 {
+		if err := j.SetXAttr(id, fmt.Sprintf("user.k%02d", i), []byte("old")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := j.Sync(); err != nil {
+		t.Fatal(err)
+	}
+
+	for i := range 10 {
+		if err := j.RemoveXAttr(id, fmt.Sprintf("user.k%02d", i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := j.SetXAttr(id, "user.k10", []byte("updated")); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 10 {
+		if err := j.SetXAttr(id, fmt.Sprintf("user.new%02d", i), []byte("added")); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	assertOverlayPopulated(t, j)
+
+	attrs, err := j.XAttrsForNode(id)
+	if err != nil {
+		t.Fatalf("XAttrsForNode: %v", err)
+	}
+	if len(attrs) != 12 {
+		t.Fatalf("XAttrsForNode returned %d slice items, want 12", len(attrs))
+	}
+	got := make(map[string]string, len(attrs))
+	for _, a := range attrs {
+		got[string(a.Name())] = string(a.Value())
+	}
+	if len(got) != 12 {
+		t.Fatalf("XAttrsForNode returned %d entries, want 12: %v", len(got), got)
+	}
+	if got["user.k10"] != "updated" {
+		t.Fatalf("user.k10 = %q, want %q", got["user.k10"], "updated")
+	}
+	if got["user.k11"] != "old" {
+		t.Fatalf("user.k11 = %q, want %q", got["user.k11"], "old")
+	}
+	if _, deleted := got["user.k00"]; deleted {
+		t.Fatal("user.k00 was deleted in overlay but still returned")
+	}
+}
+
+func TestJournalListEdgesAndWhiteoutsSmallOverlayOverrideAndDelete(t *testing.T) {
+	j, cleanup := testJournal(t)
+	defer cleanup()
+
+	parentID, err := j.EnsureNodePath("/small_ov", &GraphNode{Kind: NodeDir, Mode: 0o755}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	idA, err := j.CreateNodeEdgeAndWhiteout(parentID, "a", &GraphNode{Kind: NodeFile, Mode: 0o644}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	idB, err := j.CreateNodeEdgeAndWhiteout(parentID, "b", &GraphNode{Kind: NodeFile, Mode: 0o644}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	idC, err := j.CreateNodeEdgeAndWhiteout(parentID, "c", &GraphNode{Kind: NodeFile, Mode: 0o644}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := j.AddWhiteout(parentID, "w1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.AddWhiteout(parentID, "w2"); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.Sync(); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := j.DeleteEdgeAndNode(parentID, "a", idA, false); err != nil {
+		t.Fatal(err)
+	}
+	idBNew, err := j.CreateNodeEdgeAndWhiteout(parentID, "b", &GraphNode{Kind: NodeFile, Mode: 0o644}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	idD, err := j.CreateNodeEdgeAndWhiteout(parentID, "d", &GraphNode{Kind: NodeFile, Mode: 0o644}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := j.AddWhiteout(parentID, "w3"); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.MoveEdgeAndWhiteout(parentID, "d", parentID, "w1", 0, false, false); err != nil {
+		t.Fatal(err)
+	}
+
+	assertOverlayPopulated(t, j)
+
+	edges, err := j.ListEdges(parentID)
+	if err != nil {
+		t.Fatalf("ListEdges: %v", err)
+	}
+	wantEdges := []GraphEdge{
+		{ParentID: parentID, Name: "b", ChildID: idBNew},
+		{ParentID: parentID, Name: "c", ChildID: idC},
+		{ParentID: parentID, Name: "w1", ChildID: idD},
+	}
+	if len(edges) != len(wantEdges) {
+		t.Fatalf("ListEdges returned %d entries (%+v), want %d (%+v)", len(edges), edges, len(wantEdges), wantEdges)
+	}
+	for i, want := range wantEdges {
+		if edges[i] != want {
+			t.Fatalf("edges[%d] = %+v, want %+v (old b=%d)", i, edges[i], want, idB)
+		}
+	}
+
+	whiteouts, err := j.ListWhiteouts(parentID)
+	if err != nil {
+		t.Fatalf("ListWhiteouts: %v", err)
+	}
+	gotWO := make(map[string]int, len(whiteouts))
+	for _, w := range whiteouts {
+		gotWO[w]++
+	}
+	if len(whiteouts) != 2 || gotWO["w2"] != 1 || gotWO["w3"] != 1 {
+		t.Fatalf("ListWhiteouts = %v, want [w2 w3]", whiteouts)
+	}
+}
+
+func TestJournalXAttrOverlayOverrideAndDelete(t *testing.T) {
+	j, cleanup := testJournal(t)
+	defer cleanup()
+
+	id1, err := j.EnsureNodePath("/all_ov_1", &GraphNode{Kind: NodeFile, Mode: 0o644}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id2, err := j.EnsureNodePath("/all_ov_2", &GraphNode{Kind: NodeFile, Mode: 0o644}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := j.SetXAttr(id1, "user.keep", []byte("db-keep")); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.SetXAttr(id1, "user.upd", []byte("db-old")); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.SetXAttr(id1, "user.del", []byte("db-del")); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.SetXAttr(id2, "user.other", []byte("db-other")); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.Sync(); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := j.SetXAttr(id1, "user.upd", []byte("ov-new")); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.RemoveXAttr(id1, "user.del"); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.SetXAttr(id2, "user.added", []byte("ov-added")); err != nil {
+		t.Fatal(err)
+	}
+
+	assertOverlayPopulated(t, j)
+
+	checks := []struct {
+		id   int64
+		name string
+		want string
+	}{
+		{id1, "user.keep", "db-keep"},
+		{id1, "user.upd", "ov-new"},
+		{id2, "user.other", "db-other"},
+		{id2, "user.added", "ov-added"},
+	}
+	for _, tc := range checks {
+		got, err := j.GetXAttr(tc.id, tc.name)
+		if err != nil {
+			t.Fatalf("GetXAttr(%d, %q): %v", tc.id, tc.name, err)
+		}
+		if string(got) != tc.want {
+			t.Fatalf("GetXAttr(%d, %q) = %q, want %q", tc.id, tc.name, got, tc.want)
+		}
+	}
+	deleted, err := j.GetXAttr(id1, "user.del")
+	if err != nil {
+		t.Fatalf("GetXAttr(%d, user.del): %v", id1, err)
+	}
+	if deleted != nil {
+		t.Fatalf("user.del was removed in overlay but GetXAttr returned %q", deleted)
 	}
 }

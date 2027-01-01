@@ -73,7 +73,7 @@ func TestKernelNFSOutpostRepro(t *testing.T) {
 	}
 
 	inst := reproServe(t, port)
-	defer inst.Stop()
+	defer func() { _ = inst.Stop() }()
 
 	if err := inst.Attach(Attachment{Name: "share-b", FS: pxarmount.NewNFSFilesystem(stackB.Raw, true)}); err != nil {
 		t.Fatal(err)
@@ -101,14 +101,14 @@ func TestKernelNFSOutpostRepro(t *testing.T) {
 	addr := net.JoinHostPort("127.0.0.1", port)
 
 	reproMount(t, addr, "share-a", mntA)
-	defer exec.Command("umount", mntA).Run()
+	defer func() { _ = exec.CommandContext(t.Context(), "umount", mntA).Run() }()
 	reproMount(t, addr, "share-b", mntB)
-	defer exec.Command("umount", mntB).Run()
+	defer func() { _ = exec.CommandContext(t.Context(), "umount", mntB).Run() }()
 
 	for _, c := range []struct{ name, dir string }{
 		{"client A", mntA}, {"client B", mntB},
 	} {
-		out, err := exec.Command("ls", "-la", c.dir).CombinedOutput()
+		out, err := exec.CommandContext(t.Context(), "ls", "-la", c.dir).CombinedOutput()
 		fmt.Printf("--- %s (%s) ---\n%s err=%v\n", c.name, c.dir, out, err)
 	}
 
@@ -286,9 +286,9 @@ func reproMount(t *testing.T, addr, share, mnt string) {
 	t.Helper()
 	_, port, _ := net.SplitHostPort(addr)
 	opts := "nfsvers=3,proto=tcp,mountproto=tcp,port=" + port + ",mountport=" + port + ",nolock,noacl,ro,soft,timeo=50,retrans=2"
-	cmd := exec.Command("mount", "-t", "nfs", "-o", opts, addr+":/"+share, mnt)
+	cmd := exec.CommandContext(t.Context(), "mount", "-t", "nfs", "-o", opts, addr+":/"+share, mnt)
 	if os.Getenv("STRACE_MOUNT") != "" {
-		cmd = exec.Command("strace", "-f", "-o", "/work/strace-"+share+".out", "mount", "-t", "nfs", "-o", opts, addr+":/"+share, mnt)
+		cmd = exec.CommandContext(t.Context(), "strace", "-f", "-o", "/work/strace-"+share+".out", "mount", "-t", "nfs", "-o", opts, addr+":/"+share, mnt)
 	}
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("mount %s: %v\n%s", share, err, out)
@@ -297,17 +297,18 @@ func reproMount(t *testing.T, addr, share, mnt string) {
 
 func reproCat(t *testing.T, dir, name string) {
 	t.Helper()
-	out, err := exec.Command("cat", filepath.Join(dir, name)).CombinedOutput()
+	out, err := exec.CommandContext(t.Context(), "cat", filepath.Join(dir, name)).CombinedOutput()
 	fmt.Printf("--- cat %s/%s ---\n%s err=%v\n", dir, name, out, err)
 }
 
 func freeTCPPort(t *testing.T) string {
 	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
+	var lc net.ListenConfig
+	l, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer l.Close()
+	defer func() { _ = l.Close() }()
 	_, port, _ := net.SplitHostPort(l.Addr().String())
 	return port
 }
@@ -315,7 +316,7 @@ func freeTCPPort(t *testing.T) string {
 func reproServe(t *testing.T, port string) *nfsInstance {
 	t.Helper()
 	d := nfsDriver{}
-	inst, err := d.Start(context.Background(), Outpost{
+	inst, err := d.Start(t.Context(), Outpost{
 		Name:       "repro",
 		ListenAddr: net.JoinHostPort("0.0.0.0", port),
 	})
@@ -323,7 +324,11 @@ func reproServe(t *testing.T, port string) *nfsInstance {
 		t.Fatal(err)
 	}
 	time.Sleep(100 * time.Millisecond)
-	return inst.(*nfsInstance)
+	ninst, ok := inst.(*nfsInstance)
+	if !ok {
+		t.Fatalf("unexpected instance type %T", inst)
+	}
+	return ninst
 }
 
 func reproStack(t *testing.T, storeDir, overlay string) *pxarmount.Stack {

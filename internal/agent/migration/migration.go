@@ -48,14 +48,14 @@ func TryMigrate() bool {
 
 	// Test write permission in new directory
 	testFile := filepath.Join(newPath, ".migration_test")
-	if f, err := os.Create(testFile); err != nil {
+	f, err := os.Create(testFile)
+	if err != nil {
 		fmt.Printf("[pbs-plus] migration: cannot write to new directory %s (will use legacy): %v\n",
 			newPath, err)
 		return false
-	} else {
-		_ = f.Close()
-		_ = os.Remove(testFile)
 	}
+	_ = f.Close()
+	_ = os.Remove(testFile)
 
 	backupPath := OldStatePath + ".backup.legacy"
 	if _, err := os.Stat(backupPath); err == nil {

@@ -44,7 +44,7 @@ func build7zReal(tb testing.TB, files int, size int, solid bool) []byte {
 		args = append(args, "-ms=off")
 	}
 	args = append(args, out, src+"/.")
-	if err := exec.Command(bin, args...).Run(); err != nil {
+	if err := exec.CommandContext(tb.Context(), bin, args...).Run(); err != nil {
 		tb.Fatal(err)
 	}
 	data, err := os.ReadFile(out)

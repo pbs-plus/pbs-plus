@@ -31,7 +31,8 @@ func (l *tlsTCPListener) SetDeadline(t time.Time) error { return l.raw.SetDeadli
 // ListenRaw binds a raw TCP listener whose file descriptor can later be duped
 // for graceful reload handoff.
 func ListenRaw(addr string) (*net.TCPListener, error) {
-	ln, err := net.Listen("tcp", addr)
+	var lc net.ListenConfig
+	ln, err := lc.Listen(context.Background(), "tcp", addr)
 	if err != nil {
 		return nil, fmt.Errorf("tcp listen failed: %w", err)
 	}
@@ -52,11 +53,11 @@ func WrapTLSListener(raw *net.TCPListener, tlsConfig *tls.Config) (net.Listener,
 	if tlsConfig == nil {
 		return nil, fmt.Errorf("missing tls config")
 	}
-	arpcTls := tlsConfig.Clone()
-	arpcTls.NextProtos = []string{"pbsarpc"}
+	arpcTLS := tlsConfig.Clone()
+	arpcTLS.NextProtos = []string{"pbsarpc"}
 	return &tlsTCPListener{
 		raw: raw,
-		tls: tls.NewListener(raw, arpcTls),
+		tls: tls.NewListener(raw, arpcTLS),
 	}, nil
 }
 
@@ -92,10 +93,10 @@ func Listen(ctx context.Context, addr string, tlsConfig *tls.Config) (net.Listen
 		return nil, fmt.Errorf("missing tls config")
 	}
 
-	arpcTls := tlsConfig.Clone()
-	arpcTls.NextProtos = []string{"pbsarpc"}
+	arpcTLS := tlsConfig.Clone()
+	arpcTLS.NextProtos = []string{"pbsarpc"}
 
-	listener, err := tls.Listen("tcp", addr, arpcTls)
+	listener, err := tls.Listen("tcp", addr, arpcTLS)
 	if err != nil {
 		return nil, fmt.Errorf("tls listen failed: %w", err)
 	}
@@ -130,7 +131,7 @@ func ServeAccept(acceptCtx, connCtx context.Context, connWg *sync.WaitGroup, age
 		conn, err := listener.Accept()
 		if err != nil {
 			if hasDeadline {
-				if netErr, ok := err.(net.Error); ok && netErr.Timeout() {
+				if netErr, ok := errors.AsType[net.Error](err); ok && netErr.Timeout() {
 					select {
 					case <-acceptCtx.Done():
 						return acceptCtx.Err()
@@ -161,7 +162,7 @@ func ServeAccept(acceptCtx, connCtx context.Context, connWg *sync.WaitGroup, age
 				return
 			}
 
-			if err := tlsConn.Handshake(); err != nil {
+			if err := tlsConn.HandshakeContext(connCtx); err != nil {
 				return
 			}
 

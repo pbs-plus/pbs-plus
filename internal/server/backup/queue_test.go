@@ -29,7 +29,7 @@ func TestPrepareAndCancelQueuedSlotWait(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = cdb.Close() })
 
-	engineDB, err := jobdb.Open(filepath.Join(t.TempDir(), "jobs.db"))
+	engineDB, err := jobdb.Open(t.Context(), filepath.Join(t.TempDir(), "jobs.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,7 +57,7 @@ func TestPrepareAndCancelQueuedSlotWait(t *testing.T) {
 		t.Fatalf("submit: created=%v err=%v", created, err)
 	}
 
-	if err := PrepareQueue(app, job, true); err != nil {
+	if err := PrepareQueue(t.Context(), app, job, true); err != nil {
 		t.Fatal(err)
 	}
 	stored, err := cdb.GetBackup(job.ID)
@@ -68,7 +68,7 @@ func TestPrepareAndCancelQueuedSlotWait(t *testing.T) {
 		t.Fatal("history upid not set at mint")
 	}
 
-	if err := CancelQueued(app, job); err != nil {
+	if err := CancelQueued(t.Context(), app, job); err != nil {
 		t.Fatal(err)
 	}
 	stored, err = cdb.GetBackup(job.ID)
@@ -81,7 +81,7 @@ func TestPrepareAndCancelQueuedSlotWait(t *testing.T) {
 	if stored.History.RetryCount != 0 {
 		t.Fatalf("retry count = %d, want 0", stored.History.RetryCount)
 	}
-	taskFound, err := tasklog.GetTaskByUPID(stored.History.LastRunUpid)
+	taskFound, err := tasklog.GetTaskByUPID(t.Context(), stored.History.LastRunUpid)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,7 +89,71 @@ func TestPrepareAndCancelQueuedSlotWait(t *testing.T) {
 		t.Fatalf("task exit = %q, want operation canceled", taskFound.ExitStatus)
 	}
 
-	if err := CancelQueued(app, job); err != nil {
+	if err := CancelQueued(t.Context(), app, job); err != nil {
 		t.Fatalf("second cancel: %v", err)
+	}
+}
+
+func TestCancelQueuedRecordsWithCanceledContext(t *testing.T) {
+	restoreTask := tasklog.UseTaskDir(t.TempDir())
+	t.Cleanup(restoreTask)
+
+	ctx := t.Context()
+	cdb, err := coredb.Initialize(ctx, filepath.Join(t.TempDir(), "core.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cdb.Close() })
+
+	engineDB, err := jobdb.Open(t.Context(), filepath.Join(t.TempDir(), "jobs.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = engineDB.Close() })
+
+	engine, err := jobs.NewEngine(engineDB, jobs.EngineConfig{Owner: "test", MaxConcurrent: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := engine.Register(jobs.WorkflowBackup, func(*jobs.WorkflowContext) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+
+	job := coredb.Backup{ID: "queue-cancel-ctx", Store: "test-store", Target: coredb.Target{Name: "test-host", Path: "/data", Type: "s3"}}
+	if err := cdb.CreateBackup(nil, job); err != nil {
+		t.Fatal(err)
+	}
+	app := &application.Runtime{Ctx: ctx, CoreDB: cdb, Engine: engine}
+
+	request, err := jobs.NewWorkflowSubmit(jobs.WorkflowBackup, job.ID, "manual", "", jobs.BackupInput{}, []string{"backup:" + job.ID}, 1, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, created, err := engine.Submit(ctx, request); err != nil || !created {
+		t.Fatalf("submit: created=%v err=%v", created, err)
+	}
+
+	if err := PrepareQueue(t.Context(), app, job, true); err != nil {
+		t.Fatal(err)
+	}
+
+	canceledCtx, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := CancelQueued(canceledCtx, app, job); err != nil {
+		t.Fatalf("CancelQueued with canceled context: %v", err)
+	}
+	stored, err := cdb.GetBackup(job.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.History.LastRunStatus != coredb.JobStatusCanceled {
+		t.Fatalf("status = %q, want %q", stored.History.LastRunStatus, coredb.JobStatusCanceled)
+	}
+	taskFound, err := tasklog.GetTaskByUPID(ctx, stored.History.LastRunUpid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if taskFound.ExitStatus != "operation canceled" {
+		t.Fatalf("task exit = %q, want %q", taskFound.ExitStatus, "operation canceled")
 	}
 }

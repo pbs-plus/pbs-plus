@@ -23,12 +23,12 @@ import (
 var (
 	modAdvapi32          = syscall.NewLazyDLL("advapi32.dll")
 	modKernel32          = syscall.NewLazyDLL("kernel32.dll")
-	procSetEntriesInAclW = modAdvapi32.NewProc("SetEntriesInAclW")
+	procSetEntriesInACLW = modAdvapi32.NewProc("SetEntriesInAclW")
 	procSetSecurityInfo  = modAdvapi32.NewProc("SetSecurityInfo")
 	procLocalFree        = modKernel32.NewProc("LocalFree")
 )
 
-type FILE_BASIC_INFO struct {
+type fileBasicInfo struct {
 	CreationTime   windows.Filetime
 	LastAccessTime windows.Filetime
 	LastWriteTime  windows.Filetime
@@ -37,7 +37,11 @@ type FILE_BASIC_INFO struct {
 }
 
 func applyMeta(ctx context.Context, st *restoreState, file *os.File, e pxar.FileInfo) error {
-	defer file.Close()
+	defer func() {
+		if err := file.Close(); err != nil {
+			log.Error(err, "")
+		}
+	}()
 
 	h := windows.Handle(file.Fd())
 	path := file.Name()
@@ -89,7 +93,7 @@ func applyMeta(ctx context.Context, st *restoreState, file *os.File, e pxar.File
 	}
 
 	if hasAttrs {
-		info := FILE_BASIC_INFO{
+		info := fileBasicInfo{
 			CreationTime:   c,
 			LastAccessTime: a,
 			LastWriteTime:  w,
@@ -119,7 +123,13 @@ func applyMeta(ctx context.Context, st *restoreState, file *os.File, e pxar.File
 	return nil
 }
 
-func setBasicInfo(h windows.Handle, info *FILE_BASIC_INFO) error {
+func closeHandle(h windows.Handle) {
+	if err := windows.CloseHandle(h); err != nil {
+		log.Error(err, "")
+	}
+}
+
+func setBasicInfo(h windows.Handle, info *fileBasicInfo) error {
 	return windows.SetFileInformationByHandle(h, windows.FileBasicInfo, (*byte)(unsafe.Pointer(info)), uint32(unsafe.Sizeof(*info)))
 }
 
@@ -145,7 +155,7 @@ func restoreWindowsACLsFromPath(ctx context.Context, st *restoreState, path stri
 		st.reportErr(ctx, "open for acls", path, err)
 		return
 	}
-	defer windows.CloseHandle(h)
+	defer closeHandle(h)
 	restoreWindowsACLsFromHandle(ctx, st, h, path, xattrs)
 }
 
@@ -209,7 +219,7 @@ func applyMetaSymlink(ctx context.Context, st *restoreState, linkPath string, e 
 		st.reportErr(ctx, "open symlink for metadata", linkPath, err)
 		return nil
 	}
-	defer windows.CloseHandle(h)
+	defer closeHandle(h)
 
 	xattrs, lerr := st.client.ListXAttrs(ctx, e.EntryRangeStart, e.EntryRangeEnd)
 	if lerr != nil {
@@ -277,7 +287,7 @@ func writeAlternateDataStreams(ctx context.Context, st *restoreState, name strin
 		if stream == "" || strings.ContainsAny(stream, `<>:"/\|?*`) {
 			continue
 		}
-		st.reportErr(ctx, "write ads "+k, name, os.WriteFile(name+":"+stream, v, 0o666))
+		st.reportErr(ctx, "write ads "+k, name, os.WriteFile(name+":"+stream, v, 0o644))
 	}
 }
 
@@ -340,7 +350,7 @@ func buildDACLFromACEs(winACLs []fswire.WinACL) (acl *windows.ACL, sids []*windo
 	}
 
 	var newACL *windows.ACL
-	ret, _, _ := procSetEntriesInAclW.Call(
+	ret, _, _ := procSetEntriesInACLW.Call(
 		uintptr(len(entries)),
 		uintptr(unsafe.Pointer(&entries[0])),
 		0,

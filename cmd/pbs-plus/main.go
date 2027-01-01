@@ -51,6 +51,12 @@ func (i *arrayFlags) Set(value string) error {
 }
 
 func main() {
+	if code := runMain(); code != 0 {
+		os.Exit(code)
+	}
+}
+
+func runMain() int {
 	appCtx, appCancel := context.WithCancel(context.Background())
 	defer appCancel()
 
@@ -72,16 +78,15 @@ func main() {
 
 	if len(argsWithoutProg) > 0 && argsWithoutProg[0] == "clean-task-logs" {
 		runCleanTaskLogs()
-		return
+		return 0
 	}
 	if len(argsWithoutProg) > 0 && argsWithoutProg[0] == "reload" {
-		runReloadCommand()
-		return
+		return runReloadCommand()
 	}
 
 	if err := crypto.AssertFIPS(); err != nil {
 		log.Error(err, "FIPS assertion failed")
-		os.Exit(1)
+		return 1
 	}
 
 	log.L.Server = true
@@ -93,12 +98,12 @@ func main() {
 	app, err := application.New(appCtx, nil)
 	if err != nil {
 		log.Error(err, "failed to initialize store")
-		return
+		return 0
 	}
 
 	if len(backupsRun) > 0 || len(restoresRun) > 0 {
-		runOneShotJobs(app, backupsRun, restoresRun, extExclusions, *stop, *webRun)
-		return
+		runOneShotJobs(appCtx, app, backupsRun, restoresRun, extExclusions, *stop, *webRun)
+		return 0
 	}
 
 	// Isolate mountrpc Unix socket per daemon PID so an upgrading replacement
@@ -108,15 +113,15 @@ func main() {
 	inherited, err := reload.AdoptFromEnv()
 	if err != nil {
 		log.Error(err, "failed to adopt reload listeners")
-		os.Exit(1)
+		return 1
 	}
 
 	if err := validateEnvironment(); err != nil {
 		log.Error(err, "")
 		if inherited.IsReload() {
-			os.Exit(1)
+			return 1
 		}
-		return
+		return 0
 	}
 
 	hbsHandle, err := web.ModifyPBSHandlebars(
@@ -126,9 +131,9 @@ func main() {
 	if err != nil {
 		log.Error(err, "failed to mount modified proxmox-backup-gui.js")
 		if inherited.IsReload() {
-			os.Exit(1)
+			return 1
 		}
-		return
+		return 0
 	}
 
 	// Bootstrap: cert generation, secret key, token manager, mount cleanup,
@@ -137,9 +142,9 @@ func main() {
 	if err != nil {
 		log.Error(err, "bootstrap failed")
 		if inherited.IsReload() {
-			os.Exit(1)
+			return 1
 		}
-		return
+		return 0
 	}
 
 	// Create and start all HTTP/ARPC servers.
@@ -147,9 +152,9 @@ func main() {
 	if err != nil {
 		log.Error(err, "failed to create server")
 		if inherited.IsReload() {
-			os.Exit(1)
+			return 1
 		}
-		return
+		return 0
 	}
 
 	server.StartAll()
@@ -301,7 +306,7 @@ func main() {
 				log.Error(err, "runtime close error")
 			}
 			log.Info("shutdown complete")
-			return
+			return 0
 
 		case newPID := <-drainCh:
 			<-controlDone
@@ -335,7 +340,7 @@ func main() {
 				log.Error(err, "runtime close error during drain exit")
 			}
 			log.Info("drain shutdown complete")
-			return
+			return 0
 		}
 	}
 }
@@ -352,15 +357,16 @@ func waitMountExit(done <-chan struct{}) {
 	}
 }
 
-func runReloadCommand() {
+func runReloadCommand() int {
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	newPID, err := reload.RequestReload(ctx, conf.ReloadSocketPath)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "reload failed: %v\n", err)
-		os.Exit(1)
+		return 1
 	}
 	fmt.Printf("reloaded pbs-plus (new pid: %d)\n", newPID)
+	return 0
 }
 
 func validateEnvironment() error {
@@ -383,8 +389,11 @@ func validateEnvironment() error {
 	return nil
 }
 
-func runOneShotJobs(app *application.Runtime, backupsRun, restoresRun, extExclusions []string, stop, webRun bool) {
-	conn, err := net.DialTimeout("unix", conf.JobMutateSocketPath, 5*time.Minute)
+const jobMutateDialTimeout = 5 * time.Minute
+
+func runOneShotJobs(ctx context.Context, app *application.Runtime, backupsRun, restoresRun, extExclusions []string, stop, webRun bool) {
+	dialer := &net.Dialer{Timeout: jobMutateDialTimeout}
+	conn, err := dialer.DialContext(ctx, "unix", conf.JobMutateSocketPath)
 	if err != nil {
 		log.Error(err, "", "restores", restoresRun, "backups", backupsRun)
 

@@ -36,7 +36,7 @@ func (z *ZFSSnapshotHandler) CreateSnapshot(jobID string, sourcePath string) (Sn
 }
 
 func (z *ZFSSnapshotHandler) DeleteSnapshot(snapshot Snapshot) error {
-	cmd := exec.Command("zfs", "destroy", snapshot.Path)
+	cmd := exec.CommandContext(context.Background(), "zfs", "destroy", snapshot.Path)
 	if output, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("failed to delete ZFS snapshot: %s, %w", string(output), err)
 	}
@@ -48,7 +48,7 @@ func (z *ZFSSnapshotHandler) IsSupported(sourcePath string) bool {
 		return false
 	}
 
-	cmd := exec.Command("zfs", "list", "-H", "-o", "name", sourcePath)
+	cmd := exec.CommandContext(context.Background(), "zfs", "list", "-H", "-o", "name", sourcePath)
 	output, err := cmd.Output()
 	if err != nil {
 		return false

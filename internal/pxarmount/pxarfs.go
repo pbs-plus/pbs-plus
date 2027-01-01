@@ -289,7 +289,7 @@ func (fs *PxarFS) readEntryForNode(n *node) (*upstreampxar.Entry, error) {
 // Returns atimeNs and mtimeNs in Unix nanoseconds. Malformed/absent xattrs
 // fall back to Stat.Mtime, exactly like parseXattrUnixSecs on the restore side.
 func resolvePxarTimes(entry *upstreampxar.Entry) (atimeNs, mtimeNs int64) {
-	mtimeNs = int64(entry.Metadata.Stat.Mtime.Secs)*1_000_000_000 + int64(entry.Metadata.Stat.Mtime.Nanos)
+	mtimeNs = entry.Metadata.Stat.Mtime.Secs*1_000_000_000 + int64(entry.Metadata.Stat.Mtime.Nanos)
 	atimeNs = mtimeNs
 	for _, xa := range entry.Metadata.XAttrs {
 		name := xa.Name()
@@ -544,7 +544,7 @@ func (fs *PxarFS) readFileContent(ino uint64, off, size int64, dest []byte) (fus
 	}
 
 	nr, err := fs.readFileAt(&n, off, dest[:size])
-	if err != nil && err != io.EOF {
+	if err != nil && !errors.Is(err, io.EOF) {
 		return nil, fuse.EIO
 	}
 	if nr == 0 {
@@ -652,7 +652,7 @@ func (fs *PxarFS) evictStaleLocked() {
 	}
 }
 
-func (fs *PxarFS) RegisterSlimNode(e *dirEntrySlim, parent uint64) *node {
+func (fs *PxarFS) preregisterSlimNodePtr(e *dirEntrySlim, parent uint64) *node {
 	n := fs.preregisterSlimNode(e, parent)
 	return &n
 }
@@ -671,7 +671,7 @@ func (fs *PxarFS) getParentInfo(ino uint64) (parentIno uint64, parentMode uint32
 	return
 }
 
-func (fs *PxarFS) GetNode(ino uint64) *node {
+func (fs *PxarFS) getNode(ino uint64) *node {
 	fs.mu.RLock()
 	n, ok := fs.nodes[ino]
 	fs.mu.RUnlock()
@@ -694,11 +694,7 @@ func (fs *PxarFS) GetPxarEntry(ino uint64) (*upstreampxar.Entry, error) {
 	return fs.readEntryForNode(&n)
 }
 
-func (fs *PxarFS) ReadDirRaw(ino uint64) ([]dirEntrySlim, error) {
-	return fs.readDirRaw(ino)
-}
-
-func (fs *PxarFS) ReadDirFull(ino uint64, entryCache map[uint64]*upstreampxar.Entry) ([]dirEntrySlim, error) {
+func (fs *PxarFS) readDirFull(ino uint64, entryCache map[uint64]*upstreampxar.Entry) ([]dirEntrySlim, error) {
 	fs.readerMu.RLock()
 	defer fs.readerMu.RUnlock()
 

@@ -15,7 +15,7 @@ func BenchmarkReadBufPoolFixed(b *testing.B) {
 	}
 	b.ReportAllocs()
 	for b.Loop() {
-		bp := pool.Get().(*[]byte)
+		bp, _ := pool.Get().(*[]byte)
 		buf := *bp
 		if len(buf) < 2*poolBufSize {
 			pool.Put(bp)
@@ -33,7 +33,7 @@ func BenchmarkReadBufPoolLeak(b *testing.B) {
 	}
 	b.ReportAllocs()
 	for b.Loop() {
-		bp := pool.Get().(*[]byte)
+		bp, _ := pool.Get().(*[]byte)
 		buf := *bp
 		if len(buf) < 2*poolBufSize {
 			buf = make([]byte, 2*poolBufSize)

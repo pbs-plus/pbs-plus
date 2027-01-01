@@ -34,7 +34,7 @@ func ListUsers(ctx context.Context, target coredb.Target, password string) ([]st
 		return nil, errors.New("target is not a Dovecot target")
 	}
 	if target.DovecotAPIPort < 1 || target.DovecotAPIPort > 65535 {
-		return nil, errors.New("Dovecot target has no doveadm HTTP API port; server-scope backups need one")
+		return nil, errors.New("dovecot target has no doveadm HTTP API port; server-scope backups need one")
 	}
 	if _, err := passwordSetting(password); err != nil {
 		return nil, err
@@ -87,7 +87,7 @@ func apiTLSConfig(target coredb.Target) (*tls.Config, error) {
 	}
 	pool := x509.NewCertPool()
 	if !pool.AppendCertsFromPEM(pem) {
-		return nil, errors.New("Dovecot target CA certificate contains no usable certificate")
+		return nil, errors.New("dovecot target CA certificate contains no usable certificate")
 	}
 	config.RootCAs = pool
 	return config, nil

@@ -71,7 +71,7 @@ func StartMemcachedOnUnixSocket(ctx context.Context, cfg MemcachedConfig) (stop 
 	}
 
 	if _, statErr := os.Stat(cfg.SocketPath); statErr == nil {
-		if socketIsLive(cfg.SocketPath) {
+		if socketIsLive(ctx, cfg.SocketPath) {
 			return nil, fmt.Errorf("socket %s already serving a live memcached", cfg.SocketPath)
 		}
 		if err := os.Remove(cfg.SocketPath); err != nil && !os.IsNotExist(err) {
@@ -135,9 +135,7 @@ func StartMemcachedOnUnixSocket(ctx context.Context, cfg MemcachedConfig) (stop 
 	readyCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	if err := waitForUnixSocket(readyCtx, cfg.SocketPath); err != nil {
-		if err := terminateProcessGroup(cmd.Process); err != nil {
-			log.Error(err, "failed to stop memcached that never became ready", "socket", cfg.SocketPath)
-		}
+		terminateProcessGroup(cmd.Process)
 		if err := cmd.Wait(); err != nil {
 			log.Error(err, "memcached that never became ready exited with an error", "socket", cfg.SocketPath)
 		}
@@ -150,9 +148,7 @@ func StartMemcachedOnUnixSocket(ctx context.Context, cfg MemcachedConfig) (stop 
 	var stopOnce sync.Once
 	stopFn := func() error {
 		stopOnce.Do(func() {
-			if err := terminateProcessGroup(cmd.Process); err != nil {
-				log.Error(err, "failed to stop memcached", "socket", cfg.SocketPath)
-			}
+			terminateProcessGroup(cmd.Process)
 			var exitErr *exec.ExitError
 			if err := cmd.Wait(); err != nil && !errors.As(err, &exitErr) {
 				log.Error(err, "failed to reap memcached", "socket", cfg.SocketPath)
@@ -184,8 +180,9 @@ func NextMemcachedInstance() uint64 {
 }
 
 // socketIsLive reports whether something still accepts on path.
-func socketIsLive(path string) bool {
-	conn, err := net.DialTimeout("unix", path, time.Second)
+func socketIsLive(ctx context.Context, path string) bool {
+	d := net.Dialer{Timeout: time.Second}
+	conn, err := d.DialContext(context.WithoutCancel(ctx), "unix", path)
 	if err != nil {
 		return false
 	}
@@ -198,7 +195,7 @@ func socketIsLive(path string) bool {
 // ReapStaleMemcachedSockets removes socket files left behind by instances that
 // died without running their stop function, so the directory does not grow
 // without bound across restarts.
-func ReapStaleMemcachedSockets() {
+func ReapStaleMemcachedSockets(ctx context.Context) {
 	KillOrphanedMemcached("/proc", conf.MemcachedSocketPath)
 	entries, err := os.ReadDir(conf.MemcachedSocketPath)
 	if err != nil {
@@ -212,7 +209,7 @@ func ReapStaleMemcachedSockets() {
 			continue
 		}
 		path := filepath.Join(conf.MemcachedSocketPath, entry.Name())
-		if socketIsLive(path) {
+		if socketIsLive(ctx, path) {
 			continue
 		}
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
@@ -308,9 +305,9 @@ func waitForUnixSocket(ctx context.Context, path string) error {
 	}
 }
 
-func terminateProcessGroup(p *os.Process) error {
+func terminateProcessGroup(p *os.Process) {
 	if p == nil {
-		return nil
+		return
 	}
 	pgid, err := syscall.Getpgid(p.Pid)
 	if err == nil {
@@ -321,7 +318,7 @@ func terminateProcessGroup(p *os.Process) error {
 		if err := syscall.Kill(-pgid, syscall.SIGKILL); err != nil {
 			log.Error(err, "failed to signal the process group", "pgid", pgid, "signal", "SIGKILL")
 		}
-		return nil
+		return
 	}
 	if err := p.Signal(syscall.SIGTERM); err != nil {
 		log.Error(err, "failed to signal the process", "pid", p.Pid, "signal", "SIGTERM")
@@ -330,7 +327,6 @@ func terminateProcessGroup(p *os.Process) error {
 	if err := p.Kill(); err != nil {
 		log.Error(err, "failed to kill the process", "pid", p.Pid)
 	}
-	return nil
 }
 
 const memcachedKeyLimit = 240

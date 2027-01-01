@@ -63,7 +63,7 @@ func TestAuthHeaderPropagation(t *testing.T) {
 		})
 	}
 
-	req := httptest.NewRequest(http.MethodPost, "/test", nil)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/test", nil)
 	rec := httptest.NewRecorder()
 	middleware(handler).ServeHTTP(rec, req)
 
@@ -85,7 +85,7 @@ func TestHandlerRejectsHostnameMismatch(t *testing.T) {
 	})
 
 	// Mismatch
-	req := httptest.NewRequest(http.MethodPost, "/test", nil)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/test", nil)
 	req.Header.Set("X-PBS-Authenticated-Agent", "agent-a")
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
@@ -94,7 +94,7 @@ func TestHandlerRejectsHostnameMismatch(t *testing.T) {
 	}
 
 	// Match
-	req2 := httptest.NewRequest(http.MethodPost, "/test", nil)
+	req2 := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/test", nil)
 	req2.Header.Set("X-PBS-Authenticated-Agent", "agent-b")
 	rec2 := httptest.NewRecorder()
 	handler.ServeHTTP(rec2, req2)
@@ -103,7 +103,7 @@ func TestHandlerRejectsHostnameMismatch(t *testing.T) {
 	}
 
 	// No auth header (passes through  -  only validate if set)
-	req3 := httptest.NewRequest(http.MethodPost, "/test", nil)
+	req3 := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/test", nil)
 	rec3 := httptest.NewRecorder()
 	handler.ServeHTTP(rec3, req3)
 	if rec3.Code != http.StatusOK {

@@ -1,37 +1,27 @@
 package cli
 
 import (
-	"bufio"
 	"context"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"net/http"
 	"os"
 	"os/exec"
-	"os/signal"
-
-	"github.com/pbs-plus/pbs-plus/internal/agent/allowedroots"
-	"path/filepath"
 	"runtime/debug"
 	"strconv"
-	"strings"
 	"sync"
-	"syscall"
 	"time"
 
-	"github.com/containers/winquit/pkg/winquit"
 	"github.com/pbs-plus/pbs-plus/internal/agent"
-	"github.com/pbs-plus/pbs-plus/internal/agent/registry"
+	"github.com/pbs-plus/pbs-plus/internal/agent/allowedroots"
 	"github.com/pbs-plus/pbs-plus/internal/arpc"
-	"github.com/pbs-plus/pbs-plus/internal/conf"
-	"github.com/pbs-plus/pbs-plus/internal/crypto"
 	"github.com/pbs-plus/pbs-plus/internal/log"
 	"github.com/pbs-plus/pbs-plus/internal/pxar"
 	"github.com/pbs-plus/pbs-plus/internal/safemap"
-
 	"github.com/pbs-plus/pbs-plus/internal/validate"
 )
+
+const restoreDrainTimeout = 5 * time.Second
 
 var (
 	activeRestoreSessions *safemap.Map[string, *restoreSession]
@@ -81,7 +71,7 @@ func cmdRestore(restoreID *string, srcPath *string, destPath *string, restoreMod
 		os.Exit(1)
 	}
 
-	if err := validate.ValidateJobId(*restoreID); err != nil {
+	if err := validate.ValidateJobID(*restoreID); err != nil {
 		log.Error(err, "restore: restore id validation failed")
 		os.Exit(1)
 	}
@@ -106,32 +96,16 @@ func cmdRestore(restoreID *string, srcPath *string, destPath *string, restoreMod
 		mode = pxar.RestoreModeNormal
 	}
 
-	serverUrl, err := registry.GetEntry(registry.CONFIG, "ServerURL", false)
+	address, tlsConfig, err := loadARPCConfig(cmdModeRestore)
 	if err != nil {
-		log.Error(err, "CmdRestore: GetEntry ServerURL failed")
+		log.Error(err, "CmdRestore: config load failed")
 		os.Exit(1)
 	}
-	uri, err := agent.ParseURI(serverUrl.Value)
-	if err != nil {
-		log.Error(err, "CmdRestore: url.Parse failed")
-		os.Exit(1)
-	}
-	tlsConfig, err := agent.GetTLSConfig()
-	if err != nil {
-		log.Error(err, "CmdRestore: GetTLSConfig failed")
-		os.Exit(1)
-	}
-
-	address := fmt.Sprintf("%s%s", strings.TrimSuffix(uri.Hostname(), ":"), conf.ARPCServerPort)
 	headers := http.Header{}
 	headers.Add("X-PBS-Plus-RestoreID", *restoreID)
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := signalContext(cmdModeRestore)
 	defer cancel()
-
-	done := make(chan os.Signal, 1)
-	signal.Notify(done, syscall.SIGINT, syscall.SIGTERM)
-	winquit.SimulateSigTermOnQuit(done)
 
 	var wg sync.WaitGroup
 	var restoreInitiatedOnce sync.Once
@@ -189,31 +163,22 @@ func cmdRestore(restoreID *string, srcPath *string, destPath *string, restoreMod
 		cancel()
 	})
 
-	go func() {
-		sig := <-done
-		log.Info(fmt.Sprintf("restore: received signal %v", sig))
-		cancel()
-	}()
-
 	wg.Wait()
 
-	// Wait for restore goroutine to complete logging before exiting
 	select {
 	case <-restoreDone:
-		// Restore completed (success or failure), logs should be flushed
-	case <-time.After(5 * time.Second):
+	case <-time.After(restoreDrainTimeout):
 	}
 
 	if session, ok := activeRestoreSessions.Get(*restoreID); ok {
 		session.Close()
 	}
 	log.Info("restore: finished")
-	os.Exit(0)
 }
 
 func ExecRestore(id, srcPath, destPath string, mode int) (*exec.Cmd, error) {
 	log.Info("restore: exec begin")
-	if err := validate.ValidateJobId(id); err != nil {
+	if err := validate.ValidateJobID(id); err != nil {
 		log.Error(err, "restore: restore id validation failed")
 		return nil, fmt.Errorf("invalid restoreID: %w", err)
 	}
@@ -228,96 +193,27 @@ func ExecRestore(id, srcPath, destPath string, mode int) (*exec.Cmd, error) {
 		return nil, fmt.Errorf("invalid destPath: %w", err)
 	}
 
-	execCmd, err := os.Executable()
+	child, err := forkChild(
+		cmdModeRestore,
+		id,
+		"--restoreMode="+strconv.Itoa(mode),
+		"--srcPath="+srcPath,
+		"--destPath="+destPath,
+	)
 	if err != nil {
-		log.Error(err, "ExecRestore: os.Executable failed")
+		log.Error(err, "ExecRestore: forkChild failed")
 		return nil, err
 	}
 
-	tokenBytes, err := crypto.SecureRandomBytes(32)
-	if err != nil {
-		return nil, err
-	}
-	token := base64.StdEncoding.EncodeToString(tokenBytes)
+	startChildLogRelay(cmdModeRestore, child.stdout, child.stderr, nil)
+	log.Info("restore: returning to parent", "pid", child.cmd.Process.Pid)
 
-	tokenFile := filepath.Join(os.TempDir(), fmt.Sprintf(".pbs-plus-token-restore-%s", id))
-	if err := os.WriteFile(tokenFile, []byte(token), 0600); err != nil {
-		return nil, err
-	}
-
-	defer func() {
-		time.Sleep(5 * time.Second)
-		if err := os.Remove(tokenFile); err != nil && !os.IsNotExist(err) {
-			log.Error(err, "")
-		}
-	}()
-
-	args := []string{
-		"--cmdMode=restore",
-		"--restoreMode=" + strconv.Itoa(mode),
-		"--id=" + id,
-		"--srcPath=" + srcPath,
-		"--destPath=" + destPath,
-		"--token=" + token,
-	}
-
-	cmd := exec.Command(execCmd, args...)
-	setProcAttributes(cmd)
-
-	cmd.Env = os.Environ()
-
-	stdoutPipe, err := cmd.StdoutPipe()
-	if err != nil {
-		log.Error(err, "ExecRestore: StdoutPipe failed")
-		return nil, err
-	}
-
-	stderrPipe, err := cmd.StderrPipe()
-	if err != nil {
-		log.Error(err, "ExecRestore: StderrPipe failed")
-		return nil, err
-	}
-
-	if err := cmd.Start(); err != nil {
-		log.Error(err, "ExecRestore: cmd.Start failed")
-		return nil, err
-	}
-	log.Info("restore: child process started",
-
-		"args", strings.Join(args, " "), "pid", cmd.Process.Pid)
-
-	errScanner := bufio.NewScanner(stderrPipe)
-	scanner := bufio.NewScanner(stdoutPipe)
-
-	go func() {
-		for scanner.Scan() {
-			line := scanner.Text()
-			log.Info(line, "forked", true)
-
-		}
-		if err := scanner.Err(); err != nil {
-			log.Warn("execRestore: stdout scanner error", "error", err.Error())
-		}
-	}()
-
-	go func() {
-		for errScanner.Scan() {
-			log.Error(errors.New(errScanner.Text()), "", "forked", true)
-
-		}
-		if err := errScanner.Err(); err != nil {
-			log.Warn("execRestore: stderr scanner error", "error", err.Error())
-		}
-	}()
-	log.Info("restore: returning to parent",
-		"pid", cmd.Process.Pid)
-
-	return cmd, nil
+	return child.cmd, nil
 }
 
 func Restore(rpcSess *arpc.StreamPipe, restoreID, source, dest string, mode pxar.RestoreMode) error {
 	log.Info("restore: begin")
-	if err := validate.ValidateJobId(restoreID); err != nil {
+	if err := validate.ValidateJobID(restoreID); err != nil {
 		log.Error(err, "restore: restore id validation failed")
 		return fmt.Errorf("invalid restoreID: %w", err)
 	}

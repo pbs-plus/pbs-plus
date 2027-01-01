@@ -1,14 +1,26 @@
 package cli
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"net"
 	"net/http"
+	"net/http/pprof"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/pbs-plus/pbs-plus/internal/log"
+)
+
+const pprofReadHeaderTimeout = 10 * time.Second
+
+var (
+	runBackup  = cmdBackup
+	runRestore = cmdRestore
+	runVerify  = cmdVerify
+	runOutpost = cmdOutpost
 )
 
 func Entry() {
@@ -64,14 +76,22 @@ func Entry() {
 
 			for range maxAttempts {
 				addr := fmt.Sprintf(":%d", port)
-				listener, err := net.Listen("tcp", addr)
+				var lc net.ListenConfig
+				listener, err := lc.Listen(context.Background(), "tcp", addr)
 				if err != nil {
 					port++
 					continue
 				}
 
 				log.Info("pprof server listening", "addr", addr)
-				log.Error(http.Serve(listener, nil), "pprof server stopped")
+				pprofMux := http.NewServeMux()
+				pprofMux.HandleFunc("/debug/pprof/", pprof.Index)
+				pprofMux.HandleFunc("/debug/pprof/cmdline", pprof.Cmdline)
+				pprofMux.HandleFunc("/debug/pprof/profile", pprof.Profile)
+				pprofMux.HandleFunc("/debug/pprof/symbol", pprof.Symbol)
+				pprofMux.HandleFunc("/debug/pprof/trace", pprof.Trace)
+				pprofSrv := &http.Server{Handler: pprofMux, ReadHeaderTimeout: pprofReadHeaderTimeout}
+				log.Error(pprofSrv.Serve(listener), "pprof server stopped")
 				return
 			}
 
@@ -79,14 +99,16 @@ func Entry() {
 		}()
 	}
 
+	var exitCode int
 	switch *cmdMode {
 	case "backup":
-		cmdBackup(sourceMode, readMode, drive, subpath, id)
+		runBackup(sourceMode, readMode, drive, subpath, id)
 	case "restore":
-		cmdRestore(id, srcPath, destPath, restoreMode)
+		runRestore(id, srcPath, destPath, restoreMode)
 	case "verify":
-		cmdVerify(id)
+		runVerify(id)
 	case "outpost":
-		cmdOutpost(id, listenAddr)
+		exitCode = runOutpost(id, listenAddr)
 	}
+	os.Exit(exitCode)
 }

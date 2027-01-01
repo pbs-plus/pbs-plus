@@ -3,6 +3,7 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os/exec"
@@ -19,8 +20,9 @@ type DatastoreInfo struct {
 	Tuning           string `json:"tuning"`
 }
 
-func GetDatastoreInfo(datastoreName string) (DatastoreInfo, error) {
-	cmd := exec.Command(
+func GetDatastoreInfoContext(ctx context.Context, datastoreName string) (DatastoreInfo, error) {
+	cmd := exec.CommandContext(
+		ctx,
 		"proxmox-backup-manager",
 		"datastore", "show",
 		datastoreName,
@@ -37,8 +39,8 @@ func GetDatastoreInfo(datastoreName string) (DatastoreInfo, error) {
 	return info, nil
 }
 
-func EnsureNamespace(datastore, namespace string) error {
-	ds, err := GetDatastoreInfo(datastore)
+func EnsureNamespace(ctx context.Context, datastore, namespace string) error {
+	ds, err := GetDatastoreInfoContext(ctx, datastore)
 	if err != nil {
 		return fmt.Errorf("get datastore info for %q: %w", datastore, err)
 	}

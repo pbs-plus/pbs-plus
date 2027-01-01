@@ -32,7 +32,7 @@ func TestMigrationDeferredLoadLifecycle(t *testing.T) {
 				pending();
 				assert.equal(loads, state === "open" ? 1 : 0);
 			`
-			output, err := exec.Command(node, "-e", script, string(mtfJobEdit.Controller.Methods["onAfterRender"]), state).CombinedOutput()
+			output, err := exec.CommandContext(t.Context(), node, "-e", script, string(mtfJobEdit.Controller.Methods["onAfterRender"]), state).CombinedOutput()
 			if err != nil {
 				t.Fatalf("deferred migration load failed: %v\n%s", err, output)
 			}

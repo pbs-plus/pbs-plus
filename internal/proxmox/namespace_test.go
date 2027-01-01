@@ -1,10 +1,52 @@
+//go:build unix
+
 package proxmox
 
 import (
 	"os"
 	"path/filepath"
+	"slices"
+	"syscall"
 	"testing"
 )
+
+func TestEnsureNamespacePathChownsAndSetsModeOnIntermediateNSAndLeaf(t *testing.T) {
+	base := t.TempDir()
+	oldMask := syscall.Umask(0)
+	t.Cleanup(func() { syscall.Umask(oldMask) })
+
+	var chowned []string
+	origChown := chownBackupUser
+	chownBackupUser = func(path string) error {
+		chowned = append(chowned, path)
+		return nil
+	}
+	t.Cleanup(func() { chownBackupUser = origChown })
+
+	if err := EnsureNamespacePath(base, "a/b"); err != nil {
+		t.Fatalf("EnsureNamespacePath: %v", err)
+	}
+
+	wantDirs := []string{
+		filepath.Join(base, "ns"),
+		filepath.Join(base, "ns", "a"),
+		filepath.Join(base, "ns", "a", "ns"),
+		filepath.Join(base, "ns", "a", "ns", "b"),
+	}
+	if !slices.Equal(chowned, wantDirs) {
+		t.Fatalf("chowned dirs = %v, want %v", chowned, wantDirs)
+	}
+
+	for _, dir := range wantDirs {
+		info, err := os.Stat(dir)
+		if err != nil {
+			t.Fatalf("stat %s: %v", dir, err)
+		}
+		if got := info.Mode().Perm(); got != 0o755 {
+			t.Fatalf("mode(%s) = %04o, want 0755", dir, got)
+		}
+	}
+}
 
 func TestEnsureGroupPathCreatesFullChain(t *testing.T) {
 	base := t.TempDir()

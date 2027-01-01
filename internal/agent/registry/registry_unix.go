@@ -19,15 +19,17 @@ import (
 )
 
 const (
-	registryDir      = "/etc/pbs-plus-agent"
-	registryFilePath = "/etc/pbs-plus-agent/registry.toml"
-	lockFilePath     = "/etc/pbs-plus-agent/registry.lock"
-	keyFile          = "/etc/pbs-plus-agent/.registry.key"
-
+	registryDir            = "/etc/pbs-plus-agent"
+	keyFile                = "/etc/pbs-plus-agent/.registry.key"
 	legacyRegistryBasePath = "/etc/pbs-plus-agent/registry"
 	legacyKeyFile          = "/etc/pbs-plus-agent/registry/.key"
 	valueFileSuffix        = ".value"
 	metaFileName           = ".index.json"
+)
+
+var (
+	registryFilePath = "/etc/pbs-plus-agent/registry.toml"
+	lockFilePath     = "/etc/pbs-plus-agent/registry.lock"
 )
 
 var (
@@ -86,11 +88,11 @@ func GetEntry(path string, key string, isSecret bool) (*RegistryEntry, error) {
 		k := toTomlKey(key)
 		section, ok := reg[p]
 		if !ok {
-			return fmt.Errorf("GetEntry error: path not found")
+			return fmt.Errorf("GetEntry error: path %w", ErrNotFound)
 		}
 		val, ok := section[k]
 		if !ok {
-			return fmt.Errorf("GetEntry error: key not found")
+			return fmt.Errorf("GetEntry error: key %w", ErrNotFound)
 		}
 		if isSecret {
 			decrypted, err := decrypt(val)
@@ -233,46 +235,55 @@ func migrateLegacy() error {
 			return nil
 		}
 		reg := make(fullRegistry)
-		if err := filepath.Walk(legacyRegistryBasePath, func(path string, info os.FileInfo, err error) error {
-			if err != nil || info.IsDir() {
-				return nil
-			}
-			if strings.HasSuffix(info.Name(), ".json") && info.Name() != metaFileName {
-				p := strings.TrimSuffix(info.Name(), ".json")
-				b, err := os.ReadFile(path)
-				if err != nil {
-					log.Error(err, "")
+		if legacyRoot, rootErr := os.OpenRoot(legacyRegistryBasePath); rootErr != nil {
+			log.Error(rootErr, "")
+		} else {
+			defer func() { _ = legacyRoot.Close() }()
+			if err := filepath.Walk(legacyRegistryBasePath, func(path string, info os.FileInfo, err error) error {
+				if err != nil || info.IsDir() {
+					return nil //nolint:nilerr
 				}
-				var ld legacyData
-				if err := json.Unmarshal(b, &ld); err == nil {
-					pathKey := lcPath(p)
+				relPath, relErr := filepath.Rel(legacyRegistryBasePath, path)
+				if relErr != nil {
+					log.Error(relErr, "")
+				}
+				if relErr == nil && strings.HasSuffix(info.Name(), ".json") && info.Name() != metaFileName {
+					p := strings.TrimSuffix(info.Name(), ".json")
+					b, err := legacyRoot.ReadFile(relPath)
+					if err != nil {
+						log.Error(err, "")
+					}
+					var ld legacyData
+					if err := json.Unmarshal(b, &ld); err == nil {
+						pathKey := lcPath(p)
+						if reg[pathKey] == nil {
+							reg[pathKey] = make(map[string]string)
+						}
+						for k, v := range ld.Values {
+							reg[pathKey][toTomlKey(k)] = v
+						}
+					}
+				}
+				if relErr == nil && strings.HasSuffix(info.Name(), valueFileSuffix) {
+					rel, err := filepath.Rel(legacyRegistryBasePath, filepath.Dir(path))
+					if err != nil {
+						log.Error(err, "")
+					}
+					pathKey := lcPath(rel)
+					keyName := strings.TrimSuffix(info.Name(), valueFileSuffix)
 					if reg[pathKey] == nil {
 						reg[pathKey] = make(map[string]string)
 					}
-					for k, v := range ld.Values {
-						reg[pathKey][toTomlKey(k)] = v
+					b, err := legacyRoot.ReadFile(relPath)
+					if err != nil {
+						log.Error(err, "")
 					}
+					reg[pathKey][toTomlKey(keyName)] = string(b)
 				}
+				return nil
+			}); err != nil {
+				log.Error(err, "")
 			}
-			if strings.HasSuffix(info.Name(), valueFileSuffix) {
-				rel, err := filepath.Rel(legacyRegistryBasePath, filepath.Dir(path))
-				if err != nil {
-					log.Error(err, "")
-				}
-				pathKey := lcPath(rel)
-				keyName := strings.TrimSuffix(info.Name(), valueFileSuffix)
-				if reg[pathKey] == nil {
-					reg[pathKey] = make(map[string]string)
-				}
-				b, err := os.ReadFile(path)
-				if err != nil {
-					log.Error(err, "")
-				}
-				reg[pathKey][toTomlKey(keyName)] = string(b)
-			}
-			return nil
-		}); err != nil {
-			log.Error(err, "")
 		}
 		if len(reg) > 0 {
 			return saveRegistry(reg)

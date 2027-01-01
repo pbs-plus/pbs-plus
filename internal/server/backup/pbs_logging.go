@@ -180,7 +180,7 @@ func mergePBSLogs(
 		)
 	}
 
-	origUid := int(statT.Uid)
+	origUID := int(statT.Uid)
 	origGid := int(statT.Gid)
 	origAccessTime := time.Unix(statT.Atim.Sec, statT.Atim.Nsec)
 
@@ -390,7 +390,7 @@ func mergePBSLogs(
 	if err := os.Chmod(tmpName, origMode); err != nil {
 		return false, false, warningsNum, fmt.Errorf("setting permissions on temporary file: %w", err)
 	}
-	if err := os.Chown(tmpName, origUid, origGid); err != nil {
+	if err := os.Chown(tmpName, origUID, origGid); err != nil {
 		return false, false, warningsNum, fmt.Errorf("setting ownership on temporary file: %w", err)
 	}
 	if err := os.Chtimes(tmpName, origAccessTime, origModTime); err != nil {

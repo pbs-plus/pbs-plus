@@ -16,9 +16,13 @@ func TestSplitTargetTypesMigration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
+	defer func() {
+		if err := db.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
 
-	_, err = db.Exec(`
+	_, err = db.ExecContext(t.Context(), `
 		PRAGMA foreign_keys=ON;
 		CREATE TABLE agent_hosts (name TEXT PRIMARY KEY);
 		INSERT INTO agent_hosts (name) VALUES ('agent.example');
@@ -52,7 +56,7 @@ func TestSplitTargetTypesMigration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(string(migration)); err != nil {
+	if _, err := db.ExecContext(t.Context(), string(migration)); err != nil {
 		t.Fatal(err)
 	}
 
@@ -63,7 +67,7 @@ func TestSplitTargetTypesMigration(t *testing.T) {
 	}
 	for name, expected := range want {
 		var kind, access, path string
-		err := db.QueryRow(`
+		err := db.QueryRowContext(t.Context(), `
 			SELECT t.target_type, COALESCE(f.access, ''), COALESCE(f.path, s.url, '')
 			FROM targets t
 			LEFT JOIN target_filesystems f ON f.target_name = t.name
@@ -82,11 +86,11 @@ func TestSplitTargetTypesMigration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(string(down)); err != nil {
+	if _, err := db.ExecContext(t.Context(), string(down)); err != nil {
 		t.Fatal(err)
 	}
 	var path, host, secret string
-	if err := db.QueryRow("SELECT path, COALESCE(agent_host, ''), secret_s3 FROM targets WHERE name = 's3'").Scan(&path, &host, &secret); err != nil {
+	if err := db.QueryRowContext(t.Context(), "SELECT path, COALESCE(agent_host, ''), secret_s3 FROM targets WHERE name = 's3'").Scan(&path, &host, &secret); err != nil {
 		t.Fatal(err)
 	}
 	if path != "https://storage.example.com/bucket" || host != "" || secret != "encrypted" {
@@ -100,7 +104,11 @@ func TestTargetTypePersistence(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	defer db.Close()
+	defer func() {
+		if err := db.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
 
 	host := AgentHost{Name: "agent.example", IP: "192.0.2.1", OperatingSystem: "linux"}
 	if err := db.CreateAgentHost(nil, host); err != nil {
@@ -160,7 +168,7 @@ func TestTargetTypePersistence(t *testing.T) {
 		t.Errorf("converted target = type %q, path %q", got.Type, got.Path)
 	}
 	var filesystemRows int
-	if err := db.Reader().QueryRow("SELECT COUNT(*) FROM target_filesystems WHERE target_name = ?", converted.Name).Scan(&filesystemRows); err != nil {
+	if err := db.Reader().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM target_filesystems WHERE target_name = ?", converted.Name).Scan(&filesystemRows); err != nil {
 		t.Fatal(err)
 	}
 	if filesystemRows != 0 {
@@ -176,7 +184,11 @@ func TestDatabaseTargetAndJobOptionsPersistence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
+	defer func() {
+		if err := db.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
 
 	postgres := Target{
 		Name:                     "postgres",
@@ -230,7 +242,7 @@ func TestDatabaseTargetAndJobOptionsPersistence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if gotLdap.DatabasePort != 389 || gotLdap.LdapBaseDN != "dc=example,dc=com" || gotLdap.DatabaseTLSMode != "ldaps" || !gotLdap.IsLdap() || !gotLdap.IsDatabase() {
+	if gotLdap.DatabasePort != 389 || gotLdap.LdapBaseDN != "dc=example,dc=com" || gotLdap.DatabaseTLSMode != "ldaps" || gotLdap.Type != TargetTypeLDAP || !gotLdap.IsDatabase() {
 		t.Errorf("LDAP target = %#v", gotLdap)
 	}
 	if err := db.AddDatabasePassword(nil, ldap.Name, "ldapsecret"); err != nil {
@@ -346,7 +358,11 @@ func TestDovecotTargetAndJobOptionsPersistence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
+	defer func() {
+		if err := db.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
 
 	target := Target{
 		Name:                     "mail",

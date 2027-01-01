@@ -474,15 +474,15 @@ func matchesWeekday(weekdays []time.Weekday, wd time.Weekday) bool {
 	return slices.Contains(weekdays, wd)
 }
 
-func nextFieldValue(specs []DateTimeValue, current int, min int, max int) (int, bool) {
+func nextFieldValue(specs []DateTimeValue, current int, minVal int, maxVal int) (int, bool) {
 	if specs == nil {
-		if current >= min && current <= max {
+		if current >= minVal && current <= maxVal {
 			return current, false
 		}
-		if current < min {
-			return min, false
+		if current < minVal {
+			return minVal, false
 		}
-		return min, true
+		return minVal, true
 	}
 
 	best := -1
@@ -491,10 +491,10 @@ func nextFieldValue(specs []DateTimeValue, current int, min int, max int) (int, 
 	for _, spec := range specs {
 		if spec.Repeat > 0 {
 			start := spec.Value
-			if start < min {
-				start = min + (spec.Repeat-((min-spec.Value)%spec.Repeat))%spec.Repeat
+			if start < minVal {
+				start = minVal + (spec.Repeat-((minVal-spec.Value)%spec.Repeat))%spec.Repeat
 			}
-			for v := start; v <= max; v += spec.Repeat {
+			for v := start; v <= maxVal; v += spec.Repeat {
 				if v >= current {
 					if best == -1 || v < best {
 						best = v
@@ -502,8 +502,8 @@ func nextFieldValue(specs []DateTimeValue, current int, min int, max int) (int, 
 					break
 				}
 			}
-			for v := spec.Value; v <= max; v += spec.Repeat {
-				if v >= min {
+			for v := spec.Value; v <= maxVal; v += spec.Repeat {
+				if v >= minVal {
 					if bestWrap == -1 || v < bestWrap {
 						bestWrap = v
 					}
@@ -512,7 +512,7 @@ func nextFieldValue(specs []DateTimeValue, current int, min int, max int) (int, 
 			}
 		} else {
 			v := spec.Value
-			if v >= min && v <= max {
+			if v >= minVal && v <= maxVal {
 				if v >= current {
 					if best == -1 || v < best {
 						best = v
@@ -531,7 +531,7 @@ func nextFieldValue(specs []DateTimeValue, current int, min int, max int) (int, 
 	if bestWrap != -1 {
 		return bestWrap, true
 	}
-	return min, true
+	return minVal, true
 }
 
 func daysInMonth(year int, month time.Month) int {

@@ -17,10 +17,12 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/fxamacker/cbor/v2"
+	"github.com/quic-go/quic-go"
 )
 
 type testPKI struct {
@@ -199,7 +201,7 @@ func TestRouterServeStream_Echo(t *testing.T) {
 	}
 	defer pipe.Close()
 
-	var msg string = "hello"
+	var msg = "hello"
 	payload, _ := cbor.Marshal(msg)
 
 	var out []byte
@@ -221,7 +223,7 @@ func TestRouterServeStream_Echo(t *testing.T) {
 func TestStreamPipeCall_Success(t *testing.T) {
 	router := NewRouter()
 	router.Handle("ping", func(req *Request) (Response, error) {
-		var pong string = "pong"
+		var pong = "pong"
 		b, _ := cbor.Marshal(pong)
 		return Response{Status: http.StatusOK, Data: b}, nil
 	})
@@ -248,7 +250,7 @@ func TestStreamPipeCall_Success(t *testing.T) {
 func TestStreamPipeCall_Concurrency(t *testing.T) {
 	router := NewRouter()
 	router.Handle("ping", func(req *Request) (Response, error) {
-		var pong string = "pong"
+		var pong = "pong"
 		b, _ := cbor.Marshal(pong)
 		return Response{Status: http.StatusOK, Data: b}, nil
 	})
@@ -288,7 +290,7 @@ func TestCallWithTimeout_DeadlineExceeded(t *testing.T) {
 	router := NewRouter()
 	router.Handle("slow", func(req *Request) (Response, error) {
 		time.Sleep(200 * time.Millisecond)
-		var done string = "done"
+		var done = "done"
 		b, _ := cbor.Marshal(done)
 		return Response{Status: http.StatusOK, Data: b}, nil
 	})
@@ -420,7 +422,7 @@ func TestCall_RawStream_HandlerMissing(t *testing.T) {
 func TestStreamPipe_State_And_Reconnect(t *testing.T) {
 	router := NewRouter()
 	router.Handle("ping", func(req *Request) (Response, error) {
-		var pong string = "pong"
+		var pong = "pong"
 		b, _ := cbor.Marshal(pong)
 		return Response{Status: http.StatusOK, Data: b}, nil
 	})
@@ -493,7 +495,7 @@ func TestRouter_NotFound_And_BadRequest(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OpenStream: %v", err)
 	}
-	defer st.Close()
+	defer func() { _ = st.Close() }()
 
 	req := Request{Method: "", Payload: nil}
 	b, _ := cbor.Marshal(req)
@@ -572,9 +574,9 @@ func TestStress_ConsecutiveCalls(t *testing.T) {
 	router.Handle("inc", func(req *Request) (Response, error) {
 		var n int
 		if err := cbor.Unmarshal(req.Payload, &n); err != nil {
-			return Response{Status: http.StatusBadRequest}, nil
+			return Response{Status: http.StatusBadRequest}, nil //nolint:nilerr
 		}
-		n = n + 1
+		n++
 		b, _ := cbor.Marshal(n)
 		return Response{Status: http.StatusOK, Data: b}, nil
 	})
@@ -591,12 +593,12 @@ func TestStress_ConsecutiveCalls(t *testing.T) {
 
 	const total = 1000
 	for i := range total {
-		var in int = int(i)
+		in := i
 		var out int
 		if err := pipe.Call(context.Background(), "inc", &in, &out); err != nil {
 			t.Fatalf("call %d failed: %v", i, err)
 		}
-		expected := int(i + 1)
+		expected := i + 1
 		if out != expected {
 			t.Fatalf("call %d expected %d got %d", i, expected, out)
 		}
@@ -611,13 +613,13 @@ func TestStress_BatchedSequences(t *testing.T) {
 	router.Handle("sum_pair", func(req *Request) (Response, error) {
 		var pair map[string]int
 		if err := cbor.Unmarshal(req.Payload, &pair); err != nil {
-			return Response{Status: http.StatusBadRequest}, nil
+			return Response{Status: http.StatusBadRequest}, nil //nolint:nilerr
 		}
 		total := 0
 		for _, v := range pair {
 			total += v
 		}
-		var out int = int(total)
+		out := total
 		b, _ := cbor.Marshal(out)
 		return Response{Status: http.StatusOK, Data: b}, nil
 	})
@@ -637,7 +639,7 @@ func TestStress_BatchedSequences(t *testing.T) {
 
 	for b := range batches {
 		for i := range perBatch {
-			msg := string(fmt.Sprintf("b%d-i%d", b, i))
+			msg := fmt.Sprintf("b%d-i%d", b, i)
 			var echoed string
 			if err := pipe.Call(context.Background(), "echo_str", &msg, &echoed); err != nil {
 				t.Fatalf("batch %d iter %d echo_str err: %v", b, i, err)
@@ -651,7 +653,7 @@ func TestStress_BatchedSequences(t *testing.T) {
 			if err := pipe.Call(context.Background(), "sum_pair", &pl, &sum); err != nil {
 				t.Fatalf("batch %d iter %d sum_pair err: %v", b, i, err)
 			}
-			if int(sum) != b+i {
+			if sum != b+i {
 				t.Fatalf("batch %d iter %d expected %d got %d", b, i, b+i, sum)
 			}
 		}
@@ -661,7 +663,7 @@ func TestStress_BatchedSequences(t *testing.T) {
 func TestStreams_ProperlyClosed_NoExhaustion(t *testing.T) {
 	router := NewRouter()
 	router.Handle("short", func(req *Request) (Response, error) {
-		var ok string = "ok"
+		var ok = "ok"
 		b, _ := cbor.Marshal(ok)
 		return Response{Status: http.StatusOK, Data: b}, nil
 	})
@@ -729,7 +731,7 @@ func waitForGoroutines(t *testing.T, baseline int, tolerance int, timeout time.D
 func TestLeak_SimpleCallAndClose(t *testing.T) {
 	router := NewRouter()
 	router.Handle("ping", func(req *Request) (Response, error) {
-		var pong string = "pong"
+		var pong = "pong"
 		b, _ := cbor.Marshal(pong)
 		return Response{Status: http.StatusOK, Data: b}, nil
 	})
@@ -800,7 +802,7 @@ func TestLeak_ConcurrentCalls(t *testing.T) {
 	router := NewRouter()
 	router.Handle("work", func(req *Request) (Response, error) {
 		time.Sleep(10 * time.Millisecond)
-		var ok string = "ok"
+		var ok = "ok"
 		b, _ := cbor.Marshal(ok)
 		return Response{Status: http.StatusOK, Data: b}, nil
 	})
@@ -843,7 +845,7 @@ func TestLeak_TimeoutCalls(t *testing.T) {
 	router := NewRouter()
 	router.Handle("slow", func(req *Request) (Response, error) {
 		time.Sleep(500 * time.Millisecond)
-		var done string = "done"
+		var done = "done"
 		b, _ := cbor.Marshal(done)
 		return Response{Status: http.StatusOK, Data: b}, nil
 	})
@@ -878,7 +880,7 @@ func TestLeak_TimeoutCalls(t *testing.T) {
 func TestLeak_ReconnectCycle(t *testing.T) {
 	router := NewRouter()
 	router.Handle("ping", func(req *Request) (Response, error) {
-		var pong string = "pong"
+		var pong = "pong"
 		b, _ := cbor.Marshal(pong)
 		return Response{Status: http.StatusOK, Data: b}, nil
 	})
@@ -993,7 +995,7 @@ func TestLeak_ErrorResponses(t *testing.T) {
 func TestLeak_StreamExhaustion(t *testing.T) {
 	router := NewRouter()
 	router.Handle("quick", func(req *Request) (Response, error) {
-		var ok string = "ok"
+		var ok = "ok"
 		b, _ := cbor.Marshal(ok)
 		return Response{Status: http.StatusOK, Data: b}, nil
 	})
@@ -1033,7 +1035,7 @@ func TestLeak_CancelledContexts(t *testing.T) {
 	router := NewRouter()
 	router.Handle("work", func(req *Request) (Response, error) {
 		time.Sleep(100 * time.Millisecond)
-		var done string = "done"
+		var done = "done"
 		b, _ := cbor.Marshal(done)
 		return Response{Status: http.StatusOK, Data: b}, nil
 	})
@@ -1072,7 +1074,7 @@ func TestLeak_CancelledContexts(t *testing.T) {
 func TestStreamPipeOpenStreamCtxDone(t *testing.T) {
 	router := NewRouter()
 	router.Handle("quick", func(req *Request) (Response, error) {
-		var ok string = "ok"
+		var ok = "ok"
 		b, _ := cbor.Marshal(ok)
 		return Response{Status: http.StatusOK, Data: b}, nil
 	})
@@ -1109,7 +1111,7 @@ func TestStreamPipeOpenStreamCtxDone(t *testing.T) {
 func TestLeak_ServerServeLoop(t *testing.T) {
 	router := NewRouter()
 	router.Handle("ping", func(req *Request) (Response, error) {
-		var pong string = "pong"
+		var pong = "pong"
 		b, _ := cbor.Marshal(pong)
 		return Response{Status: http.StatusOK, Data: b}, nil
 	})
@@ -1203,7 +1205,7 @@ func TestLeak_RouterHandlerReplace(t *testing.T) {
 	for i := range cycles {
 		method := fmt.Sprintf("method-%d", i)
 		router.Handle(method, func(req *Request) (Response, error) {
-			var ok string = "ok"
+			var ok = "ok"
 			b, _ := cbor.Marshal(ok)
 			return Response{Status: http.StatusOK, Data: b}, nil
 		})
@@ -1221,4 +1223,56 @@ func TestLeak_RouterHandlerReplace(t *testing.T) {
 	if current > baseline+5 {
 		t.Errorf("goroutine leak in router: baseline=%d current=%d", baseline, current)
 	}
+}
+
+func TestWrapErrorPreservesWrappingContextForPathError(t *testing.T) {
+	wrapped := fmt.Errorf("load config: %w", &os.PathError{
+		Op:   "open",
+		Path: "/etc/pbs-plus/secret",
+		Err:  os.ErrPermission,
+	})
+	se := WrapError(wrapped)
+	if se.ErrorType != "os.ErrPermission" {
+		t.Fatalf("ErrorType = %q, want os.ErrPermission", se.ErrorType)
+	}
+	if se.Op != "open" || se.Path != "/etc/pbs-plus/secret" {
+		t.Fatalf("Op/Path = %q/%q, want open /etc/pbs-plus/secret", se.Op, se.Path)
+	}
+	if !strings.Contains(se.Message, "load config:") {
+		t.Fatalf("Message = %q, want outer wrapping context %q", se.Message, "load config:")
+	}
+}
+
+func TestWrapErrorPreservesWrappingContextForErrno(t *testing.T) {
+	wrapped := fmt.Errorf("ioctl tape: %w", syscall.EIO)
+	se := WrapError(wrapped)
+	wantType := fmt.Sprintf("syscall.Errno(%d)", syscall.EIO)
+	if se.ErrorType != wantType {
+		t.Fatalf("ErrorType = %q, want %q", se.ErrorType, wantType)
+	}
+	if !strings.Contains(se.Message, "ioctl tape:") {
+		t.Fatalf("Message = %q, want outer wrapping context %q", se.Message, "ioctl tape:")
+	}
+}
+
+func TestWrapErrorRoundTripsLinkErrorNotExist(t *testing.T) {
+	se := WrapError(&os.LinkError{Op: "rename", Err: syscall.ENOENT})
+	got := UnwrapError(*se)
+	if !errors.Is(got, os.ErrNotExist) {
+		t.Fatalf("UnwrapError(WrapError(LinkError{ENOENT})) = %v (ErrorType %q), want os.ErrNotExist", got, se.ErrorType)
+	}
+}
+
+func newTestQuicTransport(addr string, resetSecret []byte) (*quic.Transport, error) {
+	udpAddr, err := net.ResolveUDPAddr("udp", addr)
+	if err != nil {
+		return nil, fmt.Errorf("resolve quic address %q: %w", addr, err)
+	}
+
+	udpConn, err := net.ListenUDP("udp", udpAddr)
+	if err != nil {
+		return nil, fmt.Errorf("QUIC listen on %s: %w", addr, err)
+	}
+
+	return NewQuicTransportFromPacketConn(udpConn, resetSecret)
 }

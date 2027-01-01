@@ -92,7 +92,10 @@ func TestNFSMultiShareDispatch(t *testing.T) {
 		t.Fatalf("attached = %v", attached)
 	}
 
-	ninst := inst.(*nfsInstance)
+	ninst, ok := inst.(*nfsInstance)
+	if !ok {
+		t.Fatalf("unexpected instance type %T", inst)
+	}
 	mux := ninst.mux
 	mount := func(dirpath string) (nfs.MountStatus, billy.Filesystem) {
 		st, fs, _ := mux.Mount(context.Background(), nil, nfs.MountRequest{Dirpath: []byte(dirpath)})

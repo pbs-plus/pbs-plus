@@ -22,6 +22,8 @@ import (
 
 	"github.com/minio/minio-go/v7/pkg/signer"
 	"github.com/pbs-plus/pxar/datastore"
+
+	"github.com/pbs-plus/pbs-plus/internal/server/pbspublish"
 )
 
 const roundTripKey = "backup.sql.gz"
@@ -41,20 +43,21 @@ func newRoundTripHandler(t *testing.T) (handler *Handler, root, indexPath string
 	if err := os.WriteFile(filepath.Join(root, ".lock"), nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	handler.resolveDatastore = func(string) (string, error) { return root, nil }
+	handler.resolveDatastore = func(context.Context, string) (string, error) { return root, nil }
 	if err := handler.OpenMultipartSpool(filepath.Join(t.TempDir(), "uploads")); err != nil {
 		t.Fatal(err)
 	}
 	indexPath = filepath.Join(t.TempDir(), "index.db")
-	if err := handler.OpenKeyIndex(indexPath); err != nil {
+	if err := handler.OpenKeyIndex(t.Context(), indexPath); err != nil {
 		t.Fatal(err)
 	}
 
-	previousLocks, previousActive := objectstoreLocksDir, objectstoreActiveOperationsDir
-	objectstoreLocksDir = filepath.Join(t.TempDir(), "locks")
-	objectstoreActiveOperationsDir = filepath.Join(t.TempDir(), "active-operations")
+	restoreDirs := pbspublish.SetRuntimeDirs(
+		filepath.Join(t.TempDir(), "locks"),
+		filepath.Join(t.TempDir(), "active-operations"),
+	)
 	t.Cleanup(func() {
-		objectstoreLocksDir, objectstoreActiveOperationsDir = previousLocks, previousActive
+		restoreDirs()
 		_ = handler.Close()
 	})
 	return handler, root, indexPath
@@ -62,7 +65,7 @@ func newRoundTripHandler(t *testing.T) (handler *Handler, root, indexPath string
 
 func signedPut(t *testing.T, target string, body []byte, headers map[string]string) *http.Request {
 	t.Helper()
-	request := httptest.NewRequest(http.MethodPut, target, bytes.NewReader(body))
+	request := httptest.NewRequestWithContext(t.Context(), http.MethodPut, target, bytes.NewReader(body))
 	sum := sha256.Sum256(body)
 	request.Header.Set("X-Amz-Content-Sha256", hex.EncodeToString(sum[:]))
 	for name, value := range headers {
@@ -317,7 +320,7 @@ func TestObjectIndexSurvivesRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	restarted.resolveDatastore = handler.resolveDatastore
-	if err := restarted.OpenKeyIndex(indexPath); err != nil {
+	if err := restarted.OpenKeyIndex(t.Context(), indexPath); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = restarted.Close() })

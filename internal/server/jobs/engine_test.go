@@ -6,12 +6,19 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/pbs-plus/pbs-plus/internal/proxmox"
+	"github.com/pbs-plus/pbs-plus/internal/proxmox/tasklog"
+	"github.com/pbs-plus/pbs-plus/internal/server/coredb"
 	"github.com/pbs-plus/pbs-plus/internal/server/jobs/jobdb"
 )
 
@@ -19,7 +26,7 @@ func TestEngine_ReplaysCompletedActivities(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 
-	engine, db := newTestEngine(t, ctx)
+	engine, db := newTestEngine(t)
 	var firstRuns atomic.Int32
 	var secondRuns atomic.Int32
 	idempotencyKeys := make(chan string, 2)
@@ -54,7 +61,7 @@ func TestEngine_ReplaysCompletedActivities(t *testing.T) {
 		t.Fatal("first submission was not created")
 	}
 
-	execution = waitForWorkflowState(t, ctx, engine, execution.ID, jobdb.StateSucceeded)
+	execution = waitForWorkflowState(ctx, t, engine, execution.ID, jobdb.StateSucceeded)
 	if firstRuns.Load() != 1 {
 		t.Fatalf("first activity ran %d times, want 1", firstRuns.Load())
 	}
@@ -85,7 +92,7 @@ func TestEngine_ReplaysWorkflowVersion(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 
-	engine, db := newTestEngine(t, ctx)
+	engine, db := newTestEngine(t)
 	var v1Runs atomic.Int32
 	var v2Runs atomic.Int32
 	if err := engine.RegisterVersion("test.version", "1", func(*WorkflowContext) error {
@@ -116,8 +123,8 @@ func TestEngine_ReplaysWorkflowVersion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	waitForWorkflowState(t, ctx, engine, oldExecution.ID, jobdb.StateSucceeded)
-	currentExecution = waitForWorkflowState(t, ctx, engine, currentExecution.ID, jobdb.StateSucceeded)
+	waitForWorkflowState(ctx, t, engine, oldExecution.ID, jobdb.StateSucceeded)
+	currentExecution = waitForWorkflowState(ctx, t, engine, currentExecution.ID, jobdb.StateSucceeded)
 	if v1Runs.Load() != 1 || v2Runs.Load() != 1 {
 		t.Fatalf("workflow versions ran v1=%d v2=%d, want 1 each", v1Runs.Load(), v2Runs.Load())
 	}
@@ -130,7 +137,7 @@ func TestEngine_RejectsNonDeterministicReplay(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 
-	engine, db := newTestEngine(t, ctx)
+	engine, db := newTestEngine(t)
 	if err := engine.Register("test.determinism", func(workflow *WorkflowContext) error {
 		_, err := workflow.Activity("changed", json.RawMessage(`{}`), func(context.Context, ActivityInfo) (json.RawMessage, error) {
 			return json.RawMessage(`{}`), nil
@@ -164,7 +171,7 @@ func TestEngine_RejectsNonDeterministicReplay(t *testing.T) {
 	}
 	t.Cleanup(engine.Close)
 
-	execution = waitForWorkflowState(t, ctx, engine, execution.ID, jobdb.StateFailed)
+	execution = waitForWorkflowState(ctx, t, engine, execution.ID, jobdb.StateFailed)
 	if execution.LastError == "" {
 		t.Fatal("non-deterministic replay did not record an error")
 	}
@@ -174,7 +181,7 @@ func TestEngine_CancelRunningWorkflow(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 
-	engine, _ := newTestEngine(t, ctx)
+	engine, _ := newTestEngine(t)
 	started := make(chan struct{})
 	if err := engine.Register("test.cancel", func(workflow *WorkflowContext) error {
 		_, err := workflow.Activity("wait", json.RawMessage(`{}`), func(ctx context.Context, _ ActivityInfo) (json.RawMessage, error) {
@@ -203,7 +210,7 @@ func TestEngine_CancelRunningWorkflow(t *testing.T) {
 	if _, err := engine.Cancel(ctx, execution.ID); err != nil {
 		t.Fatal(err)
 	}
-	waitForWorkflowState(t, ctx, engine, execution.ID, jobdb.StateCanceled)
+	waitForWorkflowState(ctx, t, engine, execution.ID, jobdb.StateCanceled)
 }
 
 type fakeAbortTask struct {
@@ -240,7 +247,7 @@ func TestEngine_BoundTaskAbortCancelsWorkflow(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 
-	engine, _ := newTestEngine(t, ctx)
+	engine, _ := newTestEngine(t)
 	task := &fakeAbortTask{}
 	started := make(chan struct{})
 	if err := engine.Register("test.abort", func(workflow *WorkflowContext) error {
@@ -270,14 +277,14 @@ func TestEngine_BoundTaskAbortCancelsWorkflow(t *testing.T) {
 		t.Fatal("workflow did not start")
 	}
 	task.abort()
-	waitForWorkflowState(t, ctx, engine, execution.ID, jobdb.StateCanceled)
+	waitForWorkflowState(ctx, t, engine, execution.ID, jobdb.StateCanceled)
 }
 
 func TestEngine_BoundTaskAbortCancelsQueuedExecution(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 
-	engine, _ := newTestEngine(t, ctx)
+	engine, _ := newTestEngine(t)
 	if err := engine.Register("test.abort.queued", func(workflow *WorkflowContext) error {
 		return nil
 	}); err != nil {
@@ -313,7 +320,7 @@ func TestEngine_InvalidateReRunsActivity(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 
-	engine, _ := newTestEngine(t, ctx)
+	engine, _ := newTestEngine(t)
 	var startRuns atomic.Int32
 	if err := engine.Register("test.invalidate", func(workflow *WorkflowContext) error {
 		if _, err := workflow.Activity("start", json.RawMessage(`{}`), func(context.Context, ActivityInfo) (json.RawMessage, error) {
@@ -365,7 +372,7 @@ func TestEngine_FinalizerRunsOnCancel(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 
-	engine, _ := newTestEngine(t, ctx)
+	engine, _ := newTestEngine(t)
 	started := make(chan struct{})
 	finalized := make(chan struct{}, 1)
 	if err := engine.Register("test.detached", func(workflow *WorkflowContext) error {
@@ -408,14 +415,14 @@ func TestEngine_FinalizerRunsOnCancel(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("detached finalizer did not run after cancellation")
 	}
-	waitForWorkflowState(t, ctx, engine, execution.ID, jobdb.StateCanceled)
+	waitForWorkflowState(ctx, t, engine, execution.ID, jobdb.StateCanceled)
 }
 
 func TestEngine_CheckpointResumesActivity(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 
-	engine, _ := newTestEngine(t, ctx)
+	engine, _ := newTestEngine(t)
 	var resumedFrom atomic.Int32
 	if err := engine.Register("test.checkpoint", func(workflow *WorkflowContext) error {
 		_, err := workflow.Activity("verify", json.RawMessage(`{}`), func(ctx context.Context, info ActivityInfo) (json.RawMessage, error) {
@@ -452,7 +459,7 @@ func TestEngine_CheckpointResumesActivity(t *testing.T) {
 	if _, _, err := engine.Submit(ctx, testWorkflowSubmit("test.checkpoint", "checkpoint")); err != nil {
 		t.Fatal(err)
 	}
-	waitForWorkflowState(t, ctx, engine, "workflow-checkpoint", jobdb.StateSucceeded)
+	waitForWorkflowState(ctx, t, engine, "workflow-checkpoint", jobdb.StateSucceeded)
 	if resumedFrom.Load() != 3 {
 		t.Fatalf("activity resumed from %d, want 3", resumedFrom.Load())
 	}
@@ -460,7 +467,7 @@ func TestEngine_CheckpointResumesActivity(t *testing.T) {
 
 func TestDatabase_CancelsExpiredWorkflow(t *testing.T) {
 	ctx := context.Background()
-	_, db := newTestEngine(t, ctx)
+	_, db := newTestEngine(t)
 	execution, _, err := db.Submit(ctx, testWorkflowSubmit("test.cancel-expired", "cancel-expired"))
 	if err != nil {
 		t.Fatal(err)
@@ -488,7 +495,7 @@ func TestDatabase_CancelsExpiredWorkflow(t *testing.T) {
 
 func TestDatabase_FencesStaleActivityOwner(t *testing.T) {
 	ctx := context.Background()
-	_, db := newTestEngine(t, ctx)
+	_, db := newTestEngine(t)
 	_, _, err := db.Submit(ctx, testWorkflowSubmit("test.activity-fence", "activity-fence"))
 	if err != nil {
 		t.Fatal(err)
@@ -524,7 +531,7 @@ func TestDatabase_FencesStaleActivityOwner(t *testing.T) {
 
 func TestDatabase_DoesNotRenewExpiredLease(t *testing.T) {
 	ctx := context.Background()
-	_, db := newTestEngine(t, ctx)
+	_, db := newTestEngine(t)
 	now := time.Now().Add(-2 * time.Second)
 	request := testWorkflowSubmit("test.lease-expired", "lease-expired")
 	request.RunAt = now
@@ -556,7 +563,7 @@ func TestDatabase_DoesNotRenewExpiredLease(t *testing.T) {
 
 func TestDatabase_ClaimsResourceOnce(t *testing.T) {
 	ctx := context.Background()
-	_, db := newTestEngine(t, ctx)
+	_, db := newTestEngine(t)
 	first := testWorkflowSubmit("test.lock", "first")
 	first.Resources = []string{"target:test"}
 	second := testWorkflowSubmit("test.lock", "second")
@@ -599,38 +606,9 @@ func TestDatabase_ClaimsResourceOnce(t *testing.T) {
 	}
 }
 
-func TestDatabase_ResourceLockHolderNamesBlocker(t *testing.T) {
-	ctx := context.Background()
-	_, db := newTestEngine(t, ctx)
-	first := testWorkflowSubmit("test.lock", "first")
-	first.Resources = []string{"target:test"}
-	if _, _, err := db.Submit(ctx, first); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.ResourceLockHolder(ctx, "target:test"); !errors.Is(err, jobdb.ErrNotFound) {
-		t.Fatalf("holder before claim = %v, want ErrNotFound", err)
-	}
-	now := time.Now()
-	if _, ok, err := db.Claim(ctx, "worker-a", now, now.Add(3*time.Second)); err != nil {
-		t.Fatal(err)
-	} else if !ok {
-		t.Fatal("first execution was not claimed")
-	}
-	holder, err := db.ResourceLockHolder(ctx, "target:test")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if holder.ID != first.ID || holder.DefinitionID != first.DefinitionID {
-		t.Fatalf("holder = %q/%q, want %q/%q", holder.ID, holder.DefinitionID, first.ID, first.DefinitionID)
-	}
-	if _, err := db.ResourceLockHolder(ctx, "target:other"); !errors.Is(err, jobdb.ErrNotFound) {
-		t.Fatalf("unrelated resource holder = %v, want ErrNotFound", err)
-	}
-}
-
-func newTestEngine(t *testing.T, ctx context.Context) (*Engine, *jobdb.Store) {
+func newTestEngine(t *testing.T) (*Engine, *jobdb.Store) {
 	t.Helper()
-	db, err := jobdb.Open(filepath.Join(t.TempDir(), "jobs.db"))
+	db, err := jobdb.Open(t.Context(), filepath.Join(t.TempDir(), "jobs.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -666,7 +644,7 @@ func testWorkflowSubmit(kind, suffix string) jobdb.SubmitRequest {
 	}
 }
 
-func waitForWorkflowState(t *testing.T, ctx context.Context, engine *Engine, id, want string) jobdb.Execution {
+func waitForWorkflowState(ctx context.Context, t *testing.T, engine *Engine, id, want string) jobdb.Execution {
 	t.Helper()
 	timeout := time.NewTimer(5 * time.Second)
 	defer timeout.Stop()
@@ -690,7 +668,7 @@ func waitForWorkflowState(t *testing.T, ctx context.Context, engine *Engine, id,
 
 func TestActiveDefinitionsTracksPendingExecutions(t *testing.T) {
 	ctx := context.Background()
-	engine, _ := newTestEngine(t, ctx)
+	engine, _ := newTestEngine(t)
 	for _, kind := range []string{"test.active", "test.other"} {
 		if err := engine.Register(kind, func(*WorkflowContext) error { return nil }); err != nil {
 			t.Fatal(err)
@@ -725,5 +703,218 @@ func TestActiveDefinitionsTracksPendingExecutions(t *testing.T) {
 	}
 	if len(active) != 1 || !active["definition-second"] {
 		t.Fatalf("active after cancel = %v", active)
+	}
+}
+
+func readProcStartTime(pid int) (uint64, error) {
+	raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if err != nil {
+		return 0, err
+	}
+	_, after, ok := strings.CutLast(string(raw), ")")
+	if !ok {
+		return 0, fmt.Errorf("malformed /proc/%d/stat", pid)
+	}
+	fields := strings.Fields(after)
+	if len(fields) < 20 {
+		return 0, fmt.Errorf("/proc/%d/stat has %d fields after comm", pid, len(fields))
+	}
+	return strconv.ParseUint(fields[19], 10, 64)
+}
+
+func TestUpdateJobHistoryWritesWithCanceledContext(t *testing.T) {
+	pid := 1
+	pstart, err := readProcStartTime(pid)
+	if err != nil {
+		pid = os.Getppid()
+		pstart, err = readProcStartTime(pid)
+		if err != nil {
+			t.Fatalf("read start time for pid %d: %v", pid, err)
+		}
+	}
+
+	task := tasklog.NewTask("pbs", "backup", "canceled-history-test")
+	task.PID = pid
+	task.PStart = pstart
+	upid := task.GenerateUPID()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	var updated bool
+	var gotHistory coredb.JobHistory
+	err = UpdateJobHistory(
+		ctx,
+		"job-canceled-history",
+		"",
+		pid,
+		true,
+		0,
+		proxmox.Task{UPID: upid},
+		func() (coredb.JobHistory, int, error) {
+			return coredb.JobHistory{}, pid, nil
+		},
+		func(h coredb.JobHistory, _ int) error {
+			updated = true
+			gotHistory = h
+			return nil
+		},
+	)
+	if err != nil {
+		t.Fatalf("UpdateJobHistory with canceled context returned %v, want nil", err)
+	}
+	if !updated {
+		t.Fatal("updateHistory was not called")
+	}
+	if gotHistory.LastRunUpid != upid {
+		t.Fatalf("LastRunUpid = %q, want %q", gotHistory.LastRunUpid, upid)
+	}
+}
+
+func TestRegisterDatabaseAwareVersions_RegistersV1AndV2(t *testing.T) {
+	engine, _ := newTestEngine(t)
+
+	type sampleDef struct {
+		Name string
+	}
+	type sampleInput struct {
+		SkipCheck bool `json:"skip_check"`
+	}
+
+	var gotDef sampleDef
+	var gotInput sampleInput
+	var gotDatabaseAware bool
+
+	err := RegisterDatabaseAwareVersions(
+		engine,
+		"sample",
+		func(id string) (sampleDef, error) {
+			return sampleDef{Name: id}, nil
+		},
+		func(_ *WorkflowContext, def sampleDef, input sampleInput, databaseAware bool) error {
+			gotDef = def
+			gotInput = input
+			gotDatabaseAware = databaseAware
+			return nil
+		},
+	)
+	if err != nil {
+		t.Fatalf("RegisterDatabaseAwareVersions returned %v, want nil", err)
+	}
+
+	v1 := engine.runners["sample"]["1"]
+	if v1 == nil {
+		t.Fatal("version 1 runner was not registered")
+	}
+	v2 := engine.runners["sample"]["2"]
+	if v2 == nil {
+		t.Fatal("version 2 runner was not registered")
+	}
+	if engine.current["sample"] != "2" {
+		t.Fatalf("current version = %q, want %q", engine.current["sample"], "2")
+	}
+
+	wctx := &WorkflowContext{
+		Context: t.Context(),
+		Execution: jobdb.Execution{
+			DefinitionID: "job-1",
+			Payload:      json.RawMessage(`{"skip_check":true}`),
+		},
+	}
+
+	if err := v1(wctx); err != nil {
+		t.Fatalf("version 1 runner returned %v, want nil", err)
+	}
+	if gotDatabaseAware {
+		t.Fatal("version 1 passed databaseAware=true, want false")
+	}
+	if gotDef.Name != "job-1" || !gotInput.SkipCheck {
+		t.Fatalf("version 1 got def=%+v input=%+v, want Name=job-1 SkipCheck=true", gotDef, gotInput)
+	}
+
+	if err := v2(wctx); err != nil {
+		t.Fatalf("version 2 runner returned %v, want nil", err)
+	}
+	if !gotDatabaseAware {
+		t.Fatal("version 2 passed databaseAware=false, want true")
+	}
+}
+
+func TestRegisterDatabaseAwareVersions_InvalidPayloadIsNonRetryable(t *testing.T) {
+	engine, _ := newTestEngine(t)
+
+	err := RegisterDatabaseAwareVersions(
+		engine,
+		"sample",
+		func(id string) (string, error) {
+			return id, nil
+		},
+		func(_ *WorkflowContext, _ string, _ BackupInput, _ bool) error {
+			return nil
+		},
+	)
+	if err != nil {
+		t.Fatalf("RegisterDatabaseAwareVersions returned %v, want nil", err)
+	}
+
+	runErr := engine.runners["sample"]["2"](&WorkflowContext{
+		Context: t.Context(),
+		Execution: jobdb.Execution{
+			DefinitionID: "job-1",
+			Payload:      json.RawMessage(`{invalid`),
+		},
+	})
+	if runErr == nil {
+		t.Fatal("runner returned nil for invalid JSON payload, want non-retryable error")
+	}
+	if _, ok := errors.AsType[nonRetryableError](runErr); !ok {
+		t.Fatalf("error %T is retryable, want nonRetryableError", runErr)
+	}
+	if _, ok := errors.AsType[*json.SyntaxError](runErr); !ok {
+		t.Fatalf("error = %v, want wrapped *json.SyntaxError", runErr)
+	}
+	const wantPrefix = "decoding sample workflow input:"
+	if !strings.HasPrefix(runErr.Error(), wantPrefix) {
+		t.Fatalf("error = %q, want prefix %q", runErr.Error(), wantPrefix)
+	}
+}
+
+func TestRegisterDatabaseAwareVersions_LoadErrorIsNonRetryable(t *testing.T) {
+	engine, _ := newTestEngine(t)
+	loadErr := errors.New("definition missing")
+
+	err := RegisterDatabaseAwareVersions(
+		engine,
+		"sample",
+		func(string) (string, error) {
+			return "", loadErr
+		},
+		func(_ *WorkflowContext, _ string, _ BackupInput, _ bool) error {
+			return nil
+		},
+	)
+	if err != nil {
+		t.Fatalf("RegisterDatabaseAwareVersions returned %v, want nil", err)
+	}
+
+	runErr := engine.runners["sample"]["1"](&WorkflowContext{
+		Context: t.Context(),
+		Execution: jobdb.Execution{
+			DefinitionID: "missing-job",
+			Payload:      json.RawMessage(`{}`),
+		},
+	})
+	if runErr == nil {
+		t.Fatal("runner returned nil for load error, want non-retryable error")
+	}
+	if _, ok := errors.AsType[nonRetryableError](runErr); !ok {
+		t.Fatalf("error %T is retryable, want nonRetryableError", runErr)
+	}
+	if !errors.Is(runErr, loadErr) {
+		t.Fatalf("error = %v, want wrapped %v", runErr, loadErr)
+	}
+	const wantPrefix = "getting sample workflow definition:"
+	if !strings.HasPrefix(runErr.Error(), wantPrefix) {
+		t.Fatalf("error = %q, want prefix %q", runErr.Error(), wantPrefix)
 	}
 }

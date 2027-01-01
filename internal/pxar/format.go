@@ -70,8 +70,8 @@ func (r *PxarReader) Elapsed() time.Duration {
 	return time.Since(r.startTime)
 }
 
-func NewPxarReader(_ context.Context, _, pbsStore, namespace, snapshot string, task TaskWriter) (*PxarReader, error) {
-	dsInfo, err := cli.GetDatastoreInfo(pbsStore)
+func NewPxarReader(ctx context.Context, _, pbsStore, namespace, snapshot string, task TaskWriter) (*PxarReader, error) {
+	dsInfo, err := cli.GetDatastoreInfoContext(ctx, pbsStore)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get datastore: %w", err)
 	}

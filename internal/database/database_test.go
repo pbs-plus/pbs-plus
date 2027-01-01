@@ -91,7 +91,7 @@ func TestStagePostgreSQLDump(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer staged.Cleanup()
+	defer func() { _ = staged.Cleanup() }()
 	if got := databaseLog.String(); !strings.Contains(got, "PostgreSQL dump log") || strings.Contains(got, "CREATE TABLE") {
 		t.Fatalf("PostgreSQL log = %q", got)
 	}
@@ -200,7 +200,7 @@ esac
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer staged.Cleanup()
+	defer func() { _ = staged.Cleanup() }()
 
 	options := RestoreOptions{DestinationDatabase: "inventory_copy"}
 	if err := RestoreDump(context.Background(), staged.ArchiveDir, target, "secret", options, bundle); err == nil || !strings.Contains(err.Error(), "already exists") {
@@ -270,7 +270,7 @@ esac
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer staged.Cleanup()
+	defer func() { _ = staged.Cleanup() }()
 	if err := RestoreDump(context.Background(), staged.ArchiveDir, target, "secret", RestoreOptions{DestinationDatabase: "inventory_copy"}, bundle); err != nil {
 		t.Fatal(err)
 	}
@@ -310,7 +310,7 @@ func TestRestoreDumpRejectsEngineMismatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer staged.Cleanup()
+	defer func() { _ = staged.Cleanup() }()
 	target.Engine = EngineMySQL
 	if err := RestoreDump(context.Background(), staged.ArchiveDir, target, "secret", RestoreOptions{DestinationDatabase: "inventory"}, bundle); err == nil {
 		t.Fatal("restored PostgreSQL dump to MySQL target")
@@ -358,7 +358,7 @@ esac
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer staged.Cleanup()
+	defer func() { _ = staged.Cleanup() }()
 	if got := databaseLog.String(); !strings.Contains(got, "pg_dump verbose log") || !strings.Contains(got, "pg_dumpall verbose log") {
 		t.Fatalf("PostgreSQL server log = %q", got)
 	}
@@ -433,7 +433,7 @@ esac
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer staged.Cleanup()
+	defer func() { _ = staged.Cleanup() }()
 	if got := databaseLog.String(); !strings.Contains(got, "MariaDB dump log") || strings.Contains(got, "CREATE TABLE") {
 		t.Fatalf("MariaDB log = %q", got)
 	}
@@ -504,7 +504,7 @@ esac
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer staged.Cleanup()
+	defer func() { _ = staged.Cleanup() }()
 
 	options := RestoreOptions{SourceDatabase: "inv entory", DestinationDatabase: "database2", ReplaceExisting: true}
 	if err := RestoreDump(context.Background(), staged.ArchiveDir, target, "secret", options, bundle); err != nil {
@@ -567,7 +567,7 @@ esac
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer staged.Cleanup()
+	defer func() { _ = staged.Cleanup() }()
 
 	if err := RestoreDump(context.Background(), staged.ArchiveDir, target, "secret", RestoreOptions{ReplaceExisting: true}, bundle); err != nil {
 		t.Fatal(err)
@@ -894,7 +894,7 @@ func TestStageAndRestoreLdapDump(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer staged.Cleanup()
+	defer func() { _ = staged.Cleanup() }()
 	if staged.Manifest.Engine != EngineLDAP || staged.Manifest.DumpFile != dumpNameLdif || staged.Manifest.Database != target.LdapBaseDN {
 		t.Fatalf("manifest = %#v", staged.Manifest)
 	}

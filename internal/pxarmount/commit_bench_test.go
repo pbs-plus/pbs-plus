@@ -536,16 +536,17 @@ func BenchmarkTwoPointerMerge(b *testing.B) {
 				pi, ji := 0, 0
 				for pi < len(pxarEntries) || ji < len(edges) {
 					var ce commitEntry
-					if pi >= len(pxarEntries) {
+					switch {
+					case pi >= len(pxarEntries):
 						ce = commitEntry{name: edges[ji].Name, node: &GraphNode{Kind: NodeFile, RedirectTo: "/" + edges[ji].Name, ID: edges[ji].ChildID}}
 						ji++
-					} else if ji >= len(edges) {
+					case ji >= len(edges):
 						ce = commitEntry{name: pxarEntries[pi].name, pxarSlim: &pxarEntries[pi]}
 						pi++
-					} else if pxarEntries[pi].name < edges[ji].Name {
+					case pxarEntries[pi].name < edges[ji].Name:
 						ce = commitEntry{name: pxarEntries[pi].name, pxarSlim: &pxarEntries[pi]}
 						pi++
-					} else {
+					default:
 						ce = commitEntry{name: edges[ji].Name, node: &GraphNode{Kind: NodeFile, RedirectTo: "/" + edges[ji].Name, ID: edges[ji].ChildID}}
 						ji++
 					}
@@ -696,29 +697,31 @@ func BenchmarkCommitWalkFull(b *testing.B) {
 				pi, ji := 0, 0
 				for pi < len(pxarFiltered) || ji < len(edges) {
 					var ce commitEntry
-					if pi >= len(pxarFiltered) {
+					switch {
+					case pi >= len(pxarFiltered):
 						ce = commitEntry{name: edges[ji].Name, node: &GraphNode{Kind: NodeFile, HasData: true, Size: 4096, MtimeNs: 1}}
 						ji++
-					} else if ji >= len(edges) {
+					case ji >= len(edges):
 						ce = commitEntry{name: pxarFiltered[pi].name, pxarSlim: &pxarFiltered[pi]}
 						pi++
-					} else if pxarFiltered[pi].name < edges[ji].Name {
+					case pxarFiltered[pi].name < edges[ji].Name:
 						ce = commitEntry{name: pxarFiltered[pi].name, pxarSlim: &pxarFiltered[pi]}
 						pi++
-					} else {
+					default:
 						ce = commitEntry{name: edges[ji].Name, node: &GraphNode{Kind: NodeFile, HasData: true, Size: 4096, MtimeNs: 1}}
 						ji++
 					}
 
-					if ce.pxarSlim != nil && ce.pxarSlim.isReg {
+					switch {
+					case ce.pxarSlim != nil && ce.pxarSlim.isReg:
 						ce.sortKey = ce.pxarSlim.contentOffset
 						ow.pendingRefs = append(ow.pendingRefs, ce)
-					} else if ce.pxarSlim != nil && ce.pxarSlim.isDir {
+					case ce.pxarSlim != nil && ce.pxarSlim.isDir:
 						_ = w.BeginDirectory(ce.name, nil)
 						_ = w.EndDirectory()
-					} else if ce.node != nil && ce.node.HasData {
+					case ce.node != nil && ce.node.HasData:
 						_ = w.WriteEntryReader(&pxar.Entry{Path: ce.name, Kind: pxar.KindFile, FileSize: ce.node.Size}, nil, ce.node.Size)
-					} else {
+					default:
 						_ = w.WriteEntry(&pxar.Entry{Path: ce.name, Kind: pxar.KindFile}, nil)
 					}
 				}

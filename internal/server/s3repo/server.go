@@ -30,7 +30,7 @@ type instance struct {
 // stateDir keeps the pre-split objectstore paths so migrated repositories retain their key index and uploads.
 func stateDir() string { return filepath.Join(conf.StatePrefix, "objectstore") }
 
-var datastoreResolver func(string) (string, error)
+var datastoreResolver func(context.Context, string) (string, error)
 
 func start(ctx context.Context, r Repository) (*instance, error) {
 	var tlsConfig *tls.Config
@@ -55,7 +55,7 @@ func start(ctx context.Context, r Repository) (*instance, error) {
 	if err := handler.OpenMultipartSpool(filepath.Join(stateDir(), r.Name+"-uploads")); err != nil {
 		log.Error(err, "s3 repository "+r.Name+" multipart spool")
 	}
-	if err := handler.OpenKeyIndex(filepath.Join(stateDir(), r.Name+".db")); err != nil {
+	if err := handler.OpenKeyIndex(ctx, filepath.Join(stateDir(), r.Name+".db")); err != nil {
 		log.Error(err, "s3 repository "+r.Name+" key index; serving via snapshot scan")
 	}
 	var lc net.ListenConfig
@@ -81,7 +81,7 @@ func start(ctx context.Context, r Repository) (*instance, error) {
 			if err := handler.ReconcileIndex(ctx); err != nil {
 				log.Error(err, "s3 repository "+r.Name+" index reconcile")
 			}
-			if err := handler.ReapMultipartUploads(time.Now()); err != nil {
+			if err := handler.ReapMultipartUploads(ctx, time.Now()); err != nil {
 				log.Error(err, "s3 repository "+r.Name+" multipart reap")
 			}
 		}

@@ -308,19 +308,20 @@ func (d *ProgressDisplay) parseStats(stats string) {
 			}
 		} else {
 			var b int64
-			if strings.HasSuffix(f, "GiB") {
+			switch {
+			case strings.HasSuffix(f, "GiB"):
 				var v float64
 				if _, err := fmt.Sscanf(f, "%f GiB", &v); err != nil {
 					log.Error(err, "")
 				}
 				b = int64(v * 1024 * 1024 * 1024)
-			} else if strings.HasSuffix(f, "MiB") {
+			case strings.HasSuffix(f, "MiB"):
 				var v float64
 				if _, err := fmt.Sscanf(f, "%f MiB", &v); err != nil {
 					log.Error(err, "")
 				}
 				b = int64(v * 1024 * 1024)
-			} else if strings.HasSuffix(f, "KiB") {
+			case strings.HasSuffix(f, "KiB"):
 				var v float64
 				if _, err := fmt.Sscanf(f, "%f KiB", &v); err != nil {
 					log.Error(err, "")

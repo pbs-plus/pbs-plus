@@ -119,13 +119,14 @@ func (j *mtfJob) configForDataSet(ctx context.Context, ds mtfdb.DataSet, cfg tap
 	wantMachine := ds.MachineName
 	wantTime := ds.WriteTime
 
-	if bestTape != nil && bestTape.ssetPba > 0 {
+	switch {
+	case bestTape != nil && bestTape.ssetPba > 0:
 		offset := bestTape.pbaOffset
 		if offset == 0 {
 			offset = 1
 		}
 		cfg.SnapshotPBA = bestTape.ssetPba - offset
-	} else if ds.SSETPBA > 0 {
+	case ds.SSETPBA > 0:
 		if !haveStartCart {
 			return cfg, fmt.Errorf("cartridge for media sequence %d is not in the library; please insert tape %d of this media set and re-inventory", ds.FirstMediaSeq, ds.FirstMediaSeq)
 		}
@@ -134,7 +135,7 @@ func (j *mtfJob) configForDataSet(ctx context.Context, ds mtfdb.DataSet, cfg tap
 			offset = 1
 		}
 		cfg.SnapshotPBA = ds.SSETPBA - offset
-	} else {
+	default:
 		dsID := ds.ID
 		storeRef := j.store.MtfDB
 		cfg.OnSetMapRead = func(entry mtf.SetMapEntry) {

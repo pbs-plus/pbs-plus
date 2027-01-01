@@ -129,8 +129,8 @@ func (a *API) TargetsHandler() http.HandlerFunc {
 			cancel()
 		}
 
-		a.app.Target.OverlayStatus(filtered)
-		entries := a.app.Target.GetStatusEntries(filtered)
+		a.app.Target.OverlayStatus(r.Context(), filtered)
+		entries := a.app.Target.GetStatusEntries(r.Context(), filtered)
 
 		out := make([]TargetView, 0, len(filtered))
 		for _, t := range filtered {
@@ -197,8 +197,8 @@ func (a *API) TargetSingleHandler() http.HandlerFunc {
 			_ = a.app.Target.CheckStatus(checkCtx, slice, true, 10*time.Second, 1)
 			cancel()
 		}
-		a.app.Target.OverlayStatus(slice)
-		entries := a.app.Target.GetStatusEntries(slice)
+		a.app.Target.OverlayStatus(r.Context(), slice)
+		entries := a.app.Target.GetStatusEntries(r.Context(), slice)
 		var entryPtr *application.StatusEntry
 		if e, ok := entries[target.Name]; ok {
 			entryPtr = &e

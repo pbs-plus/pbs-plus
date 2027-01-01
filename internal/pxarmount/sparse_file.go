@@ -2,6 +2,7 @@ package pxarmount
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -95,8 +96,9 @@ func (fs *MutableFS) fillSparseMargins(fh *passFh, off, end uint64) (uint64, err
 		return blockSize, nil
 	}
 
+	head := min(off, uint64(stat.Size))
 	margins := [2][2]uint64{
-		{alignDown(off, blockSize), off},
+		{alignDown(head, blockSize), head},
 		{end, alignUp(end, blockSize)},
 	}
 
@@ -112,27 +114,146 @@ func (fs *MutableFS) fillSparseMargins(fh *passFh, off, end uint64) (uint64, err
 		holes[i] = hole
 	}
 
+	if !holes[0] && !holes[1] {
+		return blockSize, nil
+	}
+	extents, lowerSize, err := fs.overlayLayers(fh)
+	if err != nil {
+		return 0, err
+	}
 	for i, m := range margins {
 		if !holes[i] {
 			continue
 		}
-		start, stop := m[0], min(m[1], fh.lowerSize)
-		if start >= stop {
-			continue
-		}
-		buf := make([]byte, stop-start)
-		n, err := fs.pxar.readFileAt(fh.pxarNode, int64(start), buf)
-		if err != nil && err != io.EOF {
-			return 0, err
-		}
-		if n == 0 {
-			continue
-		}
-		if _, err := syscall.Pwrite(fh.fd, buf[:n], int64(start)); err != nil {
+		if err := fs.fillLowerGaps(fh, extents, m[0], min(m[1], lowerSize)); err != nil {
 			return 0, err
 		}
 	}
 	return blockSize, nil
+}
+
+func (fs *MutableFS) overlayLayers(fh *passFh) ([]dataExtent, uint64, error) {
+	node, err := fs.journal.GetNode(fh.nodeID)
+	if err != nil {
+		return nil, 0, err
+	}
+	if node == nil {
+		node = &GraphNode{LowerSize: fh.lowerSize}
+	}
+	return fs.sparseDataExtents(fh.ino, node), min(fh.lowerSize, node.LowerSize), nil
+}
+
+func uncopiedBlockSpans(copyEnd, reqEnd, blockSize uint64) [2][2]uint64 {
+	var spans [2][2]uint64
+	if copyEnd >= reqEnd || blockSize == 0 {
+		return spans
+	}
+	if copyEnd%blockSize != 0 {
+		spans[0] = [2]uint64{copyEnd, min(reqEnd, alignUp(copyEnd, blockSize))}
+	}
+	if reqEnd%blockSize != 0 {
+		reqBlockStart := alignDown(reqEnd, blockSize)
+		if reqBlockStart >= copyEnd {
+			spans[1] = [2]uint64{reqBlockStart, reqEnd}
+		}
+	}
+	return spans
+}
+
+func (fs *MutableFS) fillUncopied(fh *passFh, copyEnd, reqEnd, blockSize uint64) error {
+	if fh.pxarNode == nil {
+		return nil
+	}
+	spans := uncopiedBlockSpans(copyEnd, reqEnd, blockSize)
+	var extents []dataExtent
+	var lowerSize uint64
+	loaded := false
+	for _, span := range spans {
+		if span[0] >= span[1] {
+			continue
+		}
+		if !loaded {
+			var err error
+			extents, lowerSize, err = fs.overlayLayers(fh)
+			if err != nil {
+				return err
+			}
+			loaded = true
+		}
+		stop := min(span[1], lowerSize)
+		if span[0] >= stop {
+			continue
+		}
+		hole, err := blockIsHole(fh.fd, alignDown(span[0], blockSize), blockSize)
+		if err != nil {
+			return err
+		}
+		if hole {
+			continue
+		}
+		if err := fs.fillLowerGaps(fh, extents, span[0], stop); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (fs *MutableFS) fillLowerGaps(fh *passFh, extents []dataExtent, start, stop uint64) error {
+	for _, extent := range extents {
+		if extent.Start >= stop {
+			break
+		}
+		if extent.End <= start {
+			continue
+		}
+		if err := fs.fillFromLower(fh, start, extent.Start); err != nil {
+			return err
+		}
+		start = extent.End
+	}
+	return fs.fillFromLower(fh, start, stop)
+}
+
+func (fs *MutableFS) fillFromLower(fh *passFh, start, stop uint64) error {
+	if start >= stop {
+		return nil
+	}
+	buf := make([]byte, stop-start)
+	n, err := fs.pxar.readFileAt(fh.pxarNode, int64(start), buf)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return err
+	}
+	if n == 0 {
+		return nil
+	}
+	_, err = syscall.Pwrite(fh.fd, buf[:n], int64(start))
+	return err
+}
+
+func (fs *MutableFS) truncateBacked(re *ResolvedEntry, path string, size int64) error {
+	abs := fs.mutablePath(path)
+	if re.Node == nil || !re.Node.SparseData {
+		return os.Truncate(abs, size)
+	}
+	f, err := os.OpenFile(abs, os.O_WRONLY, 0)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err := f.Close(); err != nil {
+			log.Error(err, "")
+		}
+	}()
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	boundary := uint64(min(size, info.Size()))
+	fh := fs.newFh(int(f.Fd()), path, re.Inode, re)
+	if _, err := fs.fillSparseMargins(fh, boundary, boundary); err != nil {
+		return err
+	}
+	return f.Truncate(size)
 }
 
 // rebuildDataExtents recovers extents from the file's allocation map after a
@@ -327,7 +448,7 @@ func (fs *MutableFS) readLowerRange(graphNode *GraphNode, lowerNode *node, dest 
 	if uint64(n) != length {
 		return io.ErrUnexpectedEOF
 	}
-	if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
+	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
 		return err
 	}
 	return nil
@@ -363,7 +484,7 @@ func (r *sparseReaderAt) ReadAt(dest []byte, offset int64) (int, error) {
 	return n, err
 }
 
-func (fs *MutableFS) openBackedFile(relPath string, graphNode *GraphNode) (io.ReadCloser, int64, error) {
+func (fs *MutableFS) openBackedFile(relPath string) (io.ReadCloser, int64, error) {
 	abs := fs.mutablePath(relPath)
 	file, err := os.Open(abs)
 	if err != nil {
@@ -374,17 +495,15 @@ func (fs *MutableFS) openBackedFile(relPath string, graphNode *GraphNode) (io.Re
 		_ = file.Close()
 		return nil, 0, err
 	}
-	if graphNode == nil && fs.journal == nil {
+	if fs.journal == nil {
 		return file, info.Size(), nil
 	}
-	if graphNode == nil {
-		resolved, status := fs.resolve(relPath)
-		if status != fuse.OK || resolved.Node == nil {
-			_ = file.Close()
-			return nil, 0, fmt.Errorf("resolve backed file %q: %s", relPath, status)
-		}
-		graphNode = resolved.Node
+	resolved, status := fs.resolve(relPath)
+	if status != fuse.OK || resolved.Node == nil {
+		_ = file.Close()
+		return nil, 0, fmt.Errorf("resolve backed file %q: %s", relPath, status)
 	}
+	graphNode := resolved.Node
 	if !graphNode.SparseData {
 		return file, info.Size(), nil
 	}

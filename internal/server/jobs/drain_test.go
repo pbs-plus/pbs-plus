@@ -18,13 +18,13 @@ func TestEngine_DrainWaitActiveAndCrossProcessCancelAndRetry(t *testing.T) {
 	t.Cleanup(cancel)
 
 	dbPath := filepath.Join(t.TempDir(), "jobs.db")
-	db1, err := jobdb.Open(dbPath)
+	db1, err := jobdb.Open(t.Context(), dbPath)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db1.Close() })
 
-	db2, err := jobdb.Open(dbPath)
+	db2, err := jobdb.Open(t.Context(), dbPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,7 +139,7 @@ func TestEngine_DrainWaitActiveAndCrossProcessCancelAndRetry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	waitForWorkflowState(t, ctx, p2, jobB.ID, jobdb.StateSucceeded)
+	waitForWorkflowState(ctx, t, p2, jobB.ID, jobdb.StateSucceeded)
 	if p1RanB.Load() {
 		t.Fatal("draining p1 should not have claimed jobB")
 	}
@@ -151,7 +151,7 @@ func TestEngine_DrainWaitActiveAndCrossProcessCancelAndRetry(t *testing.T) {
 	if _, err := p2.Cancel(ctx, jobA.ID); err != nil {
 		t.Fatalf("p2.Cancel(jobA): %v", err)
 	}
-	jobAFinal := waitForWorkflowState(t, ctx, p2, jobA.ID, jobdb.StateCanceled)
+	jobAFinal := waitForWorkflowState(ctx, t, p2, jobA.ID, jobdb.StateCanceled)
 	if jobAFinal.State != jobdb.StateCanceled {
 		t.Fatalf("jobA state = %q, want canceled", jobAFinal.State)
 	}
@@ -187,7 +187,7 @@ func TestEngine_DrainWaitActiveAndCrossProcessCancelAndRetry(t *testing.T) {
 		t.Fatalf("WaitActive after retryable attempt 1: %v", err)
 	}
 	p2.ResumeClaiming()
-	jobCFinal := waitForWorkflowState(t, ctx, p2, jobC.ID, jobdb.StateSucceeded)
+	jobCFinal := waitForWorkflowState(ctx, t, p2, jobC.ID, jobdb.StateSucceeded)
 	if jobCFinal.Attempt != 2 {
 		t.Fatalf("jobC attempt = %d, want 2 (attempt 1 in p1, attempt 2 in p2)", jobCFinal.Attempt)
 	}

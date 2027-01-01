@@ -2,13 +2,15 @@ package operator
 
 import (
 	"context"
-	"errors"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/pbs-plus/pbs-plus/internal/agent/agentfs/fswire"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -19,14 +21,15 @@ import (
 )
 
 type fakeRestoreRequestClient struct {
-	cluster   string
-	mu        sync.Mutex
-	triggers  []AgentRestoreRequest
-	statuses  []AgentRestoreResponse
-	statusErr error
-	deleted   []string
-	statusIx  int
-	statusCnt int
+	cluster     string
+	mu          sync.Mutex
+	triggers    []AgentRestoreRequest
+	triggerErrs []error
+	statuses    []AgentRestoreResponse
+	statusErr   error
+	deleted     []string
+	statusIx    int
+	statusCnt   int
 }
 
 func (f *fakeRestoreRequestClient) ClusterName() string { return f.cluster }
@@ -35,6 +38,13 @@ func (f *fakeRestoreRequestClient) TriggerAgentRestore(_ context.Context, req Ag
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.triggers = append(f.triggers, req)
+	if len(f.triggerErrs) > 0 {
+		err := f.triggerErrs[0]
+		f.triggerErrs = f.triggerErrs[1:]
+		if err != nil {
+			return AgentRestoreResponse{}, err
+		}
+	}
 	return AgentRestoreResponse{
 		ID:        req.ID,
 		Snapshot:  "host/prod-job/1700000000",
@@ -113,31 +123,25 @@ func TestParseRestoreRequestAndNamespaceAllowlist(t *testing.T) {
 
 	tracker := NewTargetTracker(nil, nil)
 	tracker.pvcs["staging/dest-pvc"] = buildPVCInfo(&corev1.PersistentVolumeClaim{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:        "dest-pvc",
-			Namespace:   "staging",
-			Annotations: map[string]string{BackupAnnotation: "true"},
-		},
-		Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound},
+		Name:        "dest-pvc",
+		Namespace:   "staging",
+		Annotations: map[string]string{BackupAnnotation: "true"},
+		Status:      corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound},
 	})
 	tracker.pvcs["prod/allowed-pvc"] = buildPVCInfo(&corev1.PersistentVolumeClaim{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "allowed-pvc",
-			Namespace: "prod",
-			Annotations: map[string]string{
-				BackupAnnotation:                   "true",
-				AllowRestoreToNamespacesAnnotation: "staging, dev",
-			},
+		Name:      "allowed-pvc",
+		Namespace: "prod",
+		Annotations: map[string]string{
+			BackupAnnotation:                   "true",
+			AllowRestoreToNamespacesAnnotation: "staging, dev",
 		},
 		Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound},
 	})
 	tracker.pvcs["prod/private-pvc"] = buildPVCInfo(&corev1.PersistentVolumeClaim{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:        "private-pvc",
-			Namespace:   "prod",
-			Annotations: map[string]string{BackupAnnotation: "true"},
-		},
-		Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound},
+		Name:        "private-pvc",
+		Namespace:   "prod",
+		Annotations: map[string]string{BackupAnnotation: "true"},
+		Status:      corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound},
 	})
 	tracker.dbTargets["db/prod/prod-pg"] = DatabaseTargetInfo{
 		Namespace:                "prod",
@@ -243,20 +247,16 @@ func TestRestoreRequestControllerLifecycleIsolationAndOneShot(t *testing.T) {
 
 	tracker := NewTargetTracker(nil, nil)
 	tracker.pvcs["app/data-pvc"] = buildPVCInfo(&corev1.PersistentVolumeClaim{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:        "data-pvc",
-			Namespace:   "app",
-			Annotations: map[string]string{BackupAnnotation: "true"},
-		},
-		Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound},
+		Name:        "data-pvc",
+		Namespace:   "app",
+		Annotations: map[string]string{BackupAnnotation: "true"},
+		Status:      corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound},
 	})
 	tracker.pvcs["prod/secret-pvc"] = buildPVCInfo(&corev1.PersistentVolumeClaim{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:        "secret-pvc",
-			Namespace:   "prod",
-			Annotations: map[string]string{BackupAnnotation: "true"},
-		},
-		Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound},
+		Name:        "secret-pvc",
+		Namespace:   "prod",
+		Annotations: map[string]string{BackupAnnotation: "true"},
+		Status:      corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound},
 	})
 
 	client := &fakeRestoreRequestClient{
@@ -360,7 +360,7 @@ func TestRestoreRequestController404AndDeletedWhileRunning(t *testing.T) {
 		}, rrRunning)
 		client := &fakeRestoreRequestClient{
 			cluster:   "kind-e2e",
-			statusErr: errors.New("server returned status 404 for /plus/agent/restore/k8s-rr-missing: restore job not found"),
+			statusErr: &HTTPStatusError{StatusCode: http.StatusNotFound, Path: "/plus/agent/restore/k8s-rr-missing", Body: "restore job not found"},
 		}
 
 		dynFactory := dynamicinformer.NewFilteredDynamicSharedInformerFactory(dyn, 0, metav1.NamespaceAll, nil)
@@ -491,4 +491,99 @@ func TestRestoreRequestController404AndDeletedWhileRunning(t *testing.T) {
 			t.Fatal("RestoreRequestController.Run did not shut down cleanly")
 		}
 	})
+}
+
+func TestRestoreRequestControllerRetriesTriggerAfter404TargetSync(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	rr := &unstructured.Unstructured{
+		Object: map[string]any{
+			"apiVersion": "pbs-plus.io/v1alpha1",
+			"kind":       "RestoreRequest",
+			"metadata": map[string]any{
+				"name":      "retry-after-404",
+				"namespace": "app",
+				"uid":       "uid-retry-404",
+			},
+			"spec": map[string]any{
+				"targetRef": map[string]any{"kind": "PersistentVolumeClaim", "name": "data-pvc"},
+				"source":    map[string]any{"store": "test"},
+			},
+		},
+	}
+
+	scheme := runtime.NewScheme()
+	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(scheme, map[schema.GroupVersionResource]string{
+		RestoreRequestGVR: "RestoreRequestList",
+	}, rr)
+
+	var syncCalls atomic.Int32
+	tracker := NewTargetTracker(nil, func(_ context.Context, _ []fswire.DriveInfo) error {
+		syncCalls.Add(1)
+		return nil
+	})
+	tracker.pvcs["app/data-pvc"] = buildPVCInfo(&corev1.PersistentVolumeClaim{
+		Name:        "data-pvc",
+		Namespace:   "app",
+		Annotations: map[string]string{BackupAnnotation: "true"},
+		Status:      corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound},
+	})
+
+	client := &fakeRestoreRequestClient{
+		cluster: "kind-e2e",
+		triggerErrs: []error{
+			&HTTPStatusError{StatusCode: http.StatusNotFound, Path: "/plus/agent/restore", Body: "target not found"},
+			nil,
+		},
+	}
+
+	dynFactory := dynamicinformer.NewFilteredDynamicSharedInformerFactory(dyn, 0, metav1.NamespaceAll, nil)
+	rrInformer := dynFactory.ForResource(RestoreRequestGVR)
+	ctrl := NewRestoreRequestController(rrInformer.Lister(), dyn, tracker, client, func() bool { return true })
+	ctrl.pollInterval = 10 * time.Millisecond
+	if _, err := rrInformer.Informer().AddEventHandler(ctrl.EventHandler()); err != nil {
+		t.Fatal(err)
+	}
+
+	dynFactory.Start(ctx.Done())
+	done := make(chan struct{})
+	go func() {
+		ctrl.Run(ctx, 1)
+		close(done)
+	}()
+
+	deadline := time.Now().Add(5 * time.Second)
+	var finalPhase string
+	for time.Now().Before(deadline) {
+		obj, err := dyn.Resource(RestoreRequestGVR).Namespace("app").Get(ctx, "retry-after-404", metav1.GetOptions{})
+		if err == nil {
+			phase, _, _ := unstructured.NestedString(obj.Object, "status", "phase")
+			finalPhase = phase
+			if phase == RestorePhaseSucceeded {
+				break
+			}
+			if phase == RestorePhaseFailed {
+				msg, _, _ := unstructured.NestedString(obj.Object, "status", "message")
+				t.Fatalf("expected retry after 404 to succeed, got Failed: %s", msg)
+			}
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if finalPhase != RestorePhaseSucceeded {
+		t.Fatalf("final phase = %q, want %q", finalPhase, RestorePhaseSucceeded)
+	}
+
+	client.mu.Lock()
+	triggerCount := len(client.triggers)
+	client.mu.Unlock()
+	if triggerCount != 2 {
+		t.Fatalf("TriggerAgentRestore called %d times, want 2 (initial 404 + retry)", triggerCount)
+	}
+	if got := syncCalls.Load(); got != 1 {
+		t.Fatalf("target sync called %d times, want 1", got)
+	}
+
+	cancel()
+	<-done
 }

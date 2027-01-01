@@ -47,7 +47,7 @@ func TestZipEntryMtimeHonorsExtendedTimestamp(t *testing.T) {
 	want := time.Date(2024, 3, 5, 14, 30, 6, 0, loc)
 
 	ov := testOverlay(t, buildZipModified(t, []mtimeEntry{{"a.txt", want}}))
-	got := ov.entryAttr("a.txt", ov.byName["a.txt"]).LastWriteTime
+	got := ov.entryAttr(ov.byName["a.txt"]).LastWriteTime
 	if got != want.Unix() {
 		t.Errorf("LastWriteTime = %d (%s), want %d (%s); off by %ds",
 			got, time.Unix(got, 0).UTC(), want.Unix(), want.UTC(), got-want.Unix())
@@ -59,7 +59,7 @@ func TestZipEntryMtimeOddSecond(t *testing.T) {
 	want := time.Date(2024, 3, 5, 14, 30, 7, 0, time.UTC)
 
 	ov := testOverlay(t, buildZipModified(t, []mtimeEntry{{"odd.txt", want}}))
-	got := ov.entryAttr("odd.txt", ov.byName["odd.txt"]).LastWriteTime
+	got := ov.entryAttr(ov.byName["odd.txt"]).LastWriteTime
 	if got != want.Unix() {
 		t.Errorf("LastWriteTime = %d (%s), want %d (%s)",
 			got, time.Unix(got, 0).UTC(), want.Unix(), want)

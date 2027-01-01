@@ -64,7 +64,7 @@ func setServiceLogger(l *Logger) error {
 	}
 
 	logPath := `C:\ProgramData\PBS Plus Agent\agent.log`
-	_ = os.MkdirAll(filepath.Dir(logPath), os.ModeDir)
+	_ = os.MkdirAll(filepath.Dir(logPath), 0o755)
 
 	rotator := &lumberjack.Logger{
 		Filename:   logPath,

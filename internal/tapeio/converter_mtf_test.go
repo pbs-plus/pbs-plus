@@ -85,8 +85,7 @@ func TestMtfToPxarMeta_ModTimeFallback(t *testing.T) {
 
 			foundW := false
 			for _, xa := range meta.XAttrs {
-				switch string(xa.Name()) {
-				case "user.lastwritetime":
+				if string(xa.Name()) == "user.lastwritetime" {
 					if !tt.wantXattrW {
 						t.Error("unexpected user.lastwritetime xattr")
 					}

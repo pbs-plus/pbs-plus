@@ -3,10 +3,12 @@
 package agentdist
 
 import (
+	"context"
 	"crypto/sha256"
 	"embed"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -43,7 +45,10 @@ var (
 
 var downloadFlight singleflight.Group
 
-const maxDownloadSize = 200 << 20
+const (
+	maxDownloadSize   = 200 << 20
+	unsetAgentVersion = "v0.0.0"
+)
 
 var githubDownloadClient = &http.Client{
 	Timeout: 10 * time.Minute,
@@ -109,11 +114,11 @@ func getCachedOrFetch(targetURL, filename, expectedChecksum string, w http.Respo
 	// only renamed to cachePath AFTER checksum verification passes,
 	// preventing any request from serving an unverified file.
 	_, err, _ := downloadFlight.Do(filename, func() (any, error) {
-		return nil, downloadAndVerify(targetURL, cachePath, filename, expectedChecksum)
+		return nil, downloadAndVerify(context.WithoutCancel(r.Context()), targetURL, cachePath, filename, expectedChecksum)
 	})
 	if err != nil {
-		fe, ok := err.(*fetchError)
-		if !ok {
+		var fe *fetchError
+		if !errors.As(err, &fe) {
 			fe = &fetchError{status: http.StatusInternalServerError, message: err.Error()}
 		}
 		http.Error(w, fe.message, fe.status)
@@ -127,8 +132,13 @@ func getCachedOrFetch(targetURL, filename, expectedChecksum string, w http.Respo
 // computing its sha256 in-flight, verifies the checksum, and only then
 // atomically renames the temp file to cachePath. This ensures no request
 // can ever observe an unverified file at cachePath (no TOCTOU race).
-func downloadAndVerify(targetURL, cachePath, filename, expectedChecksum string) error {
-	resp, err := githubDownloadClient.Get(targetURL)
+func downloadAndVerify(ctx context.Context, targetURL, cachePath, filename, expectedChecksum string) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
+	if err != nil {
+		log.Error(err, "")
+		return &fetchError{status: http.StatusInternalServerError, message: "Failed to build upstream request"}
+	}
+	resp, err := githubDownloadClient.Do(req)
 	if err != nil {
 		log.Error(err, "")
 		return &fetchError{status: http.StatusBadGateway, message: "Failed to reach upstream"}
@@ -235,11 +245,10 @@ func AgentInstallScriptHandler(app *application.Runtime, version string) http.Ha
 			hostname = hostnameWithoutPort
 		}
 
-		baseServerUrl := fmt.Sprintf("%s://%s%s", scheme, hostname, conf.AgentAPIPort)
+		baseServerURL := fmt.Sprintf("%s://%s%s", scheme, hostname, conf.AgentAPIPort)
 
 		config := ScriptConfig{
-			ServerUrl: baseServerUrl,
-			AgentUrl:  baseServerUrl + "/api2/json/plus/binary",
+			ServerURL: baseServerURL,
 		}
 
 		if token := r.URL.Query().Get("t"); token != "" {
@@ -284,7 +293,7 @@ func VersionHandler(app *application.Runtime, version string) http.HandlerFunc {
 	}
 }
 
-const PBS_DOWNLOAD_BASE = "https://github.com/pbs-plus/pbs-plus/releases/download/"
+const pbsDownloadBase = "https://github.com/pbs-plus/pbs-plus/releases/download/"
 
 type PlatformInfo struct {
 	OS   string
@@ -332,13 +341,14 @@ func buildFilename(component, version string, platform PlatformInfo) string {
 	return fmt.Sprintf("%s-%s-%s-%s%s", component, version, platform.OS, platform.Arch, platform.Ext)
 }
 
-func DownloadMsiHandler(app *application.Runtime, version string) http.HandlerFunc {
+func downloadAgentArtifactHandler(version string, filenameFor func(version string, platform PlatformInfo) string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if version == "v0.0.0" {
-			version = "dev"
+		resolved := version
+		if resolved == unsetAgentVersion {
+			resolved = "dev"
 		}
 
-		if err := validateVersion(version); err != nil {
+		if err := validateVersion(resolved); err != nil {
 			log.Error(err, "")
 			http.Error(w, "Invalid version", http.StatusBadRequest)
 			return
@@ -351,115 +361,51 @@ func DownloadMsiHandler(app *application.Runtime, version string) http.HandlerFu
 			return
 		}
 
-		filename := fmt.Sprintf("pbs-plus-agent-%s-%s-%s.msi", version, platform.OS, platform.Arch)
-		targetURL := fmt.Sprintf("%s%s/%s", PBS_DOWNLOAD_BASE, version, filename)
+		filename := filenameFor(resolved, platform)
+		targetURL := fmt.Sprintf("%s%s/%s", pbsDownloadBase, resolved, filename)
 		checksum, _ := embeddedChecksum(filename)
 		getCachedOrFetch(targetURL, filename, checksum, w, r)
 	}
+}
+
+func msiFilename(version string, platform PlatformInfo) string {
+	return fmt.Sprintf("pbs-plus-agent-%s-%s-%s.msi", version, platform.OS, platform.Arch)
+}
+
+func binaryFilename(version string, platform PlatformInfo) string {
+	return buildFilename("pbs-plus-agent", version, platform)
+}
+
+func sigFilename(version string, platform PlatformInfo) string {
+	return fmt.Sprintf("pbs-plus-agent-%s-%s-%s.sig", version, platform.OS, platform.Arch)
+}
+
+func ecdsaSigFilename(version string, platform PlatformInfo) string {
+	return fmt.Sprintf("pbs-plus-agent-%s-%s-%s.ecdsa-sig", version, platform.OS, platform.Arch)
+}
+
+func checksumFilename(version string, platform PlatformInfo) string {
+	return buildFilename("pbs-plus-agent", version, platform) + ".sha256"
+}
+
+func DownloadMsiHandler(app *application.Runtime, version string) http.HandlerFunc {
+	return downloadAgentArtifactHandler(version, msiFilename)
 }
 
 func DownloadBinaryHandler(app *application.Runtime, version string) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if version == "v0.0.0" {
-			version = "dev"
-		}
-
-		if err := validateVersion(version); err != nil {
-			log.Error(err, "")
-			http.Error(w, "Invalid version", http.StatusBadRequest)
-			return
-		}
-
-		platform, err := parsePlatformParams(r)
-		if err != nil {
-			log.Error(err, "")
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-
-		filename := buildFilename("pbs-plus-agent", version, platform)
-		targetURL := fmt.Sprintf("%s%s/%s", PBS_DOWNLOAD_BASE, version, filename)
-		checksum, _ := embeddedChecksum(filename)
-		getCachedOrFetch(targetURL, filename, checksum, w, r)
-	}
+	return downloadAgentArtifactHandler(version, binaryFilename)
 }
 
 func DownloadSigHandler(app *application.Runtime, version string) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if version == "v0.0.0" {
-			version = "dev"
-		}
-
-		if err := validateVersion(version); err != nil {
-			log.Error(err, "")
-			http.Error(w, "Invalid version", http.StatusBadRequest)
-			return
-		}
-
-		platform, err := parsePlatformParams(r)
-		if err != nil {
-			log.Error(err, "")
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-
-		filename := fmt.Sprintf("pbs-plus-agent-%s-%s-%s.sig", version, platform.OS, platform.Arch)
-		targetURL := fmt.Sprintf("%s%s/%s", PBS_DOWNLOAD_BASE, version, filename)
-		checksum, _ := embeddedChecksum(filename)
-		getCachedOrFetch(targetURL, filename, checksum, w, r)
-	}
+	return downloadAgentArtifactHandler(version, sigFilename)
 }
 
 func DownloadECDSASigHandler(app *application.Runtime, version string) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if version == "v0.0.0" {
-			version = "dev"
-		}
-
-		if err := validateVersion(version); err != nil {
-			log.Error(err, "")
-			http.Error(w, "Invalid version", http.StatusBadRequest)
-			return
-		}
-
-		platform, err := parsePlatformParams(r)
-		if err != nil {
-			log.Error(err, "")
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-
-		filename := fmt.Sprintf("pbs-plus-agent-%s-%s-%s.ecdsa-sig", version, platform.OS, platform.Arch)
-		targetURL := fmt.Sprintf("%s%s/%s", PBS_DOWNLOAD_BASE, version, filename)
-		checksum, _ := embeddedChecksum(filename)
-		getCachedOrFetch(targetURL, filename, checksum, w, r)
-	}
+	return downloadAgentArtifactHandler(version, ecdsaSigFilename)
 }
 
 func DownloadChecksumHandler(app *application.Runtime, version string) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if version == "v0.0.0" {
-			version = "dev"
-		}
-
-		if err := validateVersion(version); err != nil {
-			log.Error(err, "")
-			http.Error(w, "Invalid version", http.StatusBadRequest)
-			return
-		}
-
-		platform, err := parsePlatformParams(r)
-		if err != nil {
-			log.Error(err, "")
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-
-		filename := buildFilename("pbs-plus-agent", version, platform) + ".sha256"
-		targetURL := fmt.Sprintf("%s%s/%s", PBS_DOWNLOAD_BASE, version, filename)
-		checksum, _ := embeddedChecksum(filename)
-		getCachedOrFetch(targetURL, filename, checksum, w, r)
-	}
+	return downloadAgentArtifactHandler(version, checksumFilename)
 }
 
 func CAFingerprintHandler(app *application.Runtime) http.HandlerFunc {
@@ -489,8 +435,7 @@ type VersionResponse struct {
 }
 
 type ScriptConfig struct {
-	AgentUrl            string
-	ServerUrl           string
+	ServerURL           string
 	BootstrapToken      string
 	ServerCAFingerprint string
 }

@@ -66,7 +66,9 @@ func TestMultipartFPutObjectRoundTrip(t *testing.T) {
 	}
 
 	opts := minio.GetObjectOptions{}
-	opts.SetRange(int64(partSize-2), int64(partSize+2))
+	if err := opts.SetRange(int64(partSize-2), int64(partSize+2)); err != nil {
+		t.Fatalf("set range: %v", err)
+	}
 	reader, err = client.GetObject(ctx, "mariadb", "big/dump.xb", opts)
 	if err != nil {
 		t.Fatalf("ranged get: %v", err)
@@ -195,7 +197,7 @@ func TestMultipartCompleteRejectsBadETag(t *testing.T) {
 	if !strings.Contains(strings.ToLower(response.Status), "bad request") {
 		t.Fatalf("status text = %q", response.Status)
 	}
-	if dir, err := handler.uploadDir(testConfig().Buckets[0], uploadID); err != nil {
+	if dir, err := handler.uploadDir(t.Context(), testConfig().Buckets[0], uploadID); err != nil {
 		t.Fatal(err)
 	} else if _, err := os.Stat(dir); err != nil {
 		t.Fatalf("failed upload removed its spool: %v", err)
@@ -214,7 +216,7 @@ func TestReapMultipartUploads(t *testing.T) {
 	}
 
 	now := time.Now()
-	if err := handler.ReapMultipartUploads(now); err != nil {
+	if err := handler.ReapMultipartUploads(t.Context(), now); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(staleDir); !os.IsNotExist(err) {
@@ -307,4 +309,55 @@ func TestListPartsAndUploads(t *testing.T) {
 
 	response = serve(t, handler, signedObjectRequest(t, http.MethodGet, "http://s3.test/mariadb/"+key+"?uploadId=unknown"))
 	mustStatus(t, response, http.StatusNotFound)
+}
+
+func TestMultipartRejectsTraversalUploadID(t *testing.T) {
+	handler, _, _ := newRoundTripHandler(t)
+	decoyDir := filepath.Join(filepath.Dir(handler.multipartDir), "decoy")
+	if err := os.MkdirAll(decoyDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeMultipartJournal(decoyDir, multipartJournal{
+		Bucket: "mariadb",
+		Key:    "escape.sql.gz",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	response := serve(t, handler, signedObjectRequest(t, http.MethodDelete, "http://s3.test/mariadb/escape.sql.gz?uploadId=../decoy"))
+	mustStatus(t, response, http.StatusNotFound)
+	if _, err := os.Stat(decoyDir); err != nil {
+		t.Fatalf("decoy directory outside spool was affected: %v", err)
+	}
+}
+
+func TestListMultipartUploadsSkipsInvalidUploadID(t *testing.T) {
+	handler, _, _ := newRoundTripHandler(t)
+	validID := startMultipartUpload(t, handler, "valid.sql.gz")
+
+	invalidDir := filepath.Join(handler.multipartDir, "not-hex-id")
+	if err := os.MkdirAll(invalidDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeMultipartJournal(invalidDir, multipartJournal{
+		Bucket:    "mariadb",
+		Key:       "spoof.sql.gz",
+		Initiated: time.Now().Unix(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	response := serve(t, handler, signedObjectRequest(t, http.MethodGet, "http://s3.test/mariadb?uploads"))
+	mustStatus(t, response, http.StatusOK)
+	data, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := string(data)
+	if !strings.Contains(body, "<UploadId>"+validID+"</UploadId>") {
+		t.Fatalf("list uploads missing valid upload %q: %s", validID, body)
+	}
+	if strings.Contains(body, "not-hex-id") || strings.Contains(body, "spoof.sql.gz") {
+		t.Fatalf("list uploads included non-hex upload directory: %s", body)
+	}
 }

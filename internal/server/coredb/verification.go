@@ -14,147 +14,173 @@ import (
 	"github.com/pbs-plus/pbs-plus/internal/log"
 	"github.com/pbs-plus/pbs-plus/internal/proxmox/tasklog"
 	"github.com/pbs-plus/pbs-plus/internal/server/coredb/corequery"
+	"github.com/pbs-plus/pbs-plus/internal/sqldb"
 	"github.com/pbs-plus/pbs-plus/internal/validate"
 )
 
-func (db *Store) CreateVerificationJob(tx *Transaction, job VerificationJob) (err error) {
-	var commitNeeded bool
-	q := db.queries
-
-	if tx == nil {
-		tx, err = db.NewTransaction()
-		if err != nil {
-			return fmt.Errorf("CreateVerificationJob: failed to begin transaction: %w", err)
-		}
-		defer func() {
-			if p := recover(); p != nil {
-				if err := tx.Rollback(); err != nil {
-					log.Error(err, "")
-				}
-				panic(p)
-			} else if err != nil {
-				if rbErr := tx.Rollback(); rbErr != nil && !errors.Is(rbErr, sql.ErrTxDone) {
-					log.Error(fmt.Errorf("CreateVerificationJob: failed to rollback transaction: %w", rbErr), "")
-				}
-			} else if commitNeeded {
-				if cErr := tx.Commit(); cErr != nil {
-					err = fmt.Errorf("CreateVerificationJob: failed to commit transaction: %w", cErr)
-					log.Error(err, "")
-				}
-			} else {
-				if rbErr := tx.Rollback(); rbErr != nil && !errors.Is(rbErr, sql.ErrTxDone) {
-					log.Error(fmt.Errorf("CreateVerificationJob: failed to rollback transaction: %w", rbErr), "")
-				}
-			}
-		}()
+func verificationJobFromRow(row corequery.VerificationJob) VerificationJob {
+	job := VerificationJob{
+		ID:                  row.ID,
+		BackupJobID:         row.BackupJobID,
+		Store:               row.Store,
+		Namespace:           sqldb.FromNullString(row.Namespace),
+		Mode:                row.Mode,
+		Schedule:            sqldb.FromNullString(row.Schedule),
+		Comment:             sqldb.FromNullString(row.Comment),
+		NotificationMode:    sqldb.FromNullString(row.NotificationMode),
+		Retry:               int(sqldb.FromNullInt64(row.Retry)),
+		RetryInterval:       int(sqldb.FromNullInt64(row.RetryInterval)),
+		RunOnBackupComplete: sqldb.FromNullInt64ToBool(row.RunOnBackupComplete),
+		PendingSince:        sqldb.FromNullInt64(row.PendingSince),
+		History: JobHistory{
+			LastRunUpid:           sqldb.FromNullString(row.LastRunUpid),
+			LastSuccessfulUpid:    sqldb.FromNullString(row.LastSuccessfulUpid),
+			LastRunStatus:         JobStatus(sqldb.FromNullInt64(row.LastRunStatus)),
+			RetryCount:            int(sqldb.FromNullInt64(row.RetryCount)),
+			LastRunStarttime:      sqldb.FromNullInt64(row.LastRunStarttime),
+			LastRunEndtime:        sqldb.FromNullInt64(row.LastRunEndtime),
+			LastSuccessfulEndtime: sqldb.FromNullInt64(row.LastSuccessfulEndtime),
+		},
+		CreatedAt: sqldb.FromNullInt64(row.CreatedAt),
 	}
-	q = db.queries.WithTx(tx.Tx)
 
-	if job.ID == "" {
-		var baseID string
-		if job.BackupJobID != "" {
-			baseID = validate.Slugify(job.BackupJobID) + "-verify"
-		} else if job.Namespace != "" {
-			baseID = validate.Slugify(job.Store+"-"+strings.ReplaceAll(job.Namespace, "/", "-")) + "-verify"
-		} else {
-			baseID = validate.Slugify(job.Store) + "-verify"
+	if spotConfigStr := sqldb.FromNullString(row.SpotConfig); spotConfigStr != "" {
+		if err := json.Unmarshal([]byte(spotConfigStr), &job.SpotConfig); err != nil {
+			log.Error(err, "failed to unmarshal spot_config", "id", row.ID)
 		}
-		if baseID == "-verify" {
-			return errors.New("invalid backup_job_id: slugified value is empty")
+	}
+
+	return job
+}
+
+func verificationResultFromRow(row corequery.VerificationResult) VerificationResult {
+	r := VerificationResult{
+		ID:                int(row.ID),
+		VerificationJobID: row.VerificationJobID,
+		UPID:              sqldb.FromNullString(row.Upid),
+		Snapshot:          row.Snapshot,
+		SnapshotTime:      row.SnapshotTime,
+		TotalFiles:        int(sqldb.FromNullInt64(row.TotalFiles)),
+		VerifiedFiles:     int(sqldb.FromNullInt64(row.VerifiedFiles)),
+		FailedFiles:       int(sqldb.FromNullInt64(row.FailedFiles)),
+		SkippedFiles:      int(sqldb.FromNullInt64(row.SkippedFiles)),
+		Status:            sqldb.FromNullString(row.Status),
+		StartedAt:         sqldb.FromNullInt64(row.StartedAt),
+		CompletedAt:       sqldb.FromNullInt64(row.CompletedAt),
+		TotalPopulation:   int(row.TotalPopulation),
+	}
+
+	if detailsStr := sqldb.FromNullString(row.Details); detailsStr != "" {
+		if err := json.Unmarshal([]byte(detailsStr), &r.Details); err != nil {
+			log.Error(err, "failed to unmarshal details", "id", row.ID)
 		}
-		for idx := range maxAttempts {
-			var newID string
-			if idx == 0 {
-				newID = baseID
-			} else {
-				newID = fmt.Sprintf("%s-%d", baseID, idx)
-			}
-			_, err := db.readQueries.VerificationJobExists(db.ctx, newID)
-			if errors.Is(err, sql.ErrNoRows) {
-				job.ID = newID
-				break
-			}
-			if err != nil {
-				return fmt.Errorf("CreateVerificationJob: error checking existence: %w", err)
-			}
-		}
+	}
+
+	return r
+}
+
+const verificationIDSuffix = "-verify"
+
+func (db *Store) CreateVerificationJob(tx *Transaction, job VerificationJob) error {
+	return db.withTxHandle(db.ctx, tx, func(tx *Transaction, q *corequery.Queries) error {
 		if job.ID == "" {
-			return fmt.Errorf("failed to generate a unique verification job ID after %d attempts", maxAttempts)
+			var baseID string
+			switch {
+			case job.BackupJobID != "":
+				baseID = validate.Slugify(job.BackupJobID) + verificationIDSuffix
+			case job.Namespace != "":
+				baseID = validate.Slugify(job.Store+"-"+strings.ReplaceAll(job.Namespace, "/", "-")) + verificationIDSuffix
+			default:
+				baseID = validate.Slugify(job.Store) + verificationIDSuffix
+			}
+			if baseID == verificationIDSuffix {
+				return errors.New("invalid backup_job_id: slugified value is empty")
+			}
+			id, err := sqldb.RetryUniqueID(baseID, maxAttempts, func(newID string) (bool, error) {
+				_, err := db.readQueries.VerificationJobExists(db.ctx, newID)
+				if errors.Is(err, sql.ErrNoRows) {
+					return false, nil
+				}
+				if err != nil {
+					return false, fmt.Errorf("CreateVerificationJob: error checking existence: %w", err)
+				}
+				return true, nil
+			})
+			if err != nil {
+				return err
+			}
+			job.ID = id
 		}
-	}
 
-	if job.BackupJobID == "" && job.TargetMode != "namespace" {
-		return fmt.Errorf("%w: backup_job_id is required", ErrValidationFailed)
-	}
-	if job.Store == "" {
-		return fmt.Errorf("%w: store is required", ErrValidationFailed)
-	}
-	if !validate.IsValidID(job.ID) && job.ID != "" {
-		return fmt.Errorf("CreateVerificationJob: invalid id string -> %s", job.ID)
-	}
-	if !validate.IsValidNamespace(job.Namespace) && job.Namespace != "" {
-		return fmt.Errorf("invalid namespace string: %s", job.Namespace)
-	}
-	if err := validate.ValidateOnCalendar(job.Schedule); err != nil && job.Schedule != "" {
-		return fmt.Errorf("invalid schedule string: %s", job.Schedule)
-	}
-	if job.RetryInterval <= 0 {
-		job.RetryInterval = 1
-	}
-	if job.Retry < 0 {
-		job.Retry = 0
-	}
-	if job.Mode == "" {
-		job.Mode = "random_spot"
-	}
-	if job.SpotConfig.SampleCount <= 0 && job.SpotConfig.SampleCountPercent <= 0 {
-		job.SpotConfig.SampleCount = 10
-	}
+		if job.BackupJobID == "" && job.TargetMode != "namespace" {
+			return fmt.Errorf("%w: backup_job_id is required", ErrValidationFailed)
+		}
+		if job.Store == "" {
+			return fmt.Errorf("%w: store is required", ErrValidationFailed)
+		}
+		if !validate.IsValidID(job.ID) && job.ID != "" {
+			return fmt.Errorf("CreateVerificationJob: invalid id string -> %s", job.ID)
+		}
+		if !validate.IsValidNamespace(job.Namespace) && job.Namespace != "" {
+			return fmt.Errorf("invalid namespace string: %s", job.Namespace)
+		}
+		if err := validate.ValidateOnCalendar(job.Schedule); err != nil && job.Schedule != "" {
+			return fmt.Errorf("invalid schedule string: %s", job.Schedule)
+		}
+		if job.RetryInterval <= 0 {
+			job.RetryInterval = 1
+		}
+		if job.Retry < 0 {
+			job.Retry = 0
+		}
+		if job.Mode == "" {
+			job.Mode = "random_spot"
+		}
+		if job.SpotConfig.SampleCount <= 0 && job.SpotConfig.SampleCountPercent <= 0 {
+			job.SpotConfig.SampleCount = 10
+		}
 
-	spotConfigJSON, err := json.Marshal(job.SpotConfig)
-	if err != nil {
-		return fmt.Errorf("CreateVerificationJob: failed to marshal spot_config: %w", err)
-	}
+		spotConfigJSON, err := json.Marshal(job.SpotConfig)
+		if err != nil {
+			return fmt.Errorf("CreateVerificationJob: failed to marshal spot_config: %w", err)
+		}
 
-	err = q.CreateVerificationJob(db.ctx, corequery.CreateVerificationJobParams{
-		ID:                    job.ID,
-		BackupJobID:           job.BackupJobID,
-		Store:                 job.Store,
-		Namespace:             toNullString(job.Namespace),
-		Mode:                  job.Mode,
-		Schedule:              toNullString(job.Schedule),
-		Comment:               toNullString(job.Comment),
-		SpotConfig:            toNullString(string(spotConfigJSON)),
-		LastRunUpid:           toNullString(job.History.LastRunUpid),
-		LastSuccessfulUpid:    toNullString(job.History.LastSuccessfulUpid),
-		LastRunStatus:         toNullInt64(int(job.History.LastRunStatus)),
-		RetryCount:            toNullInt64(job.History.RetryCount),
-		Retry:                 toNullInt64(job.Retry),
-		RetryInterval:         toNullInt64(job.RetryInterval),
-		LastRunStarttime:      toNullInt64(int(job.History.LastRunStarttime)),
-		LastRunEndtime:        toNullInt64(int(job.History.LastRunEndtime)),
-		LastSuccessfulEndtime: toNullInt64(int(job.History.LastSuccessfulEndtime)),
-		RunOnBackupComplete:   boolToNullInt64(job.RunOnBackupComplete),
-		PendingSince:          toNullInt64(int(job.PendingSince)),
-		NotificationMode:      toNullString(job.NotificationMode),
+		if err := q.CreateVerificationJob(db.ctx, corequery.CreateVerificationJobParams{
+			ID:                    job.ID,
+			BackupJobID:           job.BackupJobID,
+			Store:                 job.Store,
+			Namespace:             sqldb.NullString(job.Namespace),
+			Mode:                  job.Mode,
+			Schedule:              sqldb.NullString(job.Schedule),
+			Comment:               sqldb.NullString(job.Comment),
+			SpotConfig:            sqldb.NullString(string(spotConfigJSON)),
+			LastRunUpid:           sqldb.NullString(job.History.LastRunUpid),
+			LastSuccessfulUpid:    sqldb.NullString(job.History.LastSuccessfulUpid),
+			LastRunStatus:         sqldb.NullInt64(int64(job.History.LastRunStatus)),
+			RetryCount:            sqldb.NullInt64(int64(job.History.RetryCount)),
+			Retry:                 sqldb.NullInt64(int64(job.Retry)),
+			RetryInterval:         sqldb.NullInt64(int64(job.RetryInterval)),
+			LastRunStarttime:      sqldb.NullInt64(job.History.LastRunStarttime),
+			LastRunEndtime:        sqldb.NullInt64(job.History.LastRunEndtime),
+			LastSuccessfulEndtime: sqldb.NullInt64(job.History.LastSuccessfulEndtime),
+			RunOnBackupComplete:   sqldb.BoolToNullInt64(job.RunOnBackupComplete),
+			PendingSince:          sqldb.NullInt64(job.PendingSince),
+			NotificationMode:      sqldb.NullString(job.NotificationMode),
+		}); err != nil {
+			return fmt.Errorf("CreateVerificationJob: error inserting verification job: %w", err)
+		}
+
+		targetMode := job.TargetMode
+		if targetMode == "" {
+			targetMode = "backup_job"
+		}
+		if _, err := tx.ExecContext(db.ctx,
+			"UPDATE verification_jobs SET target_mode = ?, recursive = ? WHERE id = ?",
+			targetMode, job.Recursive, job.ID); err != nil {
+			return fmt.Errorf("CreateVerificationJob: error setting target_mode/recursive: %w", err)
+		}
+		return nil
 	})
-	if err != nil {
-		return fmt.Errorf("CreateVerificationJob: error inserting verification job: %w", err)
-	}
-
-	targetMode := job.TargetMode
-	if targetMode == "" {
-		targetMode = "backup_job"
-	}
-	_, err = tx.ExecContext(db.ctx,
-		"UPDATE verification_jobs SET target_mode = ?, recursive = ? WHERE id = ?",
-		targetMode, job.Recursive, job.ID)
-	if err != nil {
-		return fmt.Errorf("CreateVerificationJob: error setting target_mode/recursive: %w", err)
-	}
-
-	commitNeeded = true
-	return nil
 }
 
 func (db *Store) GetVerificationJob(id string) (VerificationJob, error) {
@@ -166,37 +192,7 @@ func (db *Store) GetVerificationJob(id string) (VerificationJob, error) {
 		return VerificationJob{}, fmt.Errorf("GetVerificationJob: error querying: %w", err)
 	}
 
-	job := VerificationJob{
-		ID:                  row.ID,
-		BackupJobID:         row.BackupJobID,
-		Store:               row.Store,
-		Namespace:           fromNullString(row.Namespace),
-		Mode:                row.Mode,
-		Schedule:            fromNullString(row.Schedule),
-		Comment:             fromNullString(row.Comment),
-		NotificationMode:    fromNullString(row.NotificationMode),
-		Retry:               fromNullInt64(row.Retry),
-		RetryInterval:       fromNullInt64(row.RetryInterval),
-		RunOnBackupComplete: fromNullInt64ToBool(row.RunOnBackupComplete),
-		PendingSince:        int64(fromNullInt64(row.PendingSince)),
-		History: JobHistory{
-			LastRunUpid:           fromNullString(row.LastRunUpid),
-			LastSuccessfulUpid:    fromNullString(row.LastSuccessfulUpid),
-			LastRunStatus:         JobStatus(fromNullInt64(row.LastRunStatus)),
-			RetryCount:            fromNullInt64(row.RetryCount),
-			LastRunStarttime:      int64(fromNullInt64(row.LastRunStarttime)),
-			LastRunEndtime:        int64(fromNullInt64(row.LastRunEndtime)),
-			LastSuccessfulEndtime: int64(fromNullInt64(row.LastSuccessfulEndtime)),
-		},
-		CreatedAt: int64(fromNullInt64(row.CreatedAt)),
-	}
-
-	if spotConfigStr := fromNullString(row.SpotConfig); spotConfigStr != "" {
-		if err := json.Unmarshal([]byte(spotConfigStr), &job.SpotConfig); err != nil {
-			log.Error(err, "failed to unmarshal spot_config", "id", id)
-		}
-	}
-
+	job := verificationJobFromRow(row)
 	db.populateVerificationJobExtras(&job)
 	return job, nil
 }
@@ -224,7 +220,7 @@ func (db *Store) populateVerificationJobExtras(job *VerificationJob) {
 	}
 
 	if job.History.LastRunUpid != "" {
-		task, err := tasklog.GetTaskByUPID(job.History.LastRunUpid)
+		task, err := tasklog.GetTaskByUPID(db.ctx, job.History.LastRunUpid)
 		if err == nil {
 			job.History.LastRunStarttime = task.StartTime
 			job.History.LastRunEndtime = task.EndTime
@@ -239,7 +235,7 @@ func (db *Store) populateVerificationJobExtras(job *VerificationJob) {
 		}
 	}
 	if job.History.LastSuccessfulUpid != "" {
-		if successTask, err := tasklog.GetTaskByUPID(job.History.LastSuccessfulUpid); err == nil {
+		if successTask, err := tasklog.GetTaskByUPID(db.ctx, job.History.LastSuccessfulUpid); err == nil {
 			job.History.LastSuccessfulEndtime = successTask.EndTime
 		}
 	}
@@ -253,37 +249,7 @@ func (db *Store) GetAllVerificationJobs() ([]VerificationJob, error) {
 
 	jobs := make([]VerificationJob, len(rows))
 	for i, row := range rows {
-		job := VerificationJob{
-			ID:                  row.ID,
-			BackupJobID:         row.BackupJobID,
-			Store:               row.Store,
-			Namespace:           fromNullString(row.Namespace),
-			Mode:                row.Mode,
-			Schedule:            fromNullString(row.Schedule),
-			Comment:             fromNullString(row.Comment),
-			NotificationMode:    fromNullString(row.NotificationMode),
-			Retry:               fromNullInt64(row.Retry),
-			RetryInterval:       fromNullInt64(row.RetryInterval),
-			RunOnBackupComplete: fromNullInt64ToBool(row.RunOnBackupComplete),
-			PendingSince:        int64(fromNullInt64(row.PendingSince)),
-			History: JobHistory{
-				LastRunUpid:           fromNullString(row.LastRunUpid),
-				LastSuccessfulUpid:    fromNullString(row.LastSuccessfulUpid),
-				LastRunStatus:         JobStatus(fromNullInt64(row.LastRunStatus)),
-				RetryCount:            fromNullInt64(row.RetryCount),
-				LastRunStarttime:      int64(fromNullInt64(row.LastRunStarttime)),
-				LastRunEndtime:        int64(fromNullInt64(row.LastRunEndtime)),
-				LastSuccessfulEndtime: int64(fromNullInt64(row.LastSuccessfulEndtime)),
-			},
-			CreatedAt: int64(fromNullInt64(row.CreatedAt)),
-		}
-
-		if spotConfigStr := fromNullString(row.SpotConfig); spotConfigStr != "" {
-			if err := json.Unmarshal([]byte(spotConfigStr), &job.SpotConfig); err != nil {
-				log.Error(err, "failed to unmarshal spot_config", "id", row.ID)
-			}
-		}
-
+		job := verificationJobFromRow(row)
 		db.populateVerificationJobExtras(&job)
 		jobs[i] = job
 	}
@@ -291,152 +257,85 @@ func (db *Store) GetAllVerificationJobs() ([]VerificationJob, error) {
 	return jobs, nil
 }
 
-func (db *Store) UpdateVerificationJob(tx *Transaction, job VerificationJob) (err error) {
-	var commitNeeded bool
-	q := db.queries
-
-	if tx == nil {
-		tx, err = db.NewTransaction()
-		if err != nil {
-			return fmt.Errorf("UpdateVerificationJob: failed to begin transaction: %w", err)
+func (db *Store) UpdateVerificationJob(tx *Transaction, job VerificationJob) error {
+	return db.withTxHandle(db.ctx, tx, func(tx *Transaction, q *corequery.Queries) error {
+		if !validate.IsValidID(job.ID) && job.ID != "" {
+			return fmt.Errorf("UpdateVerificationJob: invalid id string -> %s", job.ID)
 		}
-		defer func() {
-			if p := recover(); p != nil {
-				if err := tx.Rollback(); err != nil {
-					log.Error(err, "")
-				}
-				panic(p)
-			} else if err != nil {
-				if rbErr := tx.Rollback(); rbErr != nil && !errors.Is(rbErr, sql.ErrTxDone) {
-					log.Error(fmt.Errorf("UpdateVerificationJob: failed to rollback transaction: %w", rbErr), "")
-				}
-			} else if commitNeeded {
-				if cErr := tx.Commit(); cErr != nil {
-					err = fmt.Errorf("UpdateVerificationJob: failed to commit transaction: %w", cErr)
-					log.Error(err, "")
-				}
-			} else {
-				if rbErr := tx.Rollback(); rbErr != nil && !errors.Is(rbErr, sql.ErrTxDone) {
-					log.Error(fmt.Errorf("UpdateVerificationJob: failed to rollback transaction: %w", rbErr), "")
-				}
-			}
-		}()
-	}
-	q = db.queries.WithTx(tx.Tx)
+		if job.BackupJobID == "" && job.TargetMode != "namespace" {
+			return fmt.Errorf("%w: backup_job_id is required", ErrValidationFailed)
+		}
+		if !validate.IsValidNamespace(job.Namespace) && job.Namespace != "" {
+			return fmt.Errorf("invalid namespace string: %s", job.Namespace)
+		}
+		if err := validate.ValidateOnCalendar(job.Schedule); err != nil && job.Schedule != "" {
+			return fmt.Errorf("invalid schedule string: %s", job.Schedule)
+		}
+		if job.RetryInterval <= 0 {
+			job.RetryInterval = 1
+		}
+		if job.Retry < 0 {
+			job.Retry = 0
+		}
 
-	if !validate.IsValidID(job.ID) && job.ID != "" {
-		return fmt.Errorf("UpdateVerificationJob: invalid id string -> %s", job.ID)
-	}
-	if job.BackupJobID == "" && job.TargetMode != "namespace" {
-		return fmt.Errorf("%w: backup_job_id is required", ErrValidationFailed)
-	}
-	if !validate.IsValidNamespace(job.Namespace) && job.Namespace != "" {
-		return fmt.Errorf("invalid namespace string: %s", job.Namespace)
-	}
-	if err := validate.ValidateOnCalendar(job.Schedule); err != nil && job.Schedule != "" {
-		return fmt.Errorf("invalid schedule string: %s", job.Schedule)
-	}
-	if job.RetryInterval <= 0 {
-		job.RetryInterval = 1
-	}
-	if job.Retry < 0 {
-		job.Retry = 0
-	}
+		spotConfigJSON, err := json.Marshal(job.SpotConfig)
+		if err != nil {
+			return fmt.Errorf("UpdateVerificationJob: failed to marshal spot_config: %w", err)
+		}
 
-	spotConfigJSON, err := json.Marshal(job.SpotConfig)
-	if err != nil {
-		return fmt.Errorf("UpdateVerificationJob: failed to marshal spot_config: %w", err)
-	}
+		if err := q.UpdateVerificationJob(db.ctx, corequery.UpdateVerificationJobParams{
+			BackupJobID:           job.BackupJobID,
+			Store:                 job.Store,
+			Namespace:             sqldb.NullString(job.Namespace),
+			Mode:                  job.Mode,
+			Schedule:              sqldb.NullString(job.Schedule),
+			Comment:               sqldb.NullString(job.Comment),
+			SpotConfig:            sqldb.NullString(string(spotConfigJSON)),
+			LastRunUpid:           sqldb.NullString(job.History.LastRunUpid),
+			LastSuccessfulUpid:    sqldb.NullString(job.History.LastSuccessfulUpid),
+			LastRunStatus:         sqldb.NullInt64(int64(job.History.LastRunStatus)),
+			RetryCount:            sqldb.NullInt64(int64(job.History.RetryCount)),
+			Retry:                 sqldb.NullInt64(int64(job.Retry)),
+			RetryInterval:         sqldb.NullInt64(int64(job.RetryInterval)),
+			LastRunStarttime:      sqldb.NullInt64(job.History.LastRunStarttime),
+			LastRunEndtime:        sqldb.NullInt64(job.History.LastRunEndtime),
+			LastSuccessfulEndtime: sqldb.NullInt64(job.History.LastSuccessfulEndtime),
+			RunOnBackupComplete:   sqldb.BoolToNullInt64(job.RunOnBackupComplete),
+			PendingSince:          sqldb.NullInt64(job.PendingSince),
+			NotificationMode:      sqldb.NullString(job.NotificationMode),
+			ID:                    job.ID,
+		}); err != nil {
+			return fmt.Errorf("UpdateVerificationJob: error updating: %w", err)
+		}
 
-	err = q.UpdateVerificationJob(db.ctx, corequery.UpdateVerificationJobParams{
-		BackupJobID:           job.BackupJobID,
-		Store:                 job.Store,
-		Namespace:             toNullString(job.Namespace),
-		Mode:                  job.Mode,
-		Schedule:              toNullString(job.Schedule),
-		Comment:               toNullString(job.Comment),
-		SpotConfig:            toNullString(string(spotConfigJSON)),
-		LastRunUpid:           toNullString(job.History.LastRunUpid),
-		LastSuccessfulUpid:    toNullString(job.History.LastSuccessfulUpid),
-		LastRunStatus:         toNullInt64(int(job.History.LastRunStatus)),
-		RetryCount:            toNullInt64(job.History.RetryCount),
-		Retry:                 toNullInt64(job.Retry),
-		RetryInterval:         toNullInt64(job.RetryInterval),
-		LastRunStarttime:      toNullInt64(int(job.History.LastRunStarttime)),
-		LastRunEndtime:        toNullInt64(int(job.History.LastRunEndtime)),
-		LastSuccessfulEndtime: toNullInt64(int(job.History.LastSuccessfulEndtime)),
-		RunOnBackupComplete:   boolToNullInt64(job.RunOnBackupComplete),
-		PendingSince:          toNullInt64(int(job.PendingSince)),
-		NotificationMode:      toNullString(job.NotificationMode),
-		ID:                    job.ID,
+		targetMode := job.TargetMode
+		if targetMode == "" {
+			targetMode = "backup_job"
+		}
+		if _, err := tx.ExecContext(db.ctx,
+			"UPDATE verification_jobs SET target_mode = ?, recursive = ? WHERE id = ?",
+			targetMode, job.Recursive, job.ID); err != nil {
+			return fmt.Errorf("UpdateVerificationJob: error setting target_mode/recursive: %w", err)
+		}
+		return nil
 	})
-	if err != nil {
-		return fmt.Errorf("UpdateVerificationJob: error updating: %w", err)
-	}
-
-	targetMode := job.TargetMode
-	if targetMode == "" {
-		targetMode = "backup_job"
-	}
-	_, err = tx.ExecContext(db.ctx,
-		"UPDATE verification_jobs SET target_mode = ?, recursive = ? WHERE id = ?",
-		targetMode, job.Recursive, job.ID)
-	if err != nil {
-		return fmt.Errorf("UpdateVerificationJob: error setting target_mode/recursive: %w", err)
-	}
-
-	commitNeeded = true
-	return nil
 }
 
-func (db *Store) DeleteVerificationJob(tx *Transaction, id string) (err error) {
-	var commitNeeded bool
-	q := db.queries
-
-	if tx == nil {
-		tx, err = db.NewTransaction()
-		if err != nil {
-			return fmt.Errorf("DeleteVerificationJob: failed to begin transaction: %w", err)
+func (db *Store) DeleteVerificationJob(tx *Transaction, id string) error {
+	return db.withTx(db.ctx, tx, func(q *corequery.Queries) error {
+		if _, err := q.DeleteVerificationResults(db.ctx, id); err != nil {
+			log.Error(fmt.Errorf("DeleteVerificationJob: error deleting results: %w", err), "", "id", id)
 		}
-		defer func() {
-			if p := recover(); p != nil {
-				if err := tx.Rollback(); err != nil {
-					log.Error(err, "")
-				}
-				panic(p)
-			} else if err != nil {
-				if rbErr := tx.Rollback(); rbErr != nil && !errors.Is(rbErr, sql.ErrTxDone) {
-					log.Error(fmt.Errorf("DeleteVerificationJob: failed to rollback transaction: %w", rbErr), "")
-				}
-			} else if commitNeeded {
-				if cErr := tx.Commit(); cErr != nil {
-					err = fmt.Errorf("DeleteVerificationJob: failed to commit transaction: %w", cErr)
-					log.Error(err, "")
-				}
-			} else {
-				if rbErr := tx.Rollback(); rbErr != nil && !errors.Is(rbErr, sql.ErrTxDone) {
-					log.Error(fmt.Errorf("DeleteVerificationJob: failed to rollback transaction: %w", rbErr), "")
-				}
-			}
-		}()
-	}
-	q = db.queries.WithTx(tx.Tx)
 
-	_, err = q.DeleteVerificationResults(db.ctx, id)
-	if err != nil {
-		log.Error(fmt.Errorf("DeleteVerificationJob: error deleting results: %w", err), "", "id", id)
-	}
-
-	rowsAffected, err := q.DeleteVerificationJob(db.ctx, id)
-	if err != nil {
-		return fmt.Errorf("DeleteVerificationJob: error deleting: %w", err)
-	}
-	if rowsAffected == 0 {
-		return ErrNotFound
-	}
-
-	commitNeeded = true
-	return nil
+		rowsAffected, err := q.DeleteVerificationJob(db.ctx, id)
+		if err != nil {
+			return fmt.Errorf("DeleteVerificationJob: error deleting: %w", err)
+		}
+		if rowsAffected == 0 {
+			return ErrNotFound
+		}
+		return nil
+	})
 }
 
 func (db *Store) CreateVerificationResult(result *VerificationResult) error {
@@ -447,17 +346,17 @@ func (db *Store) CreateVerificationResult(result *VerificationResult) error {
 
 	res, err := db.queries.CreateVerificationResult(db.ctx, corequery.CreateVerificationResultParams{
 		VerificationJobID: result.VerificationJobID,
-		Upid:              toNullString(result.UPID),
+		Upid:              sqldb.NullString(result.UPID),
 		Snapshot:          result.Snapshot,
 		SnapshotTime:      result.SnapshotTime,
-		TotalFiles:        toNullInt64(result.TotalFiles),
-		VerifiedFiles:     toNullInt64(result.VerifiedFiles),
-		FailedFiles:       toNullInt64(result.FailedFiles),
-		SkippedFiles:      toNullInt64(result.SkippedFiles),
-		Status:            toNullString(result.Status),
-		StartedAt:         toNullInt64(int(result.StartedAt)),
-		CompletedAt:       toNullInt64(int(result.CompletedAt)),
-		Details:           toNullString(string(detailsJSON)),
+		TotalFiles:        sqldb.NullInt64(int64(result.TotalFiles)),
+		VerifiedFiles:     sqldb.NullInt64(int64(result.VerifiedFiles)),
+		FailedFiles:       sqldb.NullInt64(int64(result.FailedFiles)),
+		SkippedFiles:      sqldb.NullInt64(int64(result.SkippedFiles)),
+		Status:            sqldb.NullString(result.Status),
+		StartedAt:         sqldb.NullInt64(result.StartedAt),
+		CompletedAt:       sqldb.NullInt64(result.CompletedAt),
+		Details:           sqldb.NullString(string(detailsJSON)),
 		TotalPopulation:   int64(result.TotalPopulation),
 	})
 	if err != nil {
@@ -480,14 +379,14 @@ func (db *Store) UpdateVerificationResult(result VerificationResult) error {
 	}
 
 	return db.queries.UpdateVerificationResult(db.ctx, corequery.UpdateVerificationResultParams{
-		Upid:            toNullString(result.UPID),
-		TotalFiles:      toNullInt64(result.TotalFiles),
-		VerifiedFiles:   toNullInt64(result.VerifiedFiles),
-		FailedFiles:     toNullInt64(result.FailedFiles),
-		SkippedFiles:    toNullInt64(result.SkippedFiles),
-		Status:          toNullString(result.Status),
-		CompletedAt:     toNullInt64(int(result.CompletedAt)),
-		Details:         toNullString(string(detailsJSON)),
+		Upid:            sqldb.NullString(result.UPID),
+		TotalFiles:      sqldb.NullInt64(int64(result.TotalFiles)),
+		VerifiedFiles:   sqldb.NullInt64(int64(result.VerifiedFiles)),
+		FailedFiles:     sqldb.NullInt64(int64(result.FailedFiles)),
+		SkippedFiles:    sqldb.NullInt64(int64(result.SkippedFiles)),
+		Status:          sqldb.NullString(result.Status),
+		CompletedAt:     sqldb.NullInt64(result.CompletedAt),
+		Details:         sqldb.NullString(string(detailsJSON)),
 		TotalPopulation: int64(result.TotalPopulation),
 		ID:              int64(result.ID),
 	})
@@ -495,8 +394,8 @@ func (db *Store) UpdateVerificationResult(result VerificationResult) error {
 
 func (db *Store) MarkVerificationResultStatus(id int, status string, completedAt int64) error {
 	return db.queries.MarkVerificationResultStatus(db.ctx, corequery.MarkVerificationResultStatusParams{
-		Status:      toNullString(status),
-		CompletedAt: toNullInt64(int(completedAt)),
+		Status:      sqldb.NullString(status),
+		CompletedAt: sqldb.NullInt64(completedAt),
 		ID:          int64(id),
 	})
 }
@@ -509,29 +408,7 @@ func (db *Store) GetVerificationResults(jobID string) ([]VerificationResult, err
 
 	results := make([]VerificationResult, len(rows))
 	for i, row := range rows {
-		r := VerificationResult{
-			ID:                int(row.ID),
-			VerificationJobID: row.VerificationJobID,
-			UPID:              fromNullString(row.Upid),
-			Snapshot:          row.Snapshot,
-			SnapshotTime:      row.SnapshotTime,
-			TotalFiles:        fromNullInt64(row.TotalFiles),
-			VerifiedFiles:     fromNullInt64(row.VerifiedFiles),
-			FailedFiles:       fromNullInt64(row.FailedFiles),
-			SkippedFiles:      fromNullInt64(row.SkippedFiles),
-			Status:            fromNullString(row.Status),
-			StartedAt:         int64(fromNullInt64(row.StartedAt)),
-			CompletedAt:       int64(fromNullInt64(row.CompletedAt)),
-			TotalPopulation:   int(row.TotalPopulation),
-		}
-
-		if detailsStr := fromNullString(row.Details); detailsStr != "" {
-			if err := json.Unmarshal([]byte(detailsStr), &r.Details); err != nil {
-				log.Error(err, "failed to unmarshal details", "id", row.ID)
-			}
-		}
-
-		results[i] = r
+		results[i] = verificationResultFromRow(row)
 	}
 
 	return results, nil
@@ -546,29 +423,7 @@ func (db *Store) GetLatestVerificationResult(jobID string) (VerificationResult, 
 		return VerificationResult{}, fmt.Errorf("GetLatestVerificationResult: error querying: %w", err)
 	}
 
-	r := VerificationResult{
-		ID:                int(row.ID),
-		VerificationJobID: row.VerificationJobID,
-		UPID:              fromNullString(row.Upid),
-		Snapshot:          row.Snapshot,
-		SnapshotTime:      row.SnapshotTime,
-		TotalFiles:        fromNullInt64(row.TotalFiles),
-		VerifiedFiles:     fromNullInt64(row.VerifiedFiles),
-		FailedFiles:       fromNullInt64(row.FailedFiles),
-		SkippedFiles:      fromNullInt64(row.SkippedFiles),
-		Status:            fromNullString(row.Status),
-		StartedAt:         int64(fromNullInt64(row.StartedAt)),
-		CompletedAt:       int64(fromNullInt64(row.CompletedAt)),
-		TotalPopulation:   int(row.TotalPopulation),
-	}
-
-	if detailsStr := fromNullString(row.Details); detailsStr != "" {
-		if err := json.Unmarshal([]byte(detailsStr), &r.Details); err != nil {
-			log.Error(err, "failed to unmarshal details", "id", row.ID)
-		}
-	}
-
-	return r, nil
+	return verificationResultFromRow(row), nil
 }
 
 type VerificationJob struct {

@@ -28,7 +28,7 @@ func mtfQueue(ctx context.Context, app *application.Runtime, jobID string) jobru
 			job = j
 			return tasklog.FormatWorkerID(j.Datastore, "mtf-", j.ID), nil
 		},
-		Record: func(executionID string, queued *tasklog.QueuedTask, end int64) error {
+		Record: func(_ context.Context, executionID string, queued *tasklog.QueuedTask, end int64) error {
 			if end == 0 {
 				if jobs.RunFinalized(job.ID, executionID) {
 					return jobs.ErrRunFinalized
@@ -55,20 +55,14 @@ func mtfQueue(ctx context.Context, app *application.Runtime, jobID string) jobru
 
 // PrepareQueue mints the queued task at submit time so a slot-waiting job is
 // visible (log, history, stoppable); the workflow's NewQueuedTask attaches by key.
-func PrepareQueue(app *application.Runtime, jobID string, web bool) error {
-	ctx := app.Ctx
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	return mtfQueue(ctx, app, jobID).Prepare(ctx, web)
+func PrepareQueue(ctx context.Context, app *application.Runtime, jobID string, web bool) error {
+	prepareCtx := context.WithoutCancel(ctx)
+	return mtfQueue(prepareCtx, app, jobID).Prepare(prepareCtx, web)
 }
 
 // CancelQueued stops a queued job: pre-claim it closes the task as canceled
 // (JobStatusCanceled, retry counter untouched); claimed ones finalize normally.
-func CancelQueued(app *application.Runtime, jobID string) error {
-	ctx := app.Ctx
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	return mtfQueue(ctx, app, jobID).Cancel(ctx)
+func CancelQueued(ctx context.Context, app *application.Runtime, jobID string) error {
+	cancelCtx := context.WithoutCancel(ctx)
+	return mtfQueue(cancelCtx, app, jobID).Cancel(cancelCtx)
 }

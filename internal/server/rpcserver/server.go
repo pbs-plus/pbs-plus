@@ -2,6 +2,7 @@ package rpcserver
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/rpc"
@@ -15,10 +16,11 @@ func Run(ctx context.Context, socketPath, serviceName string, receiver any) erro
 	var listener net.Listener
 	var err error
 
+	var lc net.ListenConfig
 	tmpPath := fmt.Sprintf("%s.tmp.%d.%d", socketPath, os.Getpid(), socketSeq.Add(1))
 	if len(tmpPath) < 104 {
 		_ = os.RemoveAll(tmpPath)
-		listener, err = net.Listen("unix", tmpPath)
+		listener, err = lc.Listen(ctx, "unix", tmpPath)
 		if err == nil {
 			if ul, ok := listener.(*net.UnixListener); ok {
 				// Prevent stdlib Close() from unlinking either tmpPath or a replacement socket.
@@ -35,7 +37,7 @@ func Run(ctx context.Context, socketPath, serviceName string, receiver any) erro
 		if err := os.RemoveAll(socketPath); err != nil {
 			return fmt.Errorf("remove RPC socket %s: %w", socketPath, err)
 		}
-		listener, err = net.Listen("unix", socketPath)
+		listener, err = lc.Listen(ctx, "unix", socketPath)
 		if err != nil {
 			return fmt.Errorf("listen on RPC socket %s: %w", socketPath, err)
 		}
@@ -44,12 +46,14 @@ func Run(ctx context.Context, socketPath, serviceName string, receiver any) erro
 		}
 	}
 
-	createdInfo, createdErr := os.Stat(socketPath)
+	createdInfo, _ := os.Stat(socketPath)
 
 	server := rpc.NewServer()
 	if err := server.RegisterName(serviceName, receiver); err != nil {
 		_ = listener.Close()
-		removeSocketIfSame(socketPath, createdInfo, createdErr)
+		if rmErr := removeSocketIfSame(socketPath, createdInfo); rmErr != nil {
+			return errors.Join(fmt.Errorf("register RPC service %s: %w", serviceName, err), rmErr)
+		}
 		return fmt.Errorf("register RPC service %s: %w", serviceName, err)
 	}
 
@@ -70,22 +74,24 @@ func Run(ctx context.Context, socketPath, serviceName string, receiver any) erro
 		if err := listener.Close(); err != nil {
 			return fmt.Errorf("close RPC socket %s: %w", socketPath, err)
 		}
-		<-acceptErr
+		if err := <-acceptErr; err != nil && !errors.Is(err, net.ErrClosed) {
+			return fmt.Errorf("accept RPC socket %s: %w", socketPath, err)
+		}
 	case err := <-acceptErr:
 		if ctx.Err() == nil {
 			return fmt.Errorf("RPC server stopped: %w", err)
 		}
 	}
 
-	if err := removeSocketIfSame(socketPath, createdInfo, createdErr); err != nil {
+	if err := removeSocketIfSame(socketPath, createdInfo); err != nil {
 		return err
 	}
 
 	return nil
 }
 
-func removeSocketIfSame(socketPath string, createdInfo os.FileInfo, createdErr error) error {
-	if createdErr != nil {
+func removeSocketIfSame(socketPath string, createdInfo os.FileInfo) error {
+	if createdInfo == nil {
 		return nil
 	}
 	curInfo, curErr := os.Stat(socketPath)

@@ -40,7 +40,7 @@ func New(baseURL string, tlsConfig *tls.Config) *Client {
 
 func pinnedTLSConfig(certFile string) *tls.Config {
 	return &tls.Config{
-		InsecureSkipVerify: true,
+		InsecureSkipVerify: true, //nolint:gosec
 		VerifyConnection: func(cs tls.ConnectionState) error {
 			if len(cs.PeerCertificates) == 0 {
 				return errors.New("pbsapi: no peer certificate")
@@ -110,7 +110,7 @@ func (c *Client) Get(ctx context.Context, auth *http.Request, path string, query
 	if err != nil {
 		return fmt.Errorf("pbsapi: %s: %w", path, err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
 	if err != nil {

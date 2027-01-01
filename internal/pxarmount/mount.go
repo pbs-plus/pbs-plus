@@ -62,9 +62,9 @@ func BuildStack(cfg MountConfig) (*Stack, error) {
 
 	mfs := NewMutableFS(pxarFS, journal, backingDir)
 
-	origSnap := ParseOrigSnapshot(cfg.PBSStore, cfg.OrigPpxarDidx)
+	origSnap := parseOrigSnapshot(cfg.PBSStore, cfg.OrigPpxarDidx)
 	if cfg.InitMode {
-		origSnap = SnapshotRefForInit(cfg.Namespace)
+		origSnap = snapshotRefForInit(cfg.Namespace)
 	}
 
 	mfs.SetSnapshotRef(origSnap)
@@ -130,15 +130,14 @@ func Serve(cfg MountConfig) {
 		fmt.Fprintf(os.Stderr, "   error building mount stack: %v\n", err)
 		os.Exit(1)
 	}
-	defer stack.Close()
-
 	mfs := stack.MFS
 	mutationMode := mfs != nil
-	var rawFS fuse.RawFileSystem = stack.Raw
-	var sockListener net.Listener = stack.Sock
+	rawFS := stack.Raw
+	sockListener := stack.Sock
 
 	if cfg.NFS {
 		serveNFS(cfg, rawFS, mfs, sockListener, !mutationMode)
+		stack.Close()
 		return
 	}
 
@@ -164,9 +163,11 @@ func Serve(cfg MountConfig) {
 
 	server, err := fuse.NewServer(rawFS, cfg.MountPoint, mountOpts)
 	if err != nil {
+		stack.Close()
 		fmt.Fprintf(os.Stderr, "  ✗ error creating FUSE server: %v\n", err)
 		os.Exit(1)
 	}
+	defer stack.Close()
 
 	if cfg.Verbose {
 		mode := "mount"

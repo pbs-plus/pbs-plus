@@ -3,6 +3,7 @@
 package updater
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -29,7 +30,7 @@ func restartCallback(_ Config) bool {
 		exePath = filepath.Join(dir, newBase)
 	}
 
-	cmd := exec.Command(exePath, "restart")
+	cmd := exec.CommandContext(context.Background(), exePath, "restart")
 
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		CreationFlags: syscall.CREATE_NEW_PROCESS_GROUP | 0x00000008,

@@ -69,3 +69,75 @@ func TestNormalizeSeverity_ClampsUnknownValues(t *testing.T) {
 		t.Errorf("normalizeSeverity(%q) = %q, want %q", "", got, "info")
 	}
 }
+
+func TestBuildTemplateNotification_WrapsTemplateMetadataAndUUID(t *testing.T) {
+	fields := map[string]string{
+		"type":   "d2d-backup",
+		"job-id": "job-1",
+	}
+	tmplData := map[string]any{
+		"job-id": "job-1",
+		"count":  2,
+	}
+
+	n, err := buildTemplateNotification("d2d-backup-ok", tmplData, "info", 1700000000, fields)
+	if err != nil {
+		t.Fatalf("buildTemplateNotification returned unexpected error: %v", err)
+	}
+	if n.ID == "" {
+		t.Fatal("expected non-empty notification ID")
+	}
+	if n.Metadata.Severity != "info" {
+		t.Errorf("Metadata.Severity = %q, want %q", n.Metadata.Severity, "info")
+	}
+	if n.Metadata.Timestamp != 1700000000 {
+		t.Errorf("Metadata.Timestamp = %d, want %d", n.Metadata.Timestamp, 1700000000)
+	}
+	if n.Metadata.AdditionalFields["type"] != "d2d-backup" || n.Metadata.AdditionalFields["job-id"] != "job-1" {
+		t.Errorf("Metadata.AdditionalFields = %v, want %v", n.Metadata.AdditionalFields, fields)
+	}
+
+	var wrapped map[string]templateContent
+	if err := json.Unmarshal(n.Content, &wrapped); err != nil {
+		t.Fatalf("unmarshal wrapped content: %v", err)
+	}
+	tc, ok := wrapped["template"]
+	if !ok {
+		t.Fatalf("wrapped content missing %q key: %s", "template", string(n.Content))
+	}
+	if tc.TemplateName != "d2d-backup-ok" {
+		t.Errorf("TemplateName = %q, want %q", tc.TemplateName, "d2d-backup-ok")
+	}
+
+	var decodedData map[string]any
+	if err := json.Unmarshal(tc.Data, &decodedData); err != nil {
+		t.Fatalf("unmarshal template data: %v", err)
+	}
+	if decodedData["job-id"] != "job-1" {
+		t.Errorf("decoded data job-id = %v, want %q", decodedData["job-id"], "job-1")
+	}
+	if decodedData["count"] != float64(2) {
+		t.Errorf("decoded data count = %v, want %v", decodedData["count"], float64(2))
+	}
+
+	other, err := buildTemplateNotification("d2d-backup-ok", tmplData, "info", 1700000000, fields)
+	if err != nil {
+		t.Fatalf("second buildTemplateNotification returned unexpected error: %v", err)
+	}
+	if other.ID == n.ID {
+		t.Errorf("expected distinct notification IDs, both were %q", n.ID)
+	}
+}
+
+func TestBuildTemplateNotification_ReturnsErrorOnUnmarshalableData(t *testing.T) {
+	n, err := buildTemplateNotification("d2d-backup-ok", map[string]any{"bad": make(chan int)}, "error", 1700000000, nil)
+	if err == nil {
+		t.Fatal("expected error for unmarshalable template data, got nil")
+	}
+	if len(n.Content) != 0 {
+		t.Errorf("expected empty Content on error, got %q", string(n.Content))
+	}
+	if n.ID != "" {
+		t.Errorf("expected empty ID on error, got %q", n.ID)
+	}
+}

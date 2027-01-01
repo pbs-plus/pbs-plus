@@ -4,8 +4,9 @@ package tasklog
 
 import (
 	"bufio"
+	"crypto/rand"
+	"encoding/binary"
 	"fmt"
-	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"sort"
@@ -28,9 +29,9 @@ var (
 )
 
 const (
-	lockTimeout = 60 * time.Second
-	lockPollMin = 2 * time.Millisecond
-	lockPollMax = 50 * time.Millisecond
+	lockTimeout   = 60 * time.Second
+	lockPollFloor = 2 * time.Millisecond
+	lockPollMax   = 50 * time.Millisecond
 )
 
 // taskListMu keeps our goroutines off the non-blocking flock in turn, since starving there failed job starts.
@@ -72,7 +73,7 @@ func unlockProcess(exclusive bool) {
 func lockTaskList(exclusive bool) (*taskListLock, error) {
 	// PBS's init_worker_tasks creates the task dir before anyone touches
 	// the lock; do the same so a first run can take the lock at all.
-	if err := os.MkdirAll(taskDir, 0755); err != nil {
+	if err := os.MkdirAll(taskDir, 0o755); err != nil {
 		return nil, fmt.Errorf("tasklog: create task dir: %w", err)
 	}
 	if err := proxmox.ChownBackupUser(taskDir); err != nil {
@@ -81,7 +82,7 @@ func lockTaskList(exclusive bool) (*taskListLock, error) {
 
 	lockProcess(exclusive)
 
-	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0660)
+	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o660)
 	if err != nil {
 		unlockProcess(exclusive)
 		return nil, fmt.Errorf("tasklog: open task list lock: %w", err)
@@ -99,7 +100,7 @@ func lockTaskList(exclusive bool) (*taskListLock, error) {
 		how = syscall.LOCK_EX
 	}
 	deadline := time.Now().Add(lockTimeout)
-	backoff := lockPollMin
+	backoff := lockPollFloor
 	for {
 		err = syscall.Flock(int(f.Fd()), how|syscall.LOCK_NB)
 		if err == nil {
@@ -112,7 +113,9 @@ func lockTaskList(exclusive bool) (*taskListLock, error) {
 			unlockProcess(exclusive)
 			return nil, fmt.Errorf("tasklog: acquire task list lock: %w", err)
 		}
-		time.Sleep(backoff/2 + rand.N(backoff/2+1))
+		var b [8]byte
+		_, _ = rand.Read(b[:])
+		time.Sleep(backoff/2 + time.Duration(binary.LittleEndian.Uint64(b[:])%uint64(backoff/2+1)))
 		if backoff < lockPollMax {
 			backoff *= 2
 		}
@@ -240,7 +243,7 @@ func appendArchiveLines(finished []TaskListInfo) error {
 		return nil
 	}
 
-	archive, err := os.OpenFile(archivePath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0660)
+	archive, err := os.OpenFile(archivePath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o660)
 	if err != nil {
 		return fmt.Errorf("tasklog: open archive: %w", err)
 	}

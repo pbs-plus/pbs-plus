@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -87,7 +86,7 @@ func composeSnapshot(ctx context.Context, task *tasklog.WorkerTask, in jobs.Snap
 		in.SourceNS, in.SourceType, in.SourceID, in.SourceFile,
 		in.TargetNS, in.TargetType, in.TargetID))
 
-	dsInfo, err := cli.GetDatastoreInfo(in.Datastore)
+	dsInfo, err := cli.GetDatastoreInfoContext(ctx, in.Datastore)
 	if err != nil {
 		return err
 	}
@@ -113,7 +112,6 @@ func composeSnapshot(ctx context.Context, task *tasklog.WorkerTask, in jobs.Snap
 		return errors.New("local PBS API token is unavailable")
 	}
 	publication, err := beginComposePublication(
-		ctx,
 		in.Datastore,
 		dsInfo.Path,
 		in.SourceNS,
@@ -171,9 +169,9 @@ func composeSnapshot(ctx context.Context, task *tasklog.WorkerTask, in jobs.Snap
 		}
 	}
 
-	backupTime := publication.BackupTime()
+	backupTime := publication.BackupTime
 	task.LogString("starting local datastore publication")
-	store, err := backupproxy.NewDatastoreStore(dsInfo.Path, publication.snapshotDir, func() buzhash.Config {
+	store, err := backupproxy.NewDatastoreStore(dsInfo.Path, publication.SnapshotDir, func() buzhash.Config {
 		cfg, cfgErr := buzhash.NewConfig(4 << 20)
 		if cfgErr != nil {
 			log.Error(cfgErr, "")
@@ -245,7 +243,7 @@ func composeSnapshot(ctx context.Context, task *tasklog.WorkerTask, in jobs.Snap
 			if _, err := publisher.PublishDynamicIndex(ctx, index.target, index.source); err != nil {
 				return fmt.Errorf("clone %s: %w", filepath.Base(index.source), err)
 			}
-			if err := verifyPublishedIndex(filepath.Join(publication.snapshotDir, index.target)); err != nil {
+			if err := verifyPublishedIndex(filepath.Join(publication.SnapshotDir, index.target)); err != nil {
 				return err
 			}
 		}
@@ -304,7 +302,7 @@ func composeSnapshot(ctx context.Context, task *tasklog.WorkerTask, in jobs.Snap
 		float64(payloadProgress.ProcessedBytes)/(1<<30), payloadProgress.ProcessedChunks,
 		float64(payloadProgress.UploadedBytes)/(1<<20), payloadProgress.UploadedChunks))
 	for _, name := range []string{in.TargetID + ".mpxar.didx", in.TargetID + ".ppxar.didx"} {
-		if err := verifyPublishedIndex(filepath.Join(publication.snapshotDir, name)); err != nil {
+		if err := verifyPublishedIndex(filepath.Join(publication.SnapshotDir, name)); err != nil {
 			return err
 		}
 	}
@@ -321,15 +319,4 @@ func composeSnapshot(ctx context.Context, task *tasklog.WorkerTask, in jobs.Snap
 
 func isWholeRootSelection(paths []string, stripRoot bool) bool {
 	return !stripRoot && len(paths) == 1 && paths[0] == "/"
-}
-
-func uniqueSnapshotTime(groupDir string) int64 {
-	candidate := time.Now().UTC().Unix()
-	for {
-		dirName := DirTime(time.Unix(candidate, 0).UTC())
-		if _, err := os.Stat(filepath.Join(groupDir, dirName)); err != nil {
-			return candidate
-		}
-		candidate++
-	}
 }

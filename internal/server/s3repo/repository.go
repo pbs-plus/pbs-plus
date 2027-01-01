@@ -36,7 +36,7 @@ var nameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
 
 func Validate(r Repository) error {
 	if !nameRe.MatchString(r.Name) {
-		return fmt.Errorf("invalid repository name %q: lowercase alphanumerics and dashes, max 32 chars", r.Name)
+		return fmt.Errorf("%w: invalid repository name %q: lowercase alphanumerics and dashes, max 32 chars", ErrInvalidInput, r.Name)
 	}
 	if r.ListenAddr == "" {
 		return errors.New("listen_addr is required")
@@ -77,7 +77,7 @@ func dir() string { return filepath.Join(conf.StatePrefix, "s3-repositories") }
 
 func path(name string) (string, error) {
 	if !nameRe.MatchString(name) {
-		return "", fmt.Errorf("invalid repository name %q", name)
+		return "", fmt.Errorf("%w: invalid repository name %q", ErrInvalidInput, name)
 	}
 	return filepath.Join(dir(), name+".json"), nil
 }

@@ -26,12 +26,16 @@ func main() {
 	if err != nil {
 		die(err)
 	}
-	defer rc.Close()
+	defer func() {
+		if err := rc.Close(); err != nil {
+			fmt.Fprintf(os.Stderr, "close tape reader: %v\n", err)
+		}
+	}()
 
 	r := mtf.NewReader(rc)
 
 	if *walkSSET {
-		walkSSETMain(rc, r)
+		walkSSETMain(rc)
 		return
 	}
 
@@ -124,7 +128,7 @@ func probeSSETMain(rc *tapeio.TapeReader, _ *mtf.Reader, storedPBA int64) {
 		}
 	}
 
-	probe := func(label string, pba int64) (*mtf.Block, error) {
+	probe := func(pba int64) (*mtf.Block, error) {
 		if err := rc.Rewind(); err != nil {
 			return nil, err
 		}
@@ -155,7 +159,7 @@ func probeSSETMain(rc *tapeio.TapeReader, _ *mtf.Reader, storedPBA int64) {
 			continue
 		}
 		fmt.Printf("Probing PBA %d (%s)\n", c.pba, c.label)
-		blk, err := probe("", c.pba)
+		blk, err := probe(c.pba)
 		if err != nil {
 			fmt.Printf("  error: %v\n", err)
 			continue
@@ -192,7 +196,7 @@ func probeSSETMain(rc *tapeio.TapeReader, _ *mtf.Reader, storedPBA int64) {
 			continue
 		}
 		fmt.Printf("Probing PBA %d (%s)\n", c.pba, c.label)
-		blk, err := probe("", c.pba)
+		blk, err := probe(c.pba)
 		if err != nil {
 			fmt.Printf("  error: %v\n", err)
 			continue
@@ -220,7 +224,7 @@ func streamIDStr(id uint32) string {
 	return string(b[:])
 }
 
-func walkSSETMain(rc *tapeio.TapeReader, r *mtf.Reader) {
+func walkSSETMain(rc *tapeio.TapeReader) {
 	fmt.Println("Walking tape sequentially, reporting SSET positions...")
 	sm, err := mtf.ReadSetMap(rc)
 	if err != nil {
@@ -234,7 +238,7 @@ func walkSSETMain(rc *tapeio.TapeReader, r *mtf.Reader) {
 	if err := rc.Rewind(); err != nil {
 		die(err)
 	}
-	r = mtf.NewReader(rc)
+	r := mtf.NewReader(rc)
 	nBlk := 0
 	nSSET := 0
 	for {

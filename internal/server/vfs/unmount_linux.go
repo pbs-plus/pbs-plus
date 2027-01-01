@@ -45,11 +45,11 @@ func forceUnmount(ctx context.Context, mountpoint string, run func(context.Conte
 		if err := ctx.Err(); err != nil {
 			return errors.Join(append(errs, err)...)
 		}
-		if err := run(ctx, args[0], args[1:]...); err == nil {
+		err := run(ctx, args[0], args[1:]...)
+		if err == nil {
 			return nil
-		} else {
-			errs = append(errs, fmt.Errorf("%s: %w", args[0], err))
 		}
+		errs = append(errs, fmt.Errorf("%s: %w", args[0], err))
 	}
 	return fmt.Errorf("failed to detach %s: %w", mountpoint, errors.Join(errs...))
 }

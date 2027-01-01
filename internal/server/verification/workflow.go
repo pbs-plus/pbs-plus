@@ -57,7 +57,7 @@ func runWorkflow(w *jobs.WorkflowContext, app *application.Runtime, job coredb.V
 		executionID: w.Execution.ID,
 	}
 	defer v.cleanup()
-	queued, err := jobrun.Begin(w, job.ID, "verification", queuedWorkerID(job), input.Web)
+	queued, err := jobrun.Begin(w.Context, w, job.ID, "verification", queuedWorkerID(job), input.Web)
 	if err != nil {
 		return fmt.Errorf("creating queued verification task: %w", err)
 	}
@@ -67,7 +67,7 @@ func runWorkflow(w *jobs.WorkflowContext, app *application.Runtime, job coredb.V
 	}
 
 	selectResRaw, err := w.Activity("select", json.RawMessage(`{}`), func(ctx context.Context, _ jobs.ActivityInfo) (json.RawMessage, error) {
-		backups := v.selectCandidates(ctx)
+		backups := v.selectCandidates()
 		if len(backups) == 0 {
 			if job.TargetMode == "namespace" {
 				return nil, fmt.Errorf("no agent backup jobs found in namespace '%s'", job.Namespace)
@@ -167,9 +167,9 @@ func runWorkflow(w *jobs.WorkflowContext, app *application.Runtime, job coredb.V
 	v.skippedFiles = verifyRes.SkippedFiles
 	v.mu.Unlock()
 
-	return w.Step("finalize", func(context.Context) error {
+	return w.Step("finalize", func(ctx context.Context) error {
 		_ = v.ensureTask(nil)
-		v.finalizeSuccess()
+		v.finalizeSuccess(ctx)
 		return nil
 	})
 }
@@ -262,7 +262,7 @@ func (v *verificationJob) verifyCandidates(ctx context.Context, backups []coredb
 
 		vTask.WriteString(fmt.Sprintf("verification worker connected via TCP for job '%s'", backup.ID))
 
-		vs, archiveErr := v.openArchive(backup, snapshot)
+		vs, archiveErr := v.openArchive(ctx, backup, snapshot)
 		if archiveErr != nil {
 			agentTCP.Close()
 			vTask.WriteString(fmt.Sprintf("skipping backup job '%s' snapshot '%s': failed to open archive: %v", backup.ID, snapshot.Snapshot, archiveErr))
@@ -313,9 +313,9 @@ func (v *verificationJob) ensureTask(bind func(*VerificationTask)) error {
 
 func (v *verificationJob) finalizeFailed(w jobrun.Workflow, runErr error) error {
 	return jobrun.FinalizeFailed(w, runErr, jobrun.Failure{
-		Finalize: func(context.Context, error) error {
+		Finalize: func(ctx context.Context, _ error) error {
 			_ = v.ensureTask(nil)
-			v.finalizeFailure(runErr)
+			v.finalizeFailure(ctx, runErr)
 			return nil
 		},
 		OnError: func(err error) {

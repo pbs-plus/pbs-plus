@@ -74,6 +74,7 @@ func FinalizeFailed(w Workflow, runErr error, f Failure) error {
 		return nil
 	case Retry:
 		return runErr
+	case Finalize:
 	}
 	if f.Finalize == nil {
 		return runErr
@@ -87,8 +88,8 @@ func FinalizeFailed(w Workflow, runErr error, f Failure) error {
 	return runErr
 }
 
-func Begin(w Workflow, jobID, workerType, workerID string, web bool) (*tasklog.QueuedTask, error) {
-	queued, err := tasklog.NewQueuedTask(workerType, workerID, web)
+func Begin(ctx context.Context, w Workflow, jobID, workerType, workerID string, web bool) (*tasklog.QueuedTask, error) {
+	queued, err := tasklog.NewQueuedTask(context.WithoutCancel(ctx), workerType, workerID, web)
 	if err != nil {
 		return nil, err
 	}

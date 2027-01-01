@@ -10,34 +10,45 @@ import (
 	"github.com/pbs-plus/pbs-plus/internal/log"
 )
 
-type BackupSessionData struct {
+const sessionFilePerm = 0o644
+
+type sessionRecord struct {
 	JobID     string    `json:"job_id"`
 	StartTime time.Time `json:"start_time"`
 }
 
-type BackupStore struct {
-	filePath string
-	fileLock *flock.Flock
+type sessionStore struct {
+	filePath       string
+	fileLock       *flock.Flock
+	wakeLockPrefix string
 }
 
-func (bs *BackupStore) updateSessions(fn func(map[string]*BackupSessionData)) error {
-	if err := bs.fileLock.Lock(); err != nil {
+func newSessionStore(filePath, lockPath, wakeLockPrefix string) *sessionStore {
+	return &sessionStore{
+		filePath:       filePath,
+		fileLock:       flock.New(lockPath),
+		wakeLockPrefix: wakeLockPrefix,
+	}
+}
+
+func (s *sessionStore) update(fn func(map[string]*sessionRecord)) error {
+	if err := s.fileLock.Lock(); err != nil {
 		return err
 	}
 	defer func() {
-		if err := bs.fileLock.Unlock(); err != nil {
+		if err := s.fileLock.Unlock(); err != nil {
 			log.Error(err, "")
 		}
 	}()
 
-	sessions := make(map[string]*BackupSessionData)
-	data, err := os.ReadFile(bs.filePath)
+	sessions := make(map[string]*sessionRecord)
+	data, err := os.ReadFile(s.filePath)
 	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
 	if err == nil {
 		if err := json.Unmarshal(data, &sessions); err != nil {
-			sessions = make(map[string]*BackupSessionData)
+			sessions = make(map[string]*sessionRecord)
 		}
 	}
 
@@ -47,85 +58,86 @@ func (bs *BackupStore) updateSessions(fn func(map[string]*BackupSessionData)) er
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(bs.filePath, newData, 0644)
+	return os.WriteFile(s.filePath, newData, sessionFilePerm)
 }
 
-func (bs *BackupStore) StartBackup(jobID string) error {
-	if err := bs.updateSessions(func(sessions map[string]*BackupSessionData) {
-		sessions[jobID] = &BackupSessionData{
+func (s *sessionStore) read() (map[string]*sessionRecord, error) {
+	if err := s.fileLock.Lock(); err != nil {
+		return nil, err
+	}
+	defer func() {
+		if err := s.fileLock.Unlock(); err != nil {
+			log.Error(err, "")
+		}
+	}()
+
+	sessions := make(map[string]*sessionRecord)
+	data, err := os.ReadFile(s.filePath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return sessions, nil
+		}
+		return nil, err
+	}
+	if err := json.Unmarshal(data, &sessions); err != nil {
+		return nil, err
+	}
+	return sessions, nil
+}
+
+func (s *sessionStore) start(jobID string) error {
+	if err := s.update(func(sessions map[string]*sessionRecord) {
+		sessions[jobID] = &sessionRecord{
 			JobID:     jobID,
 			StartTime: time.Now(),
 		}
 	}); err != nil {
 		return err
 	}
-	acquireWakeLock("backup:" + jobID)
+	acquireWakeLock(s.wakeLockPrefix + jobID)
 	return nil
 }
 
-func (bs *BackupStore) EndBackup(jobID string) error {
-	err := bs.updateSessions(func(sessions map[string]*BackupSessionData) {
+func (s *sessionStore) end(jobID string) error {
+	err := s.update(func(sessions map[string]*sessionRecord) {
 		delete(sessions, jobID)
 	})
-	releaseWakeLock("backup:" + jobID)
+	releaseWakeLock(s.wakeLockPrefix + jobID)
 	return err
 }
 
-func (bs *BackupStore) HasActiveBackupForJob(job string) (bool, error) {
-	if err := bs.fileLock.Lock(); err != nil {
-		return false, err
-	}
-	defer func() {
-		if err := bs.fileLock.Unlock(); err != nil {
-			log.Error(err, "")
-		}
-	}()
-
-	sessions := make(map[string]*BackupSessionData)
-	data, err := os.ReadFile(bs.filePath)
+func (s *sessionStore) hasActiveForJob(jobID string) (bool, error) {
+	sessions, err := s.read()
 	if err != nil {
-		if os.IsNotExist(err) {
-			return false, nil
-		}
 		return false, err
 	}
-	if err := json.Unmarshal(data, &sessions); err != nil {
-		return false, err
-	}
-
-	_, exists := sessions[job]
+	_, exists := sessions[jobID]
 	return exists, nil
 }
 
-func (bs *BackupStore) ClearAll() error {
-	releaseWakeLockPrefix("backup:")
-
-	return bs.updateSessions(func(sessions map[string]*BackupSessionData) {
-		for job := range sessions {
-			delete(sessions, job)
-		}
+func (s *sessionStore) clearAll() error {
+	releaseWakeLockPrefix(s.wakeLockPrefix)
+	return s.update(func(sessions map[string]*sessionRecord) {
+		clear(sessions)
 	})
 }
-func (bs *BackupStore) HasActiveBackups() (bool, error) {
-	if err := bs.fileLock.Lock(); err != nil {
-		return false, err
-	}
-	defer func() {
-		if err := bs.fileLock.Unlock(); err != nil {
-			log.Error(err, "")
-		}
-	}()
 
-	sessions := make(map[string]*BackupSessionData)
-	data, err := os.ReadFile(bs.filePath)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return false, nil
-		}
-		return false, err
-	}
-	if err := json.Unmarshal(data, &sessions); err != nil {
-		return false, err
-	}
-	return len(sessions) > 0, nil
+type BackupStore struct {
+	store *sessionStore
+}
+
+func (bs *BackupStore) StartBackup(jobID string) error {
+	return bs.store.start(jobID)
+}
+
+func (bs *BackupStore) EndBackup(jobID string) error {
+	return bs.store.end(jobID)
+}
+
+func (bs *BackupStore) HasActiveBackupForJob(job string) (bool, error) {
+	return bs.store.hasActiveForJob(job)
+}
+
+func (bs *BackupStore) ClearAll() error {
+	return bs.store.clearAll()
 }

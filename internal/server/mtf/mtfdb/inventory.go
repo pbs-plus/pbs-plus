@@ -6,6 +6,7 @@ import (
 
 	"github.com/pbs-plus/pbs-plus/internal/log"
 	"github.com/pbs-plus/pbs-plus/internal/server/mtf/mtfdb/mtfquery"
+	"github.com/pbs-plus/pbs-plus/internal/sqldb"
 )
 
 func (d *Store) ListMediaFamilies(ctx context.Context) ([]MediaFamily, error) {
@@ -48,11 +49,11 @@ func (d *Store) enrichFamily(ctx context.Context, f MediaFamily) MediaFamily {
 func familyFromRow(r mtfquery.MediaFamily) MediaFamily {
 	return MediaFamily{
 		ID:          r.ID,
-		Name:        ns(r.Name),
-		TotalTapes:  ni(r.TotalTapes),
-		HasCatalog:  nb(r.HasCatalog),
-		LastScanned: ni64(r.LastScanned),
-		CreatedAt:   ni64(r.CreatedAt),
+		Name:        sqldb.FromNullString(r.Name),
+		TotalTapes:  int(sqldb.FromNullInt64(r.TotalTapes)),
+		HasCatalog:  sqldb.FromNullInt64ToBool(r.HasCatalog),
+		LastScanned: sqldb.FromNullInt64(r.LastScanned),
+		CreatedAt:   sqldb.FromNullInt64(r.CreatedAt),
 	}
 }
 
@@ -99,27 +100,27 @@ func (d *Store) DeleteCartridge(ctx context.Context, barcode string) error {
 func cartridgeFromRow(r mtfquery.MtfCartridge) Cartridge {
 	return Cartridge{
 		Barcode:         r.Barcode,
-		Label:           ns(r.Label),
+		Label:           sqldb.FromNullString(r.Label),
 		MediaFamilyID:   r.MediaFamilyID,
-		Sequence:        ni(r.Sequence),
-		Role:            ns(r.Role),
-		CatalogType:     ni(r.CatalogType),
-		IsBkfFile:       nb(r.IsBkfFile),
-		SourcePath:      ns(r.SourcePath),
-		Volumes:         ni(r.Volumes),
-		Directories:     ni(r.Directories),
-		Files:           ni(r.Files),
-		EmptyFiles:      ni(r.EmptyFiles),
-		FileBytes:       ni64(r.FileBytes),
-		SparseFiles:     ni(r.SparseFiles),
-		CompressedFiles: ni(r.CompressedFiles),
-		EncryptedFiles:  ni(r.EncryptedFiles),
-		HasCatalog:      nb(r.HasCatalog),
-		CatalogBytes:    ni64(r.CatalogBytes),
-		SetsClosed:      ni(r.SetsClosed),
-		Status:          ns(r.Status),
-		LastScanned:     ni64(r.LastScanned),
-		CreatedAt:       ni64(r.CreatedAt),
+		Sequence:        int(sqldb.FromNullInt64(r.Sequence)),
+		Role:            sqldb.FromNullString(r.Role),
+		CatalogType:     int(sqldb.FromNullInt64(r.CatalogType)),
+		IsBkfFile:       sqldb.FromNullInt64ToBool(r.IsBkfFile),
+		SourcePath:      sqldb.FromNullString(r.SourcePath),
+		Volumes:         int(sqldb.FromNullInt64(r.Volumes)),
+		Directories:     int(sqldb.FromNullInt64(r.Directories)),
+		Files:           int(sqldb.FromNullInt64(r.Files)),
+		EmptyFiles:      int(sqldb.FromNullInt64(r.EmptyFiles)),
+		FileBytes:       sqldb.FromNullInt64(r.FileBytes),
+		SparseFiles:     int(sqldb.FromNullInt64(r.SparseFiles)),
+		CompressedFiles: int(sqldb.FromNullInt64(r.CompressedFiles)),
+		EncryptedFiles:  int(sqldb.FromNullInt64(r.EncryptedFiles)),
+		HasCatalog:      sqldb.FromNullInt64ToBool(r.HasCatalog),
+		CatalogBytes:    sqldb.FromNullInt64(r.CatalogBytes),
+		SetsClosed:      int(sqldb.FromNullInt64(r.SetsClosed)),
+		Status:          sqldb.FromNullString(r.Status),
+		LastScanned:     sqldb.FromNullInt64(r.LastScanned),
+		CreatedAt:       sqldb.FromNullInt64(r.CreatedAt),
 	}
 }
 
@@ -189,19 +190,19 @@ func dataSetFromRow(r mtfquery.DataSet) DataSet {
 	return DataSet{
 		ID:             r.ID,
 		MediaFamilyID:  r.MediaFamilyID,
-		SetNumber:      ni(r.SetNumber),
-		Name:           ns(r.Name),
-		Description:    ns(r.Description),
-		Owner:          ns(r.Owner),
-		MachineName:    ns(r.MachineName),
-		WriteTime:      ni64(r.WriteTime),
-		NumDirectories: ni(r.NumDirectories),
-		NumFiles:       ni(r.NumFiles),
-		NumCorrupt:     ni(r.NumCorrupt),
-		Size:           ni64(r.Size),
+		SetNumber:      int(sqldb.FromNullInt64(r.SetNumber)),
+		Name:           sqldb.FromNullString(r.Name),
+		Description:    sqldb.FromNullString(r.Description),
+		Owner:          sqldb.FromNullString(r.Owner),
+		MachineName:    sqldb.FromNullString(r.MachineName),
+		WriteTime:      sqldb.FromNullInt64(r.WriteTime),
+		NumDirectories: int(sqldb.FromNullInt64(r.NumDirectories)),
+		NumFiles:       int(sqldb.FromNullInt64(r.NumFiles)),
+		NumCorrupt:     int(sqldb.FromNullInt64(r.NumCorrupt)),
+		Size:           sqldb.FromNullInt64(r.Size),
 		SSETPBA:        r.SsetPba,
-		FirstMediaSeq:  ni(r.FirstMediaSeq),
-		SourceMediaSeq: ni(r.SourceMediaSeq),
+		FirstMediaSeq:  int(sqldb.FromNullInt64(r.FirstMediaSeq)),
+		SourceMediaSeq: int(sqldb.FromNullInt64(r.SourceMediaSeq)),
 	}
 }
 
@@ -211,10 +212,10 @@ func volumesFromRows(rows []mtfquery.DataSetVolume) []DataSetVolume {
 		out = append(out, DataSetVolume{
 			ID:              r.ID,
 			DataSetID:       r.DataSetID,
-			Device:          ns(r.Device),
-			VolumeLabel:     ns(r.VolumeLabel),
-			MachineName:     ns(r.MachineName),
-			MappedNamespace: ns(r.MappedNamespace),
+			Device:          sqldb.FromNullString(r.Device),
+			VolumeLabel:     sqldb.FromNullString(r.VolumeLabel),
+			MachineName:     sqldb.FromNullString(r.MachineName),
+			MappedNamespace: sqldb.FromNullString(r.MappedNamespace),
 		})
 	}
 	return out
@@ -240,7 +241,7 @@ func (d *Store) familyNameCache(ctx context.Context) map[int64]string {
 	}
 	m := make(map[int64]string, len(rows))
 	for _, r := range rows {
-		name := ns(r.Name)
+		name := sqldb.FromNullString(r.Name)
 		if name == "" {
 			name = fmt.Sprintf("Media-Family-%d", r.ID)
 		}

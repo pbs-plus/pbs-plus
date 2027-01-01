@@ -96,29 +96,37 @@ func taskSummariesFromCoreTasks(tasks []coredb.Tasks) []TaskSummary {
 	return out
 }
 
+func parseAuthorizedTaskUPID(w http.ResponseWriter, r *http.Request, permMsg string) (string, bool) {
+	if r.Method != http.MethodGet {
+		respond.MethodNotAllowed(w, r)
+		return "", false
+	}
+	caller, ok := callerOrForbid(w, r)
+	if !ok {
+		return "", false
+	}
+	if !caller.CanReadTasks() {
+		respond.Error(w, http.StatusForbidden, errors.New(permMsg))
+		return "", false
+	}
+
+	upid := strings.TrimSpace(r.PathValue("upid"))
+	if _, err := proxmox.ParseUPID(upid); err != nil {
+		respond.BadRequest(w, "invalid upid: %v", err)
+		return "", false
+	}
+	return upid, true
+}
+
 // TaskSingleHandler serves GET /api/v1/tasks/{upid}.
 func (a *API) TaskSingleHandler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet {
-			respond.MethodNotAllowed(w, r)
-			return
-		}
-		caller, ok := callerOrForbid(w, r)
+		upid, ok := parseAuthorizedTaskUPID(w, r, "insufficient PBS permissions to inspect tasks")
 		if !ok {
 			return
 		}
-		if !caller.CanReadTasks() {
-			respond.Error(w, http.StatusForbidden, errors.New("insufficient PBS permissions to inspect tasks"))
-			return
-		}
 
-		upid := strings.TrimSpace(r.PathValue("upid"))
-		if _, err := proxmox.ParseUPID(upid); err != nil {
-			respond.BadRequest(w, "invalid upid: %v", err)
-			return
-		}
-
-		task, err := tasklog.GetTaskByUPID(upid)
+		task, err := tasklog.GetTaskByUPID(r.Context(), upid)
 		if err != nil {
 			writeDomainError(w, err)
 			return
@@ -130,22 +138,8 @@ func (a *API) TaskSingleHandler() http.HandlerFunc {
 // TaskLogHandler serves GET /api/v1/tasks/{upid}/log.
 func (a *API) TaskLogHandler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet {
-			respond.MethodNotAllowed(w, r)
-			return
-		}
-		caller, ok := callerOrForbid(w, r)
+		upid, ok := parseAuthorizedTaskUPID(w, r, "insufficient PBS permissions to inspect task logs")
 		if !ok {
-			return
-		}
-		if !caller.CanReadTasks() {
-			respond.Error(w, http.StatusForbidden, errors.New("insufficient PBS permissions to inspect task logs"))
-			return
-		}
-
-		upid := strings.TrimSpace(r.PathValue("upid"))
-		if _, err := proxmox.ParseUPID(upid); err != nil {
-			respond.BadRequest(w, "invalid upid: %v", err)
 			return
 		}
 

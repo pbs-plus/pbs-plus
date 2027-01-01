@@ -14,7 +14,7 @@ func TestResponsiveRuntime(t *testing.T) {
 	if err != nil {
 		t.Skip("node is not installed")
 	}
-	output, err := exec.Command(node, "testdata/responsive.cjs", "../views/pre/0_responsive.js").CombinedOutput()
+	output, err := exec.CommandContext(t.Context(), node, "testdata/responsive.cjs", "../views/pre/0_responsive.js").CombinedOutput()
 	if err != nil {
 		t.Fatalf("responsive runtime failed: %v\n%s", err, output)
 	}

@@ -142,7 +142,7 @@ func TestJournalNodeIDSurvivesAutomaticDrain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer reopened.Close()
+	defer func() { _ = reopened.Close() }()
 	secondID, err := reopened.EnsureNodePath("/second.bin", &GraphNode{Kind: NodeFile, Mode: 0o100644, HasData: true}, false)
 	if err != nil {
 		t.Fatal(err)
@@ -175,7 +175,7 @@ func TestJournalErrorFSAtomicity(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			cmd := exec.Command(os.Args[0], "-test.run=^TestJournalFaultProcess$", "-test.count=1")
+			cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestJournalFaultProcess$", "-test.count=1")
 			cmd.Env = append(os.Environ(),
 				"PXARMOUNT_FAULT_DIR="+dir,
 				"PXARMOUNT_FAULT_OP="+strconv.Itoa(int(op)),
@@ -188,7 +188,7 @@ func TestJournalErrorFSAtomicity(t *testing.T) {
 			if err != nil {
 				t.Fatalf("reopen after fault: %v", err)
 			}
-			defer reopened.Close()
+			defer func() { _ = reopened.Close() }()
 			gotID, _, _, _, err := reopened.ResolvePath("/baseline.bin")
 			if err != nil || gotID != baselineID {
 				t.Fatalf("baseline after fault = (%d, %v), want (%d, nil)", gotID, err, baselineID)

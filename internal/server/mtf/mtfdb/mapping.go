@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	"github.com/pbs-plus/pbs-plus/internal/server/mtf/mtfdb/mtfquery"
+	"github.com/pbs-plus/pbs-plus/internal/sqldb"
 )
 
 type compiledRule struct {
@@ -63,7 +64,7 @@ func compileRule(r mtfquery.NamespaceMapping) (compiledRule, error) {
 		id:   r.ID,
 		tmpl: r.Template,
 	}
-	if pat := ns(r.MatchRegex); pat != "" {
+	if pat := sqldb.FromNullString(r.MatchRegex); pat != "" {
 		re, err := regexp.Compile(pat)
 		if err != nil {
 			return cr, fmt.Errorf("invalid regex %q: %w", pat, err)
@@ -92,58 +93,20 @@ func (m *Mapper) Map(ctx context.Context, vol DataSetVolume) (string, error) {
 
 	tok := volumeTokens(vol)
 	for _, r := range rules {
-		ns, ok, err := r.apply(tok, vol)
-		if err != nil {
-			return "", err
-		}
-		if ok {
+		if ns, ok := r.apply(tok, vol); ok {
 			return sanitizeNS(ns), nil
 		}
 	}
 	return "", nil
 }
 
-func (m *Mapper) MapAll(ctx context.Context, vols []DataSetVolume) ([]string, error) {
-	m.mu.RLock()
-	dirty := m.dirty
-	rules := m.rules
-	m.mu.RUnlock()
-
-	if dirty {
-		if err := m.load(ctx); err != nil {
-			return nil, err
-		}
-		m.mu.RLock()
-		rules = m.rules
-		m.mu.RUnlock()
-	}
-
-	out := make([]string, len(vols))
-	for i, vol := range vols {
-		tok := volumeTokens(vol)
-		mapped := ""
-		for _, r := range rules {
-			ns, ok, err := r.apply(tok, vol)
-			if err != nil {
-				return nil, err
-			}
-			if ok {
-				mapped = sanitizeNS(ns)
-				break
-			}
-		}
-		out[i] = mapped
-	}
-	return out, nil
-}
-
-func (r compiledRule) apply(tok map[string]string, vol DataSetVolume) (string, bool, error) {
+func (r compiledRule) apply(tok map[string]string, vol DataSetVolume) (string, bool) {
 	if r.re != nil {
 		matches := r.re.FindStringSubmatchIndex(vol.Device)
 		if matches == nil {
 			machineMatches := r.re.FindStringSubmatchIndex(vol.MachineName)
 			if machineMatches == nil {
-				return "", false, nil
+				return "", false
 			}
 			matches = machineMatches
 		}
@@ -152,9 +115,9 @@ func (r compiledRule) apply(tok map[string]string, vol DataSetVolume) (string, b
 		if len(r.tokens) > 0 {
 			out = applyTokens(out, tok)
 		}
-		return out, true, nil
+		return out, true
 	}
-	return applyTokens(r.tmpl, tok), true, nil
+	return applyTokens(r.tmpl, tok), true
 }
 
 func applyTokens(tmpl string, tok map[string]string) string {
@@ -275,13 +238,13 @@ func (d *Store) CreateMapping(ctx context.Context, m NamespaceMapping) (int64, e
 		return 0, ErrInvalidMapping
 	}
 	id, err := d.queries.CreateMapping(ctx, mtfquery.CreateMappingParams{
-		Name:       sql.NullString{String: m.Name, Valid: m.Name != ""},
-		Priority:   sql.NullInt64{Int64: int64(m.Priority), Valid: true},
-		MatchRegex: sql.NullString{String: m.MatchRegex, Valid: m.MatchRegex != ""},
+		Name:       sqldb.NullString(m.Name),
+		Priority:   sqldb.NullInt64(int64(m.Priority)),
+		MatchRegex: sqldb.NullString(m.MatchRegex),
 		Template:   m.Template,
-		IsDefault:  sql.NullInt64{Int64: boolToInt(m.IsDefault), Valid: true},
-		Enabled:    sql.NullInt64{Int64: boolToInt(m.Enabled), Valid: true},
-		Comment:    sql.NullString{String: m.Comment, Valid: m.Comment != ""},
+		IsDefault:  sqldb.BoolToNullInt64(m.IsDefault),
+		Enabled:    sqldb.BoolToNullInt64(m.Enabled),
+		Comment:    sqldb.NullString(m.Comment),
 	})
 	if err != nil {
 		return 0, err
@@ -294,13 +257,13 @@ func (d *Store) UpdateMapping(ctx context.Context, m NamespaceMapping) error {
 		return ErrInvalidMapping
 	}
 	return d.queries.UpdateMapping(ctx, mtfquery.UpdateMappingParams{
-		Name:       sql.NullString{String: m.Name, Valid: m.Name != ""},
-		Priority:   sql.NullInt64{Int64: int64(m.Priority), Valid: true},
-		MatchRegex: sql.NullString{String: m.MatchRegex, Valid: m.MatchRegex != ""},
+		Name:       sqldb.NullString(m.Name),
+		Priority:   sqldb.NullInt64(int64(m.Priority)),
+		MatchRegex: sqldb.NullString(m.MatchRegex),
 		Template:   m.Template,
-		IsDefault:  sql.NullInt64{Int64: boolToInt(m.IsDefault), Valid: true},
-		Enabled:    sql.NullInt64{Int64: boolToInt(m.Enabled), Valid: true},
-		Comment:    sql.NullString{String: m.Comment, Valid: m.Comment != ""},
+		IsDefault:  sqldb.BoolToNullInt64(m.IsDefault),
+		Enabled:    sqldb.BoolToNullInt64(m.Enabled),
+		Comment:    sqldb.NullString(m.Comment),
 		ID:         m.ID,
 	})
 }
@@ -324,14 +287,14 @@ func (d *Store) MappingExists(ctx context.Context, id int64) (bool, error) {
 func mappingFromRow(r mtfquery.NamespaceMapping) NamespaceMapping {
 	return NamespaceMapping{
 		ID:         r.ID,
-		Name:       ns(r.Name),
-		Priority:   ni(r.Priority),
-		MatchRegex: ns(r.MatchRegex),
+		Name:       sqldb.FromNullString(r.Name),
+		Priority:   int(sqldb.FromNullInt64(r.Priority)),
+		MatchRegex: sqldb.FromNullString(r.MatchRegex),
 		Template:   r.Template,
-		IsDefault:  nb(r.IsDefault),
-		Enabled:    nb(r.Enabled),
-		Comment:    ns(r.Comment),
-		CreatedAt:  ni64(r.CreatedAt),
+		IsDefault:  sqldb.FromNullInt64ToBool(r.IsDefault),
+		Enabled:    sqldb.FromNullInt64ToBool(r.Enabled),
+		Comment:    sqldb.FromNullString(r.Comment),
+		CreatedAt:  sqldb.FromNullInt64(r.CreatedAt),
 	}
 }
 

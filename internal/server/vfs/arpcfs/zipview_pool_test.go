@@ -4,7 +4,7 @@ package arpcfs
 
 import (
 	"bytes"
-	"context"
+	"errors"
 	"fmt"
 	"io"
 	"sync"
@@ -38,10 +38,10 @@ func TestZipRingPoolNoCrossTalk(t *testing.T) {
 				got := make([]byte, 0, size)
 				buf := make([]byte, 64<<10)
 				for off := int64(0); off < ent.uncompSize; {
-					n, err := zs.ReadAt(context.Background(), buf, off)
+					n, err := zs.ReadAt(t.Context(), buf, off)
 					got = append(got, buf[:n]...)
 					off += int64(n)
-					if err == io.EOF {
+					if errors.Is(err, io.EOF) {
 						break
 					}
 					if err != nil {

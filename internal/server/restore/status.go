@@ -3,14 +3,17 @@
 package restore
 
 import (
+	"context"
+
 	"github.com/pbs-plus/pbs-plus/internal/proxmox"
 	"github.com/pbs-plus/pbs-plus/internal/server/application"
 	"github.com/pbs-plus/pbs-plus/internal/server/coredb"
 	"github.com/pbs-plus/pbs-plus/internal/server/jobs"
 )
 
-func updateRestoreStatus(succeeded bool, warningsNum int, restore coredb.Restore, task proxmox.Task, executionID string, app *application.Runtime) error {
+func updateRestoreStatus(ctx context.Context, succeeded bool, warningsNum int, restore coredb.Restore, task proxmox.Task, executionID string, app *application.Runtime) error {
 	return jobs.UpdateJobHistory(
+		ctx,
 		restore.ID,
 		executionID,
 		restore.CurrentPID,

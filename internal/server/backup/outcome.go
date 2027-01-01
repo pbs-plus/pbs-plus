@@ -3,6 +3,7 @@
 package backup
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"time"
@@ -13,7 +14,7 @@ import (
 	"github.com/pbs-plus/pbs-plus/internal/server/notification"
 )
 
-func (b *backupJob) finalizeFailure(err error) {
+func (b *backupJob) finalizeFailure(ctx context.Context, err error) {
 	b.mu.RLock()
 	job := b.job
 	b.mu.RUnlock()
@@ -29,11 +30,11 @@ func (b *backupJob) finalizeFailure(err error) {
 	}
 
 	if b.started.Load() {
-		succeeded, warningsNum := b.processPBSLogs(err, b.upid)
+		succeeded, warningsNum := b.processPBSLogs(ctx, err, b.upid)
 		b.logger.Info("backup finished, running post-backup script")
-		b.runPostScript(succeeded, warningsNum)
-		succeeded, warningsNum = b.processPBSLogs(err, b.upid)
-		b.updatePBSStatus(succeeded, warningsNum, b.upid)
+		b.runPostScript(ctx, succeeded, warningsNum)
+		succeeded, warningsNum = b.processPBSLogs(ctx, err, b.upid)
+		b.updatePBSStatus(ctx, succeeded, warningsNum, b.upid)
 
 		var notifyErr error
 		if !succeeded {
@@ -88,7 +89,7 @@ func (b *backupJob) finalizeFailure(err error) {
 	}
 }
 
-func (b *backupJob) finalizeSuccess(succeeded bool, warningsNum int) {
+func (b *backupJob) finalizeSuccess(ctx context.Context, succeeded bool, warningsNum int) {
 	b.mu.RLock()
 	job := b.job
 	extraExclusions := b.extraExclusions
@@ -102,13 +103,13 @@ func (b *backupJob) finalizeSuccess(succeeded bool, warningsNum int) {
 
 	if currOwner != "" {
 		b.logger.Info("setting owner to datastore owner")
-		if err := SetDatastoreOwner(job, b.app, currOwner); err != nil {
+		if err := SetDatastoreOwner(context.WithoutCancel(ctx), job, b.app, currOwner); err != nil {
 			b.logger.Error(err, "failed to set datastore owner")
 		}
 	}
-	b.runPostScript(succeeded, warningsNum)
-	succeeded, warningsNum = b.processPBSLogs(nil, b.upid)
-	b.updatePBSStatus(succeeded, warningsNum, b.upid)
+	b.runPostScript(ctx, succeeded, warningsNum)
+	succeeded, warningsNum = b.processPBSLogs(ctx, nil, b.upid)
+	b.updatePBSStatus(ctx, succeeded, warningsNum, b.upid)
 
 	var notifyErr error
 	if !succeeded {
@@ -179,12 +180,12 @@ func (b *backupJob) cleanup() {
 	})
 }
 
-func (b *backupJob) processPBSLogs(logErr error, upid string) (bool, int) {
+func (b *backupJob) processPBSLogs(ctx context.Context, logErr error, upid string) (bool, int) {
 	b.mu.RLock()
 	agentMount := b.agentMount
 	logger := b.logger
 	b.mu.RUnlock()
-	gracefulEnd := agentMount == nil || agentMount.IsConnected()
+	gracefulEnd := agentMount == nil || agentMount.IsConnected(context.WithoutCancel(ctx))
 
 	if err := logger.FlushJobLog(); err != nil {
 		b.logger.Error(err, "failed to flush job log")
@@ -220,13 +221,13 @@ func databaseLogLabel(target coredb.Target) string {
 	return "MySQL"
 }
 
-func (b *backupJob) updatePBSStatus(succeeded bool, warningsNum int, upid string) {
+func (b *backupJob) updatePBSStatus(ctx context.Context, succeeded bool, warningsNum int, upid string) {
 	b.logger.Info("updating job status", "succeeded", succeeded, "warnings", warningsNum)
 	b.mu.RLock()
 	currentJob := b.job
 	workflowStart := b.workflowStart
 	b.mu.RUnlock()
-	if err := updateBackupStatus(succeeded, warningsNum, currentJob, proxmox.Task{UPID: upid}, b.executionID, workflowStart, time.Now().Unix(), b.app); err != nil {
+	if err := updateBackupStatus(context.WithoutCancel(ctx), succeeded, warningsNum, currentJob, proxmox.Task{UPID: upid}, b.executionID, workflowStart, time.Now().Unix(), b.app); err != nil {
 		b.logger.Error(err, "failed to update job status - post cmd.Wait")
 	}
 }

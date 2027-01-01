@@ -2,6 +2,8 @@ package crypto
 
 import (
 	"crypto/tls"
+	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -111,8 +113,8 @@ func TestDecryptWithKeyCorrupted(t *testing.T) {
 func TestSHA256(t *testing.T) {
 	data := []byte("hello world")
 	sum := SHA256(data)
-	if len(sum) != 32 {
-		t.Errorf("expected 32 bytes, got %d", len(sum))
+	if sum == ([32]byte{}) {
+		t.Error("expected non-zero 32-byte SHA256 digest")
 	}
 
 	hex := SHA256Hex(data)
@@ -265,9 +267,6 @@ func TestFIPSServerTLSConfig(t *testing.T) {
 	if cfg.MinVersion != uint16(tls.VersionTLS12) {
 		t.Errorf("expected MinVersion TLS 1.2, got %d", cfg.MinVersion)
 	}
-	if !cfg.PreferServerCipherSuites {
-		t.Error("expected PreferServerCipherSuites to be true")
-	}
 	if len(cfg.CipherSuites) == 0 {
 		t.Error("expected non-empty cipher suites")
 	}
@@ -313,5 +312,40 @@ func TestNaclMigrationFallback(t *testing.T) {
 	}
 	if result != plaintext {
 		t.Errorf("expected %q, got %q", plaintext, result)
+	}
+}
+
+func TestMigrateNaclKeyReturnsNonNotExistReadError(t *testing.T) {
+	origSealKeyFile := sealKeyFile
+	t.Cleanup(func() { sealKeyFile = origSealKeyFile })
+
+	tmpDir := t.TempDir()
+	SetSealKeyPath(filepath.Join(tmpDir, "missing.key"))
+	if err := MigrateNaclKeyIfExists(); err != nil {
+		t.Fatalf("MigrateNaclKeyIfExists on missing file: %v", err)
+	}
+
+	dirAsFile := filepath.Join(tmpDir, "dir-as-key")
+	if err := os.Mkdir(dirAsFile, 0o700); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	SetSealKeyPath(dirAsFile)
+	if err := MigrateNaclKeyIfExists(); err == nil {
+		t.Fatal("MigrateNaclKeyIfExists returned nil when reading seal key failed with non-NotExist error")
+	}
+}
+
+func TestRandomFloat64(t *testing.T) {
+	const samples = 64
+	seen := make(map[float64]struct{}, samples)
+	for range samples {
+		v := RandomFloat64()
+		if !(v >= 0 && v < 1) {
+			t.Fatalf("RandomFloat64() = %v, want value in [0, 1)", v)
+		}
+		seen[v] = struct{}{}
+	}
+	if len(seen) <= 1 {
+		t.Fatalf("RandomFloat64() produced %d distinct value(s) across %d samples, want > 1", len(seen), samples)
 	}
 }

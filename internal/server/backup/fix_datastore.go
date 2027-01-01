@@ -3,6 +3,7 @@
 package backup
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -17,41 +18,28 @@ import (
 	"github.com/pbs-plus/pbs-plus/internal/server/coredb"
 )
 
-type NamespaceReq struct {
-	Name   string `json:"name"`
-	Parent string `json:"parent"`
-}
-
-type PBSStoreGroups struct {
-	Owner string `json:"owner"`
-}
-
-type PBSStoreGroupsResponse struct {
-	Data PBSStoreGroups `json:"data"`
-}
-
-func CreateNamespace(namespace string, backup coredb.Backup, app *application.Runtime) error {
+func CreateNamespace(ctx context.Context, namespace string, backup coredb.Backup, app *application.Runtime) error {
 	if app == nil {
 		return errors.New("creating a namespace: store is required")
 	}
 
-	if err := cli.EnsureNamespace(backup.Store, namespace); err != nil {
+	if err := cli.EnsureNamespace(ctx, backup.Store, namespace); err != nil {
 		return fmt.Errorf("creating a namespace: %w", err)
 	}
 
 	return nil
 }
 
-func GetOwnerFilePath(backup coredb.Backup, app *application.Runtime) (string, error) {
+func GetOwnerFilePath(ctx context.Context, backup coredb.Backup, app *application.Runtime) (string, error) {
 	if app == nil {
 		return "", errors.New("getting the current owner: store is required")
 	}
 
-	backupID, err := getBackupId(backup)
+	backupID, err := getBackupID(backup)
 	if err != nil {
 		return "", fmt.Errorf("getting the current owner: getting the backup ID: %w", err)
 	}
-	datastoreInfo, err := cli.GetDatastoreInfo(backup.Store)
+	datastoreInfo, err := cli.GetDatastoreInfoContext(ctx, backup.Store)
 	if err != nil {
 		return "", fmt.Errorf("getting the current owner: getting the datastore: %w", err)
 	}
@@ -59,8 +47,8 @@ func GetOwnerFilePath(backup coredb.Backup, app *application.Runtime) (string, e
 	return filepath.Join(proxmox.NamespacePath(datastoreInfo.Path, backup.Namespace), "host", backupID, "owner"), nil
 }
 
-func GetCurrentOwner(backup coredb.Backup, app *application.Runtime) (string, error) {
-	filePath, err := GetOwnerFilePath(backup, app)
+func GetCurrentOwner(ctx context.Context, backup coredb.Backup, app *application.Runtime) (string, error) {
+	filePath, err := GetOwnerFilePath(ctx, backup, app)
 	if err != nil {
 		return "", err
 	}
@@ -73,18 +61,18 @@ func GetCurrentOwner(backup coredb.Backup, app *application.Runtime) (string, er
 	return strings.TrimSpace(string(owner)), nil
 }
 
-func SetDatastoreOwner(backup coredb.Backup, app *application.Runtime, owner string) error {
-	filePath, err := GetOwnerFilePath(backup, app)
+func SetDatastoreOwner(ctx context.Context, backup coredb.Backup, app *application.Runtime, owner string) error {
+	filePath, err := GetOwnerFilePath(ctx, backup, app)
 	if err != nil {
 		return err
 	}
 
-	datastoreInfo, err := cli.GetDatastoreInfo(backup.Store)
+	datastoreInfo, err := cli.GetDatastoreInfoContext(ctx, backup.Store)
 	if err != nil {
 		return fmt.Errorf("setting the datastore owner: getting the datastore: %w", err)
 	}
 
-	backupID, err := getBackupId(backup)
+	backupID, err := getBackupID(backup)
 	if err != nil {
 		return fmt.Errorf("setting the datastore owner: getting the backup ID: %w", err)
 	}
@@ -92,7 +80,7 @@ func SetDatastoreOwner(backup coredb.Backup, app *application.Runtime, owner str
 		return fmt.Errorf("setting the datastore owner: ensuring the group path: %w", err)
 	}
 
-	if err := os.WriteFile(filePath, []byte(owner), os.FileMode(0644)); err != nil {
+	if err := os.WriteFile(filePath, []byte(owner), 0o600); err != nil {
 		return fmt.Errorf("setting the datastore owner: writing the owner file: %w", err)
 	}
 
@@ -103,8 +91,8 @@ func SetDatastoreOwner(backup coredb.Backup, app *application.Runtime, owner str
 	return nil
 }
 
-func FixDatastore(backup coredb.Backup, app *application.Runtime) error {
-	return SetDatastoreOwner(backup, app, proxmox.AuthID)
+func FixDatastore(ctx context.Context, backup coredb.Backup, app *application.Runtime) error {
+	return SetDatastoreOwner(ctx, backup, app, proxmox.AuthID)
 }
 
 func parseSnapshotTimestamp(input string) (time.Time, error) {
@@ -115,12 +103,12 @@ func parseSnapshotTimestamp(input string) (time.Time, error) {
 	return parsedTime, nil
 }
 
-func CleanUnfinishedSnapshot(backup coredb.Backup, backupID string) error {
+func CleanUnfinishedSnapshot(ctx context.Context, backup coredb.Backup, backupID string) error {
 	if backupID == "" {
 		return errors.New("cleaning an unfinished snapshot: backup ID is required")
 	}
 
-	datastoreInfo, err := cli.GetDatastoreInfo(backup.Store)
+	datastoreInfo, err := cli.GetDatastoreInfoContext(ctx, backup.Store)
 	if err != nil {
 		return fmt.Errorf("cleaning an unfinished snapshot: getting the datastore: %w", err)
 	}

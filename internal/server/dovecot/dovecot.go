@@ -132,7 +132,7 @@ func selectClient(ctx context.Context, dirs, trustedRoots []string) (Client, err
 		}
 		return Client{Program: program, Version: version}, nil
 	}
-	return Client{}, errors.New("Dovecot 2.4 or newer client tools are not installed")
+	return Client{}, errors.New("dovecot 2.4 or newer client tools are not installed")
 }
 
 func StageBackup(ctx context.Context, parent string, target coredb.Target, password string, options BackupOptions, client Client) (_ *StagedBackup, err error) {
@@ -153,7 +153,7 @@ func StageBackup(ctx context.Context, parent string, target coredb.Target, passw
 			return nil, err
 		}
 		if len(usernames) == 0 {
-			return nil, errors.New("Dovecot target reported no mailbox users")
+			return nil, errors.New("dovecot target reported no mailbox users")
 		}
 	}
 	for _, username := range usernames {
@@ -279,11 +279,11 @@ func RestoreBackup(ctx context.Context, archiveDir string, target coredb.Target,
 	}
 	selective := len(options.Messages) > 0 || options.DestinationMailbox != ""
 	if options.ReplaceExisting && selective {
-		return errors.New("Dovecot replace-existing cannot select messages or a destination mailbox")
+		return errors.New("dovecot replace-existing cannot select messages or a destination mailbox")
 	}
 	if manifest.Mailbox != "" {
 		if options.SourceMailbox != "" && options.SourceMailbox != manifest.Mailbox {
-			return errors.New("Dovecot mailbox does not match the backup manifest")
+			return errors.New("dovecot mailbox does not match the backup manifest")
 		}
 		options.SourceMailbox = manifest.Mailbox
 	}
@@ -293,7 +293,7 @@ func RestoreBackup(ctx context.Context, archiveDir string, target coredb.Target,
 		return err
 	}
 	if len(users) > 1 && (options.DestinationUsername != "" || selective) {
-		return errors.New("Dovecot destination username, destination mailbox and message selection each require one source username")
+		return errors.New("dovecot destination username, destination mailbox and message selection each require one source username")
 	}
 	for _, user := range users {
 		if err := restoreUser(ctx, archiveDir, user, target, password, options, client); err != nil {
@@ -319,7 +319,7 @@ func restoreUser(ctx context.Context, archiveDir string, user ManifestUser, targ
 		return fmt.Errorf("read Dovecot backup mail directory: %w", err)
 	}
 	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-		return errors.New("Dovecot backup mail path is not a directory")
+		return errors.New("dovecot backup mail path is not a directory")
 	}
 
 	mailbox := options.SourceMailbox
@@ -399,7 +399,7 @@ func selectManifestUsers(manifest Manifest, username string) ([]ManifestUser, er
 			return []ManifestUser{user}, nil
 		}
 	}
-	return nil, fmt.Errorf("Dovecot snapshot does not contain user %q", username)
+	return nil, fmt.Errorf("dovecot snapshot does not contain user %q", username)
 }
 
 func LoadManifest(archiveDir string) (Manifest, error) {
@@ -423,7 +423,7 @@ func LoadManifest(archiveDir string) (Manifest, error) {
 			manifest.Scope = ScopeUser
 		}
 		if len(manifest.Users) == 0 {
-			return Manifest{}, errors.New("Dovecot manifest contains no users")
+			return Manifest{}, errors.New("dovecot manifest contains no users")
 		}
 		for _, user := range manifest.Users {
 			if err := validateUsername(user.Username); err != nil {
@@ -494,7 +494,7 @@ func readCACertificate(caPath string) ([]byte, error) {
 			}
 		}
 		if caPath == "" {
-			return nil, errors.New("Dovecot target has no CA certificate and no system CA bundle was found")
+			return nil, errors.New("dovecot target has no CA certificate and no system CA bundle was found")
 		}
 	}
 	ca, err := os.ReadFile(caPath)
@@ -551,12 +551,12 @@ func writeClientConfig(dir, mailDir, caPath, password string) (string, error) {
 // that cannot appear verbatim in a Dovecot setting.
 func passwordSetting(value string) (string, error) {
 	if value == "" {
-		return "", errors.New("Dovecot password is required")
+		return "", errors.New("dovecot password is required")
 	}
 	if strings.ContainsFunc(value, func(r rune) bool {
 		return r < 0x20 || r > 0x7e || strings.ContainsRune(" \t\"\\#{};", r)
 	}) {
-		return "", errors.New("Dovecot password must contain only printable characters without spaces, quotes, or braces")
+		return "", errors.New("dovecot password must contain only printable characters without spaces, quotes, or braces")
 	}
 	return value, nil
 }
@@ -573,16 +573,23 @@ func mailIdentity() (int, int) {
 
 // chownForMail makes staged files writable by the mail identity when the
 // server runs with enough privilege to do so.
-func chownForMail(path string) error {
+func chownForMail(path string) (err error) {
 	uid, gid := mailIdentity()
 	if os.Getuid() != 0 || (uid == 0 && gid == 0) {
 		return nil
 	}
-	return filepath.WalkDir(path, func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
+	root, err := os.OpenRoot(path)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		err = errors.Join(err, root.Close())
+	}()
+	return fs.WalkDir(root.FS(), ".", func(rel string, _ fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
 		}
-		return os.Chown(p, uid, gid)
+		return root.Lchown(rel, uid, gid)
 	})
 }
 
@@ -612,30 +619,30 @@ func validateTarget(target coredb.Target, password string, client Client) error 
 		return errors.New("target is not a Dovecot target")
 	}
 	if target.DatabaseHost == "" || target.DatabasePort < 1 || target.DatabasePort > 65535 {
-		return errors.New("Dovecot target address is invalid")
+		return errors.New("dovecot target address is invalid")
 	}
 	if _, err := passwordSetting(password); err != nil {
 		return err
 	}
 	if client.Program == "" || !supportedVersion(client.Version) {
-		return errors.New("Dovecot 2.4 or newer client is required")
+		return errors.New("dovecot 2.4 or newer client is required")
 	}
 	return nil
 }
 
 func validateUsername(username string) error {
 	if username == "" {
-		return errors.New("Dovecot username is required")
+		return errors.New("dovecot username is required")
 	}
 	if strings.ContainsAny(username, "\r\n\x00") {
-		return errors.New("Dovecot username contains unsupported control characters")
+		return errors.New("dovecot username contains unsupported control characters")
 	}
 	return nil
 }
 
 func validateMailbox(mailbox string) error {
 	if strings.ContainsAny(mailbox, "\r\n\x00") {
-		return errors.New("Dovecot mailbox contains unsupported control characters")
+		return errors.New("dovecot mailbox contains unsupported control characters")
 	}
 	return nil
 }

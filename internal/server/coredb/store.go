@@ -43,7 +43,7 @@ func Initialize(ctx context.Context, dbPath string) (*Store, error) {
 		initialized = true
 	}
 
-	db, err := sqldb.Open(dbPath, migrations, "migrations")
+	db, err := sqldb.Open(ctx, dbPath, migrations, "migrations")
 	if err != nil {
 		return nil, fmt.Errorf("Initialize: %w", err)
 	}
@@ -80,7 +80,7 @@ func Initialize(ctx context.Context, dbPath string) (*Store, error) {
 }
 
 func (d *Store) NewTransaction() (*Transaction, error) {
-	return d.Handle.Begin(d.ctx)
+	return d.Begin(d.ctx)
 }
 
 func (d *Store) Ping(ctx context.Context) error {
@@ -106,4 +106,17 @@ func (d *Store) RunInTransaction(ctx context.Context, fn func(tx *Transaction, q
 	return d.Handle.RunInTransaction(ctx, func(tx *Transaction) error {
 		return fn(tx, d.queries.WithTx(tx.Tx))
 	})
+}
+
+func (d *Store) withTx(ctx context.Context, tx *Transaction, fn func(q *corequery.Queries) error) error {
+	return d.withTxHandle(ctx, tx, func(_ *Transaction, q *corequery.Queries) error {
+		return fn(q)
+	})
+}
+
+func (d *Store) withTxHandle(ctx context.Context, tx *Transaction, fn func(tx *Transaction, q *corequery.Queries) error) error {
+	if tx != nil {
+		return fn(tx, d.queries.WithTx(tx.Tx))
+	}
+	return d.RunInTransaction(ctx, fn)
 }

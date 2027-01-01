@@ -17,11 +17,6 @@ const (
 	tokenV2Prefix = "v2:"
 )
 
-type TokenClaims struct {
-	IssuedAt  int64
-	ExpiresAt int64
-}
-
 type TokenManager struct {
 	secret []byte
 	config TokenConfig

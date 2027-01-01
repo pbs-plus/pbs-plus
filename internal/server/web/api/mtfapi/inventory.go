@@ -3,7 +3,6 @@
 package mtfapi
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -151,7 +150,7 @@ func ExtJsMtfScanHandler(app *application.Runtime) http.HandlerFunc {
 			respond.WriteErrorResponse(w, err)
 			return
 		}
-		execution, created, err := app.Engine.Submit(context.Background(), request)
+		execution, created, err := app.Engine.Submit(r.Context(), request)
 		if err != nil || !created {
 			if err == nil {
 				err = fmt.Errorf("an MTF inventory scan is already in progress")
@@ -216,7 +215,7 @@ func listBarcodes(w http.ResponseWriter, r *http.Request) {
 		respond.WriteErrorResponse(w, fmt.Errorf("open changer %s: %w", changerPath, err))
 		return
 	}
-	defer ch.Close()
+	defer func() { _ = ch.Close() }()
 	st, err := ch.Status()
 	if err != nil {
 		respond.WriteErrorResponse(w, fmt.Errorf("read changer status: %w", err))

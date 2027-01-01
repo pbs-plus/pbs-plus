@@ -173,15 +173,21 @@ func (fs *MutableFS) InitMutableRoot() error {
 //
 // Directories are kept (they may be parents of tracked files and are cheap).
 func (fs *MutableFS) ReconcileMutableDir() error {
+	mutableRoot, err := os.OpenRoot(fs.mutableDir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = mutableRoot.Close() }()
+
 	updated := false
-	err := filepath.Walk(fs.mutableDir, func(absPath string, info os.FileInfo, err error) error {
+	err = filepath.Walk(fs.mutableDir, func(absPath string, info os.FileInfo, err error) error {
 		if err != nil {
-			return nil
+			return nil //nolint:nilerr
 		}
 
 		relPath, rerr := filepath.Rel(fs.mutableDir, absPath)
 		if rerr != nil {
-			return nil
+			return nil //nolint:nilerr
 		}
 
 		if relPath == "." || relPath == JournalDir || strings.HasPrefix(relPath, JournalDir+string(filepath.Separator)) {
@@ -192,7 +198,7 @@ func (fs *MutableFS) ReconcileMutableDir() error {
 
 		nodeID, pxarPath, _, _, rerr := fs.journal.ResolvePath(fusePath)
 		if rerr != nil {
-			return nil
+			return nil //nolint:nilerr
 		}
 
 		if info.IsDir() {
@@ -200,7 +206,7 @@ func (fs *MutableFS) ReconcileMutableDir() error {
 				return nil
 			}
 			if pxarPath == "" {
-				if err := os.Remove(absPath); err != nil {
+				if err := mutableRoot.Remove(relPath); err != nil {
 					fs.logNonFatal("reconcile-remove", fusePath, err)
 				}
 				return nil
@@ -215,7 +221,7 @@ func (fs *MutableFS) ReconcileMutableDir() error {
 
 		if nodeID == 0 {
 			if pxarPath == "" {
-				if err := os.Remove(absPath); err != nil {
+				if err := mutableRoot.Remove(relPath); err != nil {
 					fs.logNonFatal("reconcile-remove", fusePath, err)
 				}
 				return nil
@@ -230,17 +236,20 @@ func (fs *MutableFS) ReconcileMutableDir() error {
 
 		node, nerr := fs.journal.GetNode(nodeID)
 		if nerr != nil || node == nil {
-			return nil
+			return nil //nolint:nilerr
 		}
 
 		if !node.HasData {
-			if err := os.Remove(absPath); err != nil {
+			if err := mutableRoot.Remove(relPath); err != nil {
 				fs.logNonFatal("reconcile-remove", fusePath, err)
 			}
 			return nil
 		}
 
-		stat := info.Sys().(*syscall.Stat_t)
+		stat, ok := info.Sys().(*syscall.Stat_t)
+		if !ok {
+			return nil
+		}
 		sizeStale := uint64(stat.Size) != node.Size
 
 		extentsStale := false

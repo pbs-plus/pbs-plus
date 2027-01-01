@@ -98,8 +98,15 @@ func NewPBSAuth() (*PBSAuth, error) {
 	}
 }
 
+const (
+	authLogKeyStage     = "stage"
+	authLogStageVerify  = "verify"
+	authSigPreviewLimit = 80
+	authMsgPreviewLimit = 32
+)
+
 func (p *PBSAuth) VerifyTicket(cookieVal string) (bool, error) {
-	left, sigStr, usedDecoded, err := splitPBS(cookieVal)
+	left, sigStr, err := splitPBS(cookieVal)
 	if err != nil {
 		log.Error(err, "", "has_percent", strings.Contains(cookieVal, "%"), "cookie_len", len(cookieVal), "stage", "split")
 
@@ -124,7 +131,7 @@ func (p *PBSAuth) VerifyTicket(cookieVal string) (bool, error) {
 		}
 		if err != nil {
 			log.Error(fmt.Errorf("base64 decode failed: %w", err), "", "alphabet_hint",
-				alphabetHint(sigStr), "sig_preview", preview(sigStr, 80), "sig_len", len(sigStr), "used_decoded_cookie", usedDecoded, "stage", "b64decode")
+				alphabetHint(sigStr), "sig_preview", preview(sigStr, authSigPreviewLimit), "sig_len", len(sigStr), authLogKeyStage, "b64decode")
 
 			return false, fmt.Errorf("signature base64 decode failed: %w", err)
 		}
@@ -132,19 +139,30 @@ func (p *PBSAuth) VerifyTicket(cookieVal string) (bool, error) {
 
 	switch p.keyType {
 	case "ed25519":
-		pub := p.privateKey.(ed25519.PrivateKey).Public().(ed25519.PublicKey)
+		priv, ok := p.privateKey.(ed25519.PrivateKey)
+		if !ok {
+			return false, fmt.Errorf("invalid ed25519 private key type: %T", p.privateKey)
+		}
+		pub, ok := priv.Public().(ed25519.PublicKey)
+		if !ok {
+			return false, fmt.Errorf("invalid ed25519 public key type: %T", priv.Public())
+		}
 		if !ed25519.Verify(pub, []byte(left), sig) {
-			log.Error(fmt.Errorf("ed25519 signature invalid"), "", "used_decoded_cookie", usedDecoded, "msg_prefix", preview(left, 32), "msg_len", len(left), "stage", "verify")
+			log.Error(fmt.Errorf("ed25519 signature invalid"), "", "msg_prefix", preview(left, authMsgPreviewLimit), "msg_len", len(left), authLogKeyStage, authLogStageVerify)
 
 			return false, fmt.Errorf("ed25519 signature invalid")
 		}
 		return true, nil
 
 	case "rsa":
-		pub := &p.privateKey.(*rsa.PrivateKey).PublicKey
+		priv, ok := p.privateKey.(*rsa.PrivateKey)
+		if !ok {
+			return false, fmt.Errorf("invalid rsa private key type: %T", p.privateKey)
+		}
+		pub := &priv.PublicKey
 		sum := sha256.Sum256([]byte(left))
 		if err := rsa.VerifyPKCS1v15(pub, crypto.SHA256, sum[:], sig); err != nil {
-			log.Error(fmt.Errorf("rsa verify failed: %w", err), "", "used_decoded_cookie", usedDecoded, "msg_prefix", preview(left, 32), "msg_len", len(left), "hash", "sha256", "stage", "verify")
+			log.Error(fmt.Errorf("rsa verify failed: %w", err), "", "msg_prefix", preview(left, authMsgPreviewLimit), "msg_len", len(left), "hash", "sha256", authLogKeyStage, authLogStageVerify)
 
 			return false, fmt.Errorf("rsa signature invalid: %w", err)
 		}
@@ -157,9 +175,9 @@ func (p *PBSAuth) VerifyTicket(cookieVal string) (bool, error) {
 	}
 }
 
-func splitPBS(raw string) (left, right string, usedDecoded bool, err error) {
+func splitPBS(raw string) (left, right string, err error) {
 	if parts := strings.SplitN(raw, "::", 2); len(parts) == 2 {
-		return parts[0], parts[1], false, nil
+		return parts[0], parts[1], nil
 	}
 	if strings.Contains(raw, "%") {
 		if parts := strings.SplitN(raw, "%3A%3A", 2); len(parts) == 2 {
@@ -169,10 +187,10 @@ func splitPBS(raw string) (left, right string, usedDecoded bool, err error) {
 					leftToVerify = decoded
 				}
 			}
-			return leftToVerify, parts[1], false, nil
+			return leftToVerify, parts[1], nil
 		}
 	}
-	return "", "", false, fmt.Errorf("missing '::' separator")
+	return "", "", fmt.Errorf("missing '::' separator")
 }
 
 func preview(s string, n int) string {
@@ -183,7 +201,7 @@ func preview(s string, n int) string {
 	for i := 0; i < len(s); i++ {
 		c := s[i]
 		if c < 32 || c == 127 {
-			b.WriteString(fmt.Sprintf("\\x%02X", c))
+			_, _ = fmt.Fprintf(&b, "\\x%02X", c)
 		} else {
 			b.WriteByte(c)
 		}

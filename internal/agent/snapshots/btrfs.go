@@ -45,7 +45,7 @@ func (b *BtrfsSnapshotHandler) CreateSnapshot(jobID string, sourcePath string) (
 }
 
 func (b *BtrfsSnapshotHandler) DeleteSnapshot(snapshot Snapshot) error {
-	cmd := exec.Command("btrfs", "subvolume", "delete", snapshot.Path)
+	cmd := exec.CommandContext(context.Background(), "btrfs", "subvolume", "delete", snapshot.Path)
 	if output, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("failed to delete Btrfs snapshot: %s, %w", string(output), err)
 	}
@@ -57,7 +57,7 @@ func (b *BtrfsSnapshotHandler) IsSupported(sourcePath string) bool {
 		return false
 	}
 
-	cmd := exec.Command("stat", "-f", "-c", "%T", sourcePath)
+	cmd := exec.CommandContext(context.Background(), "stat", "-f", "-c", "%T", sourcePath)
 	output, err := cmd.Output()
 	if err != nil {
 		return false

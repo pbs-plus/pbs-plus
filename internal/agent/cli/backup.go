@@ -1,36 +1,26 @@
 package cli
 
 import (
-	"bufio"
 	"context"
-	"encoding/base64"
 	"errors"
 	"fmt"
-	"math/rand/v2"
 	"net/http"
 	"os"
 	"os/exec"
-
-	"github.com/pbs-plus/pbs-plus/internal/agent/allowedroots"
-	"os/signal"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
-	"github.com/containers/winquit/pkg/winquit"
 	"github.com/pbs-plus/pbs-plus/internal/agent"
 	"github.com/pbs-plus/pbs-plus/internal/agent/agentfs"
-	"github.com/pbs-plus/pbs-plus/internal/agent/registry"
+	"github.com/pbs-plus/pbs-plus/internal/agent/allowedroots"
 	"github.com/pbs-plus/pbs-plus/internal/agent/snapshots"
 	"github.com/pbs-plus/pbs-plus/internal/arpc"
-	"github.com/pbs-plus/pbs-plus/internal/conf"
 	"github.com/pbs-plus/pbs-plus/internal/crypto"
 	"github.com/pbs-plus/pbs-plus/internal/log"
 	"github.com/pbs-plus/pbs-plus/internal/safemap"
-
 	"github.com/pbs-plus/pbs-plus/internal/validate"
 )
 
@@ -52,7 +42,7 @@ type backupSession struct {
 	once     sync.Once
 }
 
-const BACKUP_MODE_PREFIX = "pbs-plus--child-backup-mode:"
+const backupModePrefix = "pbs-plus--child-backup-mode:"
 
 func (s *backupSession) Close() {
 	log.Info("session: closing")
@@ -89,7 +79,7 @@ func cmdBackup(sourceMode, readMode, drive, subpath, backupID *string) {
 		os.Exit(1)
 	}
 
-	if err := validate.ValidateJobId(*backupID); err != nil {
+	if err := validate.ValidateJobID(*backupID); err != nil {
 		log.Error(err, "backup: backup id validation failed")
 		os.Exit(1)
 	}
@@ -108,29 +98,16 @@ func cmdBackup(sourceMode, readMode, drive, subpath, backupID *string) {
 		os.Exit(1)
 	}
 
-	serverUrl, err := registry.GetEntry(registry.CONFIG, "ServerURL", false)
+	address, tlsConfig, err := loadARPCConfig(cmdModeBackup)
 	if err != nil {
+		log.Error(err, "backup: config load failed")
 		os.Exit(1)
 	}
-	uri, err := agent.ParseURI(serverUrl.Value)
-	if err != nil {
-		os.Exit(1)
-	}
-	tlsConfig, err := agent.GetTLSConfig()
-	if err != nil {
-		os.Exit(1)
-	}
-
-	address := fmt.Sprintf("%s%s", strings.TrimSuffix(uri.Hostname(), ":"), conf.ARPCServerPort)
 	headers := http.Header{}
 	headers.Add("X-PBS-Plus-BackupID", *backupID)
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := signalContext(cmdModeBackup)
 	defer cancel()
-
-	done := make(chan os.Signal, 1)
-	signal.Notify(done, syscall.SIGINT, syscall.SIGTERM)
-	winquit.SimulateSigTermOnQuit(done)
 
 	var wg sync.WaitGroup
 
@@ -161,12 +138,12 @@ func cmdBackup(sourceMode, readMode, drive, subpath, backupID *string) {
 				var err error
 				session, err = arpc.ConnectToServer(ctx, address, headers, tlsConfig)
 				if err != nil {
-					if strings.Contains(err.Error(), "(code 403)") {
+					if isForbiddenRejection(err) {
 						log.Error(err, "backup: authorization failed, shutting down")
 						return
 					}
 
-					mult := 1 + jitter*(2*rand.Float64()-1)
+					mult := 1 + jitter*(2*crypto.RandomFloat64()-1)
 					sleep := min(time.Duration(float64(backoff)*mult), maxWait)
 					log.Warn(fmt.Sprintf("Connection failed, retrying in %v", sleep), "error", err.Error())
 
@@ -200,7 +177,7 @@ func cmdBackup(sourceMode, readMode, drive, subpath, backupID *string) {
 					cancel()
 					return
 				}
-				fmt.Println(BACKUP_MODE_PREFIX + backupMode)
+				fmt.Println(backupModePrefix + backupMode)
 				currentSnap = snap
 				currentReadMode = backupMode
 			}
@@ -233,101 +210,44 @@ func cmdBackup(sourceMode, readMode, drive, subpath, backupID *string) {
 		}
 	})
 
-	go func() {
-		sig := <-done
-		log.Info(fmt.Sprintf("backup: received signal %v", sig))
-		cancel()
-	}()
-
 	wg.Wait()
 
 	if session, ok := activeSessions.Get(*backupID); ok {
 		session.Close()
 	}
 	log.Info("backup: finished")
-	os.Exit(0)
 }
 
 func ExecBackup(sourceMode string, readMode string, drive string, subpath string, backupID string) (*exec.Cmd, string, error) {
 	log.Info("backup: exec begin")
-	if err := validate.ValidateJobId(backupID); err != nil {
+	if err := validate.ValidateJobID(backupID); err != nil {
 		log.Error(err, "ExecBackup: backupID validation failed")
 		return nil, "", fmt.Errorf("invalid backupID: %w", err)
-	}
-
-	tokenBytes, err := crypto.SecureRandomBytes(32)
-	if err != nil {
-		return nil, "", err
-	}
-	token := base64.StdEncoding.EncodeToString(tokenBytes)
-
-	tokenFile := filepath.Join(os.TempDir(), fmt.Sprintf(".pbs-plus-token-backup-%s", backupID))
-	if err := os.WriteFile(tokenFile, []byte(token), 0600); err != nil {
-		return nil, "", err
-	}
-
-	defer func() {
-		time.Sleep(5 * time.Second)
-		if err := os.Remove(tokenFile); err != nil && !os.IsNotExist(err) {
-			log.Error(err, "")
-		}
-	}()
-
-	execCmd, err := os.Executable()
-	if err != nil {
-		log.Error(err, "ExecBackup: os.Executable failed")
-		return nil, "", err
 	}
 
 	if sourceMode == "" {
 		sourceMode = "snapshot"
 	}
 
-	args := []string{
-		"--cmdMode=backup",
-		"--sourceMode=" + sourceMode,
-		"--readMode=" + readMode,
-		"--drive=" + drive,
-		"--subpath=" + subpath,
-		"--id=" + backupID,
-		"--token=" + token,
-	}
-
-	cmd := exec.Command(execCmd, args...)
-	setProcAttributes(cmd)
-
-	cmd.Env = os.Environ()
-
-	stdoutPipe, err := cmd.StdoutPipe()
+	child, err := forkChild(
+		cmdModeBackup,
+		backupID,
+		"--sourceMode="+sourceMode,
+		"--readMode="+readMode,
+		"--drive="+drive,
+		"--subpath="+subpath,
+	)
 	if err != nil {
-		log.Error(err, "ExecBackup: StdoutPipe failed")
+		log.Error(err, "ExecBackup: forkChild failed")
 		return nil, "", err
 	}
-
-	stderrPipe, err := cmd.StderrPipe()
-	if err != nil {
-		log.Error(err, "ExecBackup: StderrPipe failed")
-		return nil, "", err
-	}
-
-	if err := cmd.Start(); err != nil {
-		log.Error(err, "ExecBackup: cmd.Start failed")
-		return nil, "", err
-	}
-	log.Info("backup: child process started",
-
-		"args", strings.Join(args, " "), "pid", cmd.Process.Pid)
-
-	errScanner := bufio.NewScanner(stderrPipe)
-	scanner := bufio.NewScanner(stdoutPipe)
 
 	backupMode := make(chan string, 1)
 
 	go func() {
 		defer close(backupMode)
-		for scanner.Scan() {
-			line := scanner.Text()
-			if mode, found := strings.CutPrefix(line, BACKUP_MODE_PREFIX); found {
+		if err := relayLines(child.stdout, func(line string) {
+			if mode, found := strings.CutPrefix(line, backupModePrefix); found {
 				log.Info("backup: detected mode", "mode", mode)
 				select {
 				case backupMode <- mode:
@@ -335,39 +255,33 @@ func ExecBackup(sourceMode string, readMode string, drive string, subpath string
 				}
 			} else {
 				log.Info(line, "forked", true)
-
 			}
-		}
-		if err := scanner.Err(); err != nil {
+		}); err != nil {
 			log.Warn("execBackup: stdout scanner error", "error", err.Error())
 		}
 	}()
 
 	go func() {
-		for errScanner.Scan() {
-			log.Error(errors.New(errScanner.Text()), "", "forked", true)
-
-		}
-		if err := errScanner.Err(); err != nil {
+		if err := relayLines(child.stderr, func(line string) {
+			log.Error(errors.New(line), "", "forked", true)
+		}); err != nil {
 			log.Warn("execBackup: stderr scanner error", "error", err.Error())
 		}
 	}()
 
 	rawMode, ok := <-backupMode
 	if !ok {
-		return cmd, "", fmt.Errorf("backup child process exited before reporting mode")
+		return child.cmd, "", fmt.Errorf("backup child process exited before reporting mode")
 	}
 	mode := strings.TrimSpace(rawMode)
-	log.Info("backup: returning to parent",
+	log.Info("backup: returning to parent", "pid", child.cmd.Process.Pid, "mode", mode)
 
-		"pid", cmd.Process.Pid, "mode", mode)
-
-	return cmd, mode, nil
+	return child.cmd, mode, nil
 }
 
 func Backup(rpcSess *arpc.StreamPipe, sourceMode string, readMode string, drive string, backupID string) (*snapshots.Snapshot, string, error) {
 	log.Info("backup: begin")
-	if err := validate.ValidateJobId(backupID); err != nil {
+	if err := validate.ValidateJobID(backupID); err != nil {
 		log.Error(err, "Backup: backupID validation failed")
 		return nil, "", fmt.Errorf("invalid backupID: %w", err)
 	}
@@ -407,9 +321,8 @@ func Backup(rpcSess *arpc.StreamPipe, sourceMode string, readMode string, drive 
 	if runtime.GOOS == "windows" {
 		switch sourceMode {
 		case "direct":
-			path := drive
 			volName := filepath.VolumeName(fmt.Sprintf("%s:", drive))
-			path = volName + "\\"
+			path := volName + "\\"
 			snapshot = snapshots.Snapshot{
 				Path:        path,
 				TimeStarted: time.Now(),
@@ -427,9 +340,8 @@ func Backup(rpcSess *arpc.StreamPipe, sourceMode string, readMode string, drive 
 				log.Error(err, "Backup: VSS snapshot failed; switching to direct mode", "drive", drive)
 				backupMode = "direct"
 
-				path := drive
 				volName := filepath.VolumeName(fmt.Sprintf("%s:", drive))
-				path = volName + "\\"
+				path := volName + "\\"
 
 				snapshot = snapshots.Snapshot{
 					Path:        path,

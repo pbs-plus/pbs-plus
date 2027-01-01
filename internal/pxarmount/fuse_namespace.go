@@ -261,7 +261,7 @@ func (fs *MutableFS) Rmdir(cancel <-chan struct{}, header *fuse.InHeader, name s
 			pxarDirPath = re.Node.RedirectTo
 		}
 		if pxarNode := fs.findPxarNode(pxarDirPath); pxarNode != nil {
-			entries, err := fs.pxar.ReadDirRaw(pxarNode.inode)
+			entries, err := fs.pxar.readDirRaw(pxarNode.inode)
 			if err != nil {
 				log.Error(err, "")
 			}

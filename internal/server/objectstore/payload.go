@@ -432,15 +432,6 @@ func (r *awsChunkedReader) expectCRLF() error {
 	return nil
 }
 
-func headerContainsToken(value, token string) bool {
-	for part := range strings.SplitSeq(value, ",") {
-		if strings.EqualFold(strings.TrimSpace(part), token) {
-			return true
-		}
-	}
-	return false
-}
-
 func signingKey(secret, date, region string) []byte {
 	dateKey := sumHMAC([]byte("AWS4"+secret), []byte(date))
 	regionKey := sumHMAC(dateKey, []byte(region))

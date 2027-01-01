@@ -1,6 +1,7 @@
 package binswap
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -90,7 +91,7 @@ func TestSwapFailsWithoutStaged(t *testing.T) {
 	writeFakeExe(t, exe, "current")
 
 	m := New(exe)
-	if err := m.Swap(); err != ErrNotStaged {
+	if err := m.Swap(); !errors.Is(err, ErrNotStaged) {
 		t.Fatalf("Swap without staged: got %v, want ErrNotStaged", err)
 	}
 	got, _ := os.ReadFile(exe)

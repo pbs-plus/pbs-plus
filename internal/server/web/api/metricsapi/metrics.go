@@ -13,10 +13,40 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
 
-var (
-	globalRegistry *prometheus.Registry
-	globalMetrics  *metrics
+const (
+	labelTargetName = "target_name"
+	labelVolumeName = "volume_name"
+	labelVolumeType = "volume_type"
+	labelVolumeFS   = "volume_fs"
+	labelOS         = "os"
 )
+
+var (
+	globalRegistry           *prometheus.Registry
+	globalMetrics            *metrics
+	backupMetricLabels       = []string{"backup_id", "target", "store", "mode", "schedule"}
+	targetVolumeMetricLabels = []string{labelTargetName, labelVolumeName, labelVolumeType, labelVolumeFS, labelOS}
+	targetNameMetricLabels   = []string{labelTargetName}
+	targetInfoMetricLabels   = []string{labelTargetName, "path", labelVolumeType, labelVolumeName, labelVolumeFS, labelOS, "is_agent", "is_s3"}
+)
+
+func newGauge(name, help string) prometheus.Gauge {
+	return prometheus.NewGauge(prometheus.GaugeOpts{
+		Name: name,
+		Help: help,
+	})
+}
+
+func newGaugeVec(name, help string, labels []string) *prometheus.GaugeVec {
+	return prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: name,
+		Help: help,
+	}, labels)
+}
+
+func newBackupGaugeVec(name, help string) *prometheus.GaugeVec {
+	return newGaugeVec(name, help, backupMetricLabels)
+}
 
 func init() {
 	globalRegistry = prometheus.NewRegistry()
@@ -66,227 +96,44 @@ type metrics struct {
 
 func newMetrics(reg prometheus.Registerer) *metrics {
 	m := &metrics{
-		backupsTotal: prometheus.NewGauge(prometheus.GaugeOpts{
-			Name: "pbsplus_backups_total",
-			Help: "Total number of backup backups",
-		}),
-		backupLastRunSuccess: prometheus.NewGaugeVec(
-			prometheus.GaugeOpts{
-				Name: "pbsplus_backup_last_run_success",
-				Help: "Last run success status (1=success, 0=failure, -1=unknown)",
-			},
-			[]string{"backup_id", "target", "store", "mode", "schedule"},
-		),
-		backupLastRunTimestamp: prometheus.NewGaugeVec(
-			prometheus.GaugeOpts{
-				Name: "pbsplus_backup_last_run_timestamp_seconds",
-				Help: "Timestamp of the last backup run",
-			},
-			[]string{"backup_id", "target", "store", "mode", "schedule"},
-		),
-		backupLastSuccessfulTimestamp: prometheus.NewGaugeVec(
-			prometheus.GaugeOpts{
-				Name: "pbsplus_backup_last_successful_timestamp_seconds",
-				Help: "Timestamp of the last successful backup run",
-			},
-			[]string{"backup_id", "target", "store", "mode", "schedule"},
-		),
-		backupNextRunTimestamp: prometheus.NewGaugeVec(
-			prometheus.GaugeOpts{
-				Name: "pbsplus_backup_next_run_timestamp_seconds",
-				Help: "Timestamp of the next scheduled backup run",
-			},
-			[]string{"backup_id", "target", "store", "mode", "schedule"},
-		),
-		backupDuration: prometheus.NewGaugeVec(
-			prometheus.GaugeOpts{
-				Name: "pbsplus_backup_duration_seconds",
-				Help: "Duration of the last backup run in seconds",
-			},
-			[]string{"backup_id", "target", "store", "mode", "schedule"},
-		),
-		backupRunning: prometheus.NewGaugeVec(
-			prometheus.GaugeOpts{
-				Name: "pbsplus_backup_running",
-				Help: "Backup currently running (1=running, 0=not running)",
-			},
-			[]string{"backup_id", "target", "store", "mode", "schedule"},
-		),
-		backupQueued: prometheus.NewGaugeVec(
-			prometheus.GaugeOpts{
-				Name: "pbsplus_backup_queued",
-				Help: "Backup is in queue (1=queued, 0=not queued)",
-			},
-			[]string{"backup_id", "target", "store", "mode", "schedule"},
-		),
-		backupExpectedSize: prometheus.NewGaugeVec(
-			prometheus.GaugeOpts{
-				Name: "pbsplus_backup_expected_size_bytes",
-				Help: "Expected size of the backup in bytes",
-			},
-			[]string{"backup_id", "target", "store", "mode", "schedule"},
-		),
-		backupCurrentBytesTotal: prometheus.NewGaugeVec(
-			prometheus.GaugeOpts{
-				Name: "pbsplus_backup_current_bytes_total",
-				Help: "Current bytes transferred during active backup",
-			},
-			[]string{"backup_id", "target", "store", "mode", "schedule"},
-		),
-		backupCurrentBytesSpeed: prometheus.NewGaugeVec(
-			prometheus.GaugeOpts{
-				Name: "pbsplus_backup_current_bytes_speed",
-				Help: "Current transfer speed in bytes per second",
-			},
-			[]string{"backup_id", "target", "store", "mode", "schedule"},
-		),
-		backupCurrentFilesSpeed: prometheus.NewGaugeVec(
-			prometheus.GaugeOpts{
-				Name: "pbsplus_backup_current_files_speed",
-				Help: "Current file processing speed in files per second",
-			},
-			[]string{"backup_id", "target", "store", "mode", "schedule"},
-		),
-		backupCurrentFileCount: prometheus.NewGaugeVec(
-			prometheus.GaugeOpts{
-				Name: "pbsplus_backup_current_file_count",
-				Help: "Current number of files processed",
-			},
-			[]string{"backup_id", "target", "store", "mode", "schedule"},
-		),
-		backupCurrentFolderCount: prometheus.NewGaugeVec(
-			prometheus.GaugeOpts{
-				Name: "pbsplus_backup_current_folder_count",
-				Help: "Current number of folders processed",
-			},
-			[]string{"backup_id", "target", "store", "mode", "schedule"},
-		),
-		backupTimeSinceLastSuccess: prometheus.NewGaugeVec(
-			prometheus.GaugeOpts{
-				Name: "pbsplus_backup_time_since_last_success_seconds",
-				Help: "Time since last successful run in seconds",
-			},
-			[]string{"backup_id", "target", "store", "mode", "schedule"},
-		),
-		backupLatestSnapshotSize: prometheus.NewGaugeVec(
-			prometheus.GaugeOpts{
-				Name: "pbsplus_backup_latest_snapshot_size_bytes",
-				Help: "Size of the latest snapshot in bytes",
-			},
-			[]string{"backup_id", "target", "store", "mode", "schedule"},
-		),
-		backupsRunningTotal: prometheus.NewGauge(prometheus.GaugeOpts{
-			Name: "pbsplus_backups_running_total",
-			Help: "Number of currently running backups",
-		}),
-		backupsQueuedTotal: prometheus.NewGauge(prometheus.GaugeOpts{
-			Name: "pbsplus_backups_queued_total",
-			Help: "Number of queued backups",
-		}),
-		backupsLastRunFailedTotal: prometheus.NewGauge(prometheus.GaugeOpts{
-			Name: "pbsplus_backups_last_run_failed_total",
-			Help: "Number of backups that failed on last run",
-		}),
-		backupsLastRunSuccessTotal: prometheus.NewGauge(prometheus.GaugeOpts{
-			Name: "pbsplus_backups_last_run_success_total",
-			Help: "Number of backups that succeeded on last run",
-		}),
-		targetsTotal: prometheus.NewGauge(prometheus.GaugeOpts{
-			Name: "pbsplus_targets_total",
-			Help: "Total number of backup targets",
-		}),
-		targetVolumeTotalBytes: prometheus.NewGaugeVec(
-			prometheus.GaugeOpts{
-				Name: "pbsplus_target_volume_total_bytes",
-				Help: "Total capacity of target drive in bytes",
-			},
-			[]string{"target_name", "volume_name", "volume_type", "volume_fs", "os"},
-		),
-		targetVolumeUsedBytes: prometheus.NewGaugeVec(
-			prometheus.GaugeOpts{
-				Name: "pbsplus_target_volume_used_bytes",
-				Help: "Used capacity of target drive in bytes",
-			},
-			[]string{"target_name", "volume_name", "volume_type", "volume_fs", "os"},
-		),
-		targetVolumeFreeBytes: prometheus.NewGaugeVec(
-			prometheus.GaugeOpts{
-				Name: "pbsplus_target_volume_free_bytes",
-				Help: "Free capacity of target drive in bytes",
-			},
-			[]string{"target_name", "volume_name", "volume_type", "volume_fs", "os"},
-		),
-		targetVolumeUsagePercent: prometheus.NewGaugeVec(
-			prometheus.GaugeOpts{
-				Name: "pbsplus_target_volume_usage_percent",
-				Help: "Volume usage percentage (0-100)",
-			},
-			[]string{"target_name", "volume_name", "volume_type", "volume_fs", "os"},
-		),
-		targetBackupCount: prometheus.NewGaugeVec(
-			prometheus.GaugeOpts{
-				Name: "pbsplus_target_backup_count",
-				Help: "Number of backups associated with this target",
-			},
-			[]string{"target_name"},
-		),
-		targetInfo: prometheus.NewGaugeVec(
-			prometheus.GaugeOpts{
-				Name: "pbsplus_target_info",
-				Help: "Target metadata (always 1, use labels for info)",
-			},
-			[]string{"target_name", "path", "volume_type", "volume_name", "volume_fs", "os", "is_agent", "is_s3"},
-		),
-		targetsAgentTotal: prometheus.NewGauge(prometheus.GaugeOpts{
-			Name: "pbsplus_targets_agent_total",
-			Help: "Number of agent-based targets",
-		}),
-		targetsS3Total: prometheus.NewGauge(prometheus.GaugeOpts{
-			Name: "pbsplus_targets_s3_total",
-			Help: "Number of S3 targets",
-		}),
-		targetsLocalTotal: prometheus.NewGauge(prometheus.GaugeOpts{
-			Name: "pbsplus_targets_local_total",
-			Help: "Number of local/other targets",
-		}),
-		targetLastSuccessfulBackupTimestamp: prometheus.NewGaugeVec(
-			prometheus.GaugeOpts{
-				Name: "pbsplus_target_last_successful_backup_timestamp_seconds",
-				Help: "Timestamp of the most recent successful backup for this target",
-			},
-			[]string{"target_name"},
-		),
-		targetTimeSinceLastSuccessfulBackup: prometheus.NewGaugeVec(
-			prometheus.GaugeOpts{
-				Name: "pbsplus_target_time_since_last_successful_backup_seconds",
-				Help: "Time since the most recent successful backup for this target in seconds",
-			},
-			[]string{"target_name"},
-		),
-		targetHasFailedBackups: prometheus.NewGaugeVec(
-			prometheus.GaugeOpts{
-				Name: "pbsplus_target_has_failed_backups",
-				Help: "Target has at least one failed backup (1=yes, 0=no)",
-			},
-			[]string{"target_name"},
-		),
-		targetFailedBackupCount: prometheus.NewGaugeVec(
-			prometheus.GaugeOpts{
-				Name: "pbsplus_target_failed_backup_count",
-				Help: "Number of backups that failed on last run for this target",
-			},
-			[]string{"target_name"},
-		),
-		targetSuccessfulBackupCount: prometheus.NewGaugeVec(
-			prometheus.GaugeOpts{
-				Name: "pbsplus_target_successful_backup_count",
-				Help: "Number of backups that succeeded on last run for this target",
-			},
-			[]string{"target_name"},
-		),
-		previousBackupLabels:     make(map[string]prometheus.Labels),
-		previousTargetLabels:     make(map[string]prometheus.Labels),
-		previousTargetInfoLabels: make(map[string]prometheus.Labels),
+		backupsTotal:                        newGauge("pbsplus_backups_total", "Total number of backup backups"),
+		backupLastRunSuccess:                newBackupGaugeVec("pbsplus_backup_last_run_success", "Last run success status (1=success, 0=failure, -1=unknown)"),
+		backupLastRunTimestamp:              newBackupGaugeVec("pbsplus_backup_last_run_timestamp_seconds", "Timestamp of the last backup run"),
+		backupLastSuccessfulTimestamp:       newBackupGaugeVec("pbsplus_backup_last_successful_timestamp_seconds", "Timestamp of the last successful backup run"),
+		backupNextRunTimestamp:              newBackupGaugeVec("pbsplus_backup_next_run_timestamp_seconds", "Timestamp of the next scheduled backup run"),
+		backupDuration:                      newBackupGaugeVec("pbsplus_backup_duration_seconds", "Duration of the last backup run in seconds"),
+		backupRunning:                       newBackupGaugeVec("pbsplus_backup_running", "Backup currently running (1=running, 0=not running)"),
+		backupQueued:                        newBackupGaugeVec("pbsplus_backup_queued", "Backup is in queue (1=queued, 0=not queued)"),
+		backupExpectedSize:                  newBackupGaugeVec("pbsplus_backup_expected_size_bytes", "Expected size of the backup in bytes"),
+		backupCurrentBytesTotal:             newBackupGaugeVec("pbsplus_backup_current_bytes_total", "Current bytes transferred during active backup"),
+		backupCurrentBytesSpeed:             newBackupGaugeVec("pbsplus_backup_current_bytes_speed", "Current transfer speed in bytes per second"),
+		backupCurrentFilesSpeed:             newBackupGaugeVec("pbsplus_backup_current_files_speed", "Current file processing speed in files per second"),
+		backupCurrentFileCount:              newBackupGaugeVec("pbsplus_backup_current_file_count", "Current number of files processed"),
+		backupCurrentFolderCount:            newBackupGaugeVec("pbsplus_backup_current_folder_count", "Current number of folders processed"),
+		backupTimeSinceLastSuccess:          newBackupGaugeVec("pbsplus_backup_time_since_last_success_seconds", "Time since last successful run in seconds"),
+		backupLatestSnapshotSize:            newBackupGaugeVec("pbsplus_backup_latest_snapshot_size_bytes", "Size of the latest snapshot in bytes"),
+		backupsRunningTotal:                 newGauge("pbsplus_backups_running_total", "Number of currently running backups"),
+		backupsQueuedTotal:                  newGauge("pbsplus_backups_queued_total", "Number of queued backups"),
+		backupsLastRunFailedTotal:           newGauge("pbsplus_backups_last_run_failed_total", "Number of backups that failed on last run"),
+		backupsLastRunSuccessTotal:          newGauge("pbsplus_backups_last_run_success_total", "Number of backups that succeeded on last run"),
+		targetsTotal:                        newGauge("pbsplus_targets_total", "Total number of backup targets"),
+		targetVolumeTotalBytes:              newGaugeVec("pbsplus_target_volume_total_bytes", "Total capacity of target drive in bytes", targetVolumeMetricLabels),
+		targetVolumeUsedBytes:               newGaugeVec("pbsplus_target_volume_used_bytes", "Used capacity of target drive in bytes", targetVolumeMetricLabels),
+		targetVolumeFreeBytes:               newGaugeVec("pbsplus_target_volume_free_bytes", "Free capacity of target drive in bytes", targetVolumeMetricLabels),
+		targetVolumeUsagePercent:            newGaugeVec("pbsplus_target_volume_usage_percent", "Volume usage percentage (0-100)", targetVolumeMetricLabels),
+		targetBackupCount:                   newGaugeVec("pbsplus_target_backup_count", "Number of backups associated with this target", targetNameMetricLabels),
+		targetInfo:                          newGaugeVec("pbsplus_target_info", "Target metadata (always 1, use labels for info)", targetInfoMetricLabels),
+		targetsAgentTotal:                   newGauge("pbsplus_targets_agent_total", "Number of agent-based targets"),
+		targetsS3Total:                      newGauge("pbsplus_targets_s3_total", "Number of S3 targets"),
+		targetsLocalTotal:                   newGauge("pbsplus_targets_local_total", "Number of local/other targets"),
+		targetLastSuccessfulBackupTimestamp: newGaugeVec("pbsplus_target_last_successful_backup_timestamp_seconds", "Timestamp of the most recent successful backup for this target", targetNameMetricLabels),
+		targetTimeSinceLastSuccessfulBackup: newGaugeVec("pbsplus_target_time_since_last_successful_backup_seconds", "Time since the most recent successful backup for this target in seconds", targetNameMetricLabels),
+		targetHasFailedBackups:              newGaugeVec("pbsplus_target_has_failed_backups", "Target has at least one failed backup (1=yes, 0=no)", targetNameMetricLabels),
+		targetFailedBackupCount:             newGaugeVec("pbsplus_target_failed_backup_count", "Number of backups that failed on last run for this target", targetNameMetricLabels),
+		targetSuccessfulBackupCount:         newGaugeVec("pbsplus_target_successful_backup_count", "Number of backups that succeeded on last run for this target", targetNameMetricLabels),
+		previousBackupLabels:                make(map[string]prometheus.Labels),
+		previousTargetLabels:                make(map[string]prometheus.Labels),
+		previousTargetInfoLabels:            make(map[string]prometheus.Labels),
 	}
 
 	reg.MustRegister(
@@ -378,15 +225,16 @@ func updateMetrics(m *metrics, app *application.Runtime, now int64) {
 		// Consider successful if LastRunEndtime == LastSuccessfulEndtime OR if LastRunState == "OK"
 		successValue := float64(-1)
 		isSuccess := false
-		if backup.History.LastRunEndtime > 0 && backup.History.LastSuccessfulEndtime > 0 && backup.History.LastRunEndtime == backup.History.LastSuccessfulEndtime {
+		switch {
+		case backup.History.LastRunEndtime > 0 && backup.History.LastSuccessfulEndtime > 0 && backup.History.LastRunEndtime == backup.History.LastSuccessfulEndtime:
 			successValue = 1
 			successCount++
 			isSuccess = true
-		} else if backup.History.LastRunState == "OK" {
+		case backup.History.LastRunState == "OK":
 			successValue = 1
 			successCount++
 			isSuccess = true
-		} else if backup.History.LastRunEndtime > 0 || backup.History.LastRunState != "" {
+		case backup.History.LastRunEndtime > 0 || backup.History.LastRunState != "":
 			successValue = 0
 			failedCount++
 		}
@@ -501,11 +349,11 @@ func updateMetrics(m *metrics, app *application.Runtime, now int64) {
 			target.VolumeFreeBytes = size.VolumeFreeBytes
 		}
 		driveLabels := prometheus.Labels{
-			"target_name": target.Name,
-			"volume_name": target.VolumeName,
-			"volume_type": target.VolumeType,
-			"volume_fs":   target.VolumeFS,
-			"os":          target.AgentHost.OperatingSystem,
+			labelTargetName: target.Name,
+			labelVolumeName: target.VolumeName,
+			labelVolumeType: target.VolumeType,
+			labelVolumeFS:   target.VolumeFS,
+			labelOS:         target.AgentHost.OperatingSystem,
 		}
 
 		currentTargetLabels[target.Name+"-"+target.VolumeName] = driveLabels
@@ -527,7 +375,7 @@ func updateMetrics(m *metrics, app *application.Runtime, now int64) {
 		}
 
 		backupCountLabels := prometheus.Labels{
-			"target_name": target.Name,
+			labelTargetName: target.Name,
 		}
 		m.targetBackupCount.With(backupCountLabels).Set(float64(target.JobCount))
 
@@ -566,14 +414,14 @@ func updateMetrics(m *metrics, app *application.Runtime, now int64) {
 		}
 
 		infoLabels := prometheus.Labels{
-			"target_name": target.Name,
-			"path":        target.Path,
-			"volume_type": target.VolumeType,
-			"volume_name": target.VolumeName,
-			"volume_fs":   target.VolumeFS,
-			"os":          target.AgentHost.OperatingSystem,
-			"is_agent":    isAgent,
-			"is_s3":       isS3,
+			labelTargetName: target.Name,
+			"path":          target.Path,
+			labelVolumeType: target.VolumeType,
+			labelVolumeName: target.VolumeName,
+			labelVolumeFS:   target.VolumeFS,
+			labelOS:         target.AgentHost.OperatingSystem,
+			"is_agent":      isAgent,
+			"is_s3":         isS3,
 		}
 
 		currentTargetInfoLabels[target.Name+"-"+target.VolumeName] = infoLabels
@@ -591,7 +439,7 @@ func updateMetrics(m *metrics, app *application.Runtime, now int64) {
 				m.targetInfo.Delete(infoLabels)
 			}
 
-			targetOnlyLabels := prometheus.Labels{"target_name": labels["target_name"]}
+			targetOnlyLabels := prometheus.Labels{labelTargetName: labels[labelTargetName]}
 
 			m.targetBackupCount.Delete(targetOnlyLabels)
 			m.targetLastSuccessfulBackupTimestamp.Delete(targetOnlyLabels)

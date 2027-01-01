@@ -3,6 +3,7 @@
 package jobs
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"sync"
@@ -29,7 +30,11 @@ func RunFinalized(jobID, executionID string) bool {
 		return false
 	}
 	v, ok := finalizedRuns.Load(jobID)
-	return ok && v.(string) == executionID
+	if !ok {
+		return false
+	}
+	recorded, ok := v.(string)
+	return ok && recorded == executionID
 }
 
 // ClearRunFinalized reopens jobID for executionID because a workflow retry reuses the execution ID and would otherwise have its placeholder rejected as stale.
@@ -38,7 +43,10 @@ func ClearRunFinalized(jobID, executionID string) {
 		return
 	}
 	value, _ := statusMutexes.LoadOrStore(jobID, &sync.Mutex{})
-	mu := value.(*sync.Mutex)
+	mu, ok := value.(*sync.Mutex)
+	if !ok {
+		return
+	}
 	mu.Lock()
 	defer mu.Unlock()
 	finalizedRuns.CompareAndDelete(jobID, executionID)
@@ -50,7 +58,10 @@ func MarkRunFinalized(jobID, executionID string) {
 		return
 	}
 	value, _ := statusMutexes.LoadOrStore(jobID, &sync.Mutex{})
-	mu := value.(*sync.Mutex)
+	mu, ok := value.(*sync.Mutex)
+	if !ok {
+		return
+	}
 	mu.Lock()
 	defer mu.Unlock()
 	finalizedRuns.Store(jobID, executionID)
@@ -63,6 +74,7 @@ func markRunFinalizedLocked(jobID, executionID string) {
 }
 
 func UpdateJobHistory(
+	ctx context.Context,
 	jobID string,
 	executionID string,
 	currentPID int,
@@ -73,7 +85,10 @@ func UpdateJobHistory(
 	updateHistory func(coredb.JobHistory, int) error,
 ) error {
 	value, _ := statusMutexes.LoadOrStore(jobID, &sync.Mutex{})
-	mu := value.(*sync.Mutex)
+	mu, ok := value.(*sync.Mutex)
+	if !ok {
+		return errors.New("invalid status mutex type")
+	}
 
 	mu.Lock()
 	defer mu.Unlock()
@@ -82,7 +97,7 @@ func UpdateJobHistory(
 		return ErrRunFinalized
 	}
 
-	taskFound, err := tasklog.GetTaskByUPID(task.UPID)
+	taskFound, err := tasklog.GetTaskByUPID(context.WithoutCancel(ctx), task.UPID)
 	if err != nil {
 		log.Error(err, "unable to get task by upid")
 		return err
@@ -105,21 +120,21 @@ func UpdateJobHistory(
 	}
 
 	// Determine the typed status and update retry count
-	if warningsNum > 0 && succeeded {
+	switch {
+	case warningsNum > 0 && succeeded:
 		history.LastRunState = fmt.Sprintf("WARNINGS: %d", warningsNum)
 		history.LastRunStatus = coredb.JobStatusWarnings
 		history.RetryCount = 0
 		history.LastSuccessfulUpid = taskFound.UPID
 		history.LastSuccessfulEndtime = task.EndTime
-	} else if succeeded {
+	case succeeded:
 		history.LastRunStatus = coredb.JobStatusSuccess
 		history.RetryCount = 0
 		history.LastSuccessfulUpid = taskFound.UPID
 		history.LastSuccessfulEndtime = task.EndTime
-	} else if taskFound.ExitStatus == "operation canceled" {
-		// Manual cancellation - not a failure, don't increment retry count
+	case taskFound.ExitStatus == "operation canceled":
 		history.LastRunStatus = coredb.JobStatusCanceled
-	} else {
+	default:
 		history.LastRunStatus = coredb.JobStatusFailed
 		history.RetryCount++
 	}

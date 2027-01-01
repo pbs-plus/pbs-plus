@@ -1,6 +1,7 @@
 package pxarmount
 
 import (
+	"context"
 	"encoding/binary"
 	"fmt"
 	"os"
@@ -137,7 +138,7 @@ func LookupUserIDs(name string) (uint32, uint32, error) {
 		}
 		return uint32(uid), uint32(gid), nil
 	}
-	out, err := exec.Command("getent", "passwd", name).Output()
+	out, err := exec.CommandContext(context.Background(), "getent", "passwd", name).Output()
 	if err != nil {
 		return 0, 0, fmt.Errorf("unknown user %q", name)
 	}
@@ -169,7 +170,7 @@ func lookupGID(name string) (uint32, error) {
 		}
 		return uint32(gid), nil
 	}
-	out, err := exec.Command("getent", "group", name).Output()
+	out, err := exec.CommandContext(context.Background(), "getent", "group", name).Output()
 	if err != nil {
 		return 0, fmt.Errorf("unknown group %q", name)
 	}
@@ -188,7 +189,7 @@ func (c ACLConfig) HasACLs() bool {
 	return len(c.ACLEntries) > 0
 }
 
-func BuildACLConfig(ownerUID, ownerGID int, forceUID, forceGID bool, aclSpec, defaultAclSpec string) ACLConfig {
+func BuildACLConfig(ownerUID, ownerGID int, forceUID, forceGID bool, aclSpec, defaultACLSpec string) ACLConfig {
 	cfg := ACLConfig{
 		OwnerUID: ownerUID,
 		OwnerGID: ownerGID,
@@ -203,8 +204,8 @@ func BuildACLConfig(ownerUID, ownerGID int, forceUID, forceGID bool, aclSpec, de
 		}
 		cfg.ACLEntries = entries
 	}
-	if defaultAclSpec != "" {
-		entries, err := ParseACLSpec(defaultAclSpec)
+	if defaultACLSpec != "" {
+		entries, err := ParseACLSpec(defaultACLSpec)
 		if err != nil {
 			log.Error(err, "error parsing default-acl-spec")
 			os.Exit(1)

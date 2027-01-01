@@ -1,6 +1,7 @@
 package snapshots
 
 import (
+	"context"
 	"fmt"
 	"os/exec"
 	"strings"
@@ -27,7 +28,7 @@ func (e *EXT4XFSHandler) DeleteSnapshot(snapshot Snapshot) error {
 }
 
 func (e *EXT4XFSHandler) IsSupported(sourcePath string) bool {
-	cmd := exec.Command("lsblk", "-no", "FSTYPE", sourcePath)
+	cmd := exec.CommandContext(context.Background(), "lsblk", "-no", "FSTYPE", sourcePath)
 	output, err := cmd.Output()
 	if err != nil {
 		return false

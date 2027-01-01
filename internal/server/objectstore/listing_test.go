@@ -44,7 +44,7 @@ func mustPutKey(t *testing.T, handler *Handler, key string, body []byte) {
 
 func signedBodyRequest(t *testing.T, method, target string, body []byte) *http.Request {
 	t.Helper()
-	request := httptest.NewRequest(method, target, bytes.NewReader(body))
+	request := httptest.NewRequestWithContext(t.Context(), method, target, bytes.NewReader(body))
 	sum := sha256.Sum256(body)
 	request.Header.Set("X-Amz-Content-Sha256", hex.EncodeToString(sum[:]))
 	return signer.SignV4(*request, testAccessKey, testSecretKey, "", "us-west-2")

@@ -21,6 +21,8 @@ func TestStatusFromErr(t *testing.T) {
 		err  error
 		want int
 	}{
+		{"not found → 404", coredb.ErrNotFound, http.StatusNotFound},
+		{"validation failed → 400", fmt.Errorf("%w: bad input", coredb.ErrValidationFailed), http.StatusBadRequest},
 		{"backup not found → 404", coredb.ErrBackupNotFound, http.StatusNotFound},
 		{"target not found → 404", coredb.ErrTargetNotFound, http.StatusNotFound},
 		{"restore not found → 404", coredb.ErrRestoreNotFound, http.StatusNotFound},
@@ -89,7 +91,7 @@ func TestEnvelopeMatchesWireStatus(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			rec := httptest.NewRecorder()
-			tt.write(rec, httptest.NewRequest(http.MethodDelete, "/api2/extjs/config/d2d-outposts", nil))
+			tt.write(rec, httptest.NewRequestWithContext(t.Context(), http.MethodDelete, "/api2/extjs/config/d2d-outposts", nil))
 
 			if rec.Code != tt.want {
 				t.Errorf("wire status = %d, want %d", rec.Code, tt.want)
@@ -127,5 +129,28 @@ func TestFieldErrorsCarriesFormFields(t *testing.T) {
 	}
 	if got.Errors["valid-users"] != "host is not joined to a domain" {
 		t.Errorf("errors = %v, want valid-users entry", got.Errors)
+	}
+}
+
+func TestDigestEnvelopeWritesDigestAndData(t *testing.T) {
+	rec := httptest.NewRecorder()
+	DigestEnvelope(rec, []string{"a", "b"})
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
+	}
+	if ct := rec.Header().Get("Content-Type"); ct != "application/json" {
+		t.Fatalf("Content-Type = %q, want application/json", ct)
+	}
+	var got struct {
+		Data    []string `json:"data"`
+		Digest  string   `json:"digest"`
+		Success bool     `json:"success"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("unmarshal digest envelope: %v", err)
+	}
+	if !got.Success || len(got.Data) != 2 || got.Digest == "" {
+		t.Fatalf("unexpected digest envelope: %+v", got)
 	}
 }

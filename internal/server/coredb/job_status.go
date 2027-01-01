@@ -56,18 +56,6 @@ func (js JobStatus) ShouldRetry() bool {
 	return js == JobStatusFailed
 }
 
-// IsCompleted returns true if the job has finished (success, warnings, failed, or canceled).
-
-// IsCompleted returns true if the job has finished (success, warnings, failed, or canceled).
-func (js JobStatus) IsCompleted() bool {
-	return js == JobStatusSuccess || js == JobStatusWarnings ||
-		js == JobStatusFailed || js == JobStatusCanceled
-}
-
-func (js JobStatus) IsSuccess() bool {
-	return js == JobStatusSuccess || js == JobStatusWarnings
-}
-
 func (js JobStatus) Value() (driver.Value, error) {
 	return int64(js), nil
 }

@@ -21,6 +21,7 @@ import (
 
 const (
 	callTimeout = 30 * time.Second
+	stopTimeout = 10 * time.Second
 	minBackoff  = time.Second
 	maxBackoff  = 30 * time.Second
 	stableAfter = time.Minute
@@ -85,13 +86,13 @@ func advertisedAddr(o outpost.Outpost) (net.Addr, error) {
 	return addr{hostport: net.JoinHostPort(host, port)}, nil
 }
 
-func (t *Tunnel) Listen(_ context.Context, o outpost.Outpost) (net.Listener, error) {
+func (t *Tunnel) Listen(ctx context.Context, o outpost.Outpost) (net.Listener, error) {
 	advertised, err := advertisedAddr(o)
 	if err != nil {
 		return nil, err
 	}
 	var l *listener
-	l = newListener(advertised, func() { t.forget(o.Name, l) })
+	l = newListener(ctx, advertised, func() { t.forget(o.Name, l) })
 	l.setErr(fmt.Errorf("waiting for agent %s", o.Agent))
 	t.mu.Lock()
 	previous := t.listeners[o.Name]
@@ -126,7 +127,7 @@ func (t *Tunnel) supervise(l *listener, o outpost.Outpost) {
 	id := outpostwire.StreamID(o.Agent, o.Name)
 	t.agents.Expect(id)
 	defer t.agents.NotExpect(id)
-	defer t.stopOnAgent(o)
+	defer t.stopOnAgent(l.ctx, o)
 
 	backoff := minBackoff
 	for {
@@ -187,12 +188,12 @@ func (t *Tunnel) runOnce(l *listener, o outpost.Outpost, id string) error {
 	}
 }
 
-func (t *Tunnel) stopOnAgent(o outpost.Outpost) {
+func (t *Tunnel) stopOnAgent(parent context.Context, o outpost.Outpost) {
 	sess, ok := t.agents.session(o.Agent)
 	if !ok {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), stopTimeout)
 	defer cancel()
 	if _, err := sess.CallMessage(ctx, outpostwire.MethodStop, &outpostwire.StopReq{Name: o.Name}); err != nil {
 		log.Warn("stopping outpost on agent", "outpost", o.Name, "agent", o.Agent, "error", err.Error())

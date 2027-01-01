@@ -6,7 +6,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
+	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -101,10 +106,10 @@ func TestRemoteReadContentHandleStored(t *testing.T) {
 	}
 
 	ar := buildLargeFileArchive(t, payload)
-	defer ar.Close()
+	defer func() { _ = ar.Close() }()
 
 	fs := vfs.NewLocalFS(ar)
-	defer fs.Close()
+	defer func() { _ = fs.Close() }()
 
 	entry := findBigEntry(t, fs)
 	if entry.ContentRange == nil {
@@ -116,7 +121,7 @@ func TestRemoteReadContentHandleStored(t *testing.T) {
 		task:      staticTaskWriter{},
 		startTime: time.Now(),
 	})
-	defer server.Close()
+	defer func() { _ = server.Close() }()
 
 	ctx := context.Background()
 
@@ -181,7 +186,7 @@ func TestRemoteReadContentHandleStored(t *testing.T) {
 		offset = int64(got.Len())
 	}
 
-	closeReq := closeContentReq{HandleID: handle.HandleID}
+	closeReq := closeContentReq(handle)
 	closeReqPayload, _ := cbor.Marshal(&closeReq)
 	if _, cerr := server.handleCloseContent(&arpc.Request{Context: ctx, Payload: closeReqPayload}); cerr != nil {
 		t.Fatalf("handleCloseContent: %v", cerr)
@@ -195,17 +200,17 @@ func TestRemoteReadContentHandleStored(t *testing.T) {
 func TestRemoteHandleFailSetsFatalErrAndClosesDone(t *testing.T) {
 	payload := []byte("hello")
 	ar := buildLargeFileArchive(t, payload)
-	defer ar.Close()
+	defer func() { _ = ar.Close() }()
 
 	fs := vfs.NewLocalFS(ar)
-	defer fs.Close()
+	defer func() { _ = fs.Close() }()
 
 	server, _ := NewRemoteServer(&PxarReader{
 		ofs:       fs,
 		task:      staticTaskWriter{},
 		startTime: time.Now(),
 	})
-	defer server.Close()
+	defer func() { _ = server.Close() }()
 
 	reqPayload, err := cbor.Marshal(errorReq{Error: "database restore failed"})
 	if err != nil {
@@ -227,5 +232,40 @@ func TestRemoteHandleFailSetsFatalErrAndClosesDone(t *testing.T) {
 
 	if got := server.FatalErr(); got == nil || got.Error() != "database restore failed" {
 		t.Fatalf("FatalErr() = %v, want %q", got, "database restore failed")
+	}
+}
+
+func TestMakeErrorResponseEncodesErrno(t *testing.T) {
+	resp, err := makeErrorResponse(syscall.ENOENT)
+	if err != nil {
+		t.Fatalf("makeErrorResponse(ENOENT) returned err: %v", err)
+	}
+	if resp.Status != 500 {
+		t.Fatalf("status = %d, want 500", resp.Status)
+	}
+	if resp.Message != syscall.ENOENT.Error() {
+		t.Fatalf("message = %q, want %q", resp.Message, syscall.ENOENT.Error())
+	}
+	var payload map[string]int64
+	if err := json.Unmarshal(resp.Data, &payload); err != nil {
+		t.Fatalf("unmarshal data: %v", err)
+	}
+	if payload["errno"] != int64(syscall.ENOENT) {
+		t.Fatalf("errno = %d, want %d", payload["errno"], int64(syscall.ENOENT))
+	}
+
+	wrapped := fmt.Errorf("read file: %w", syscall.EACCES)
+	resp, err = makeErrorResponse(wrapped)
+	if err != nil {
+		t.Fatalf("makeErrorResponse(wrapped EACCES) returned err: %v", err)
+	}
+	if !strings.Contains(resp.Message, "read file:") {
+		t.Fatalf("wrapped message = %q, want prefix %q", resp.Message, "read file:")
+	}
+
+	plainErr := errors.New("plain failure")
+	_, err = makeErrorResponse(plainErr)
+	if !errors.Is(err, plainErr) {
+		t.Fatalf("makeErrorResponse(plain) err = %v, want %v", err, plainErr)
 	}
 }

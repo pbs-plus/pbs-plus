@@ -2,7 +2,7 @@
 #Requires -RunAsAdministrator
 
 # Configuration
-$serverUrl = "{{.ServerUrl}}"
+$serverUrl = "{{.ServerURL}}"
 $bootstrapToken = "{{.BootstrapToken}}"
 $caFingerprint = "{{.ServerCAFingerprint}}"
 
@@ -25,7 +25,7 @@ if ($caFingerprint -eq "" -or $caFingerprint -eq "{{.ServerCAFingerprint}}") {
         $caFingerprint = ""
     }
 }
-$msiUrl = "{{.ServerUrl}}/api2/json/plus/msi"
+$msiUrl = "{{.ServerURL}}/api2/json/plus/msi"
 $oldInstallDir = "${env:ProgramFiles(x86)}\PBS Plus Agent"
 
 $tempDir = Join-Path -Path $env:TEMP -ChildPath "PBSPlusInstall"

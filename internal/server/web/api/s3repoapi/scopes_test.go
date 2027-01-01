@@ -28,7 +28,7 @@ type envelope struct {
 
 func jsonRequest(t *testing.T, method, path, token, body string) (*http.Request, *httptest.ResponseRecorder) {
 	t.Helper()
-	r := httptest.NewRequest(method, path, bytes.NewReader([]byte(body)))
+	r := httptest.NewRequestWithContext(t.Context(), method, path, bytes.NewReader([]byte(body)))
 	r.Header.Set("Content-Type", "application/json")
 	switch token {
 	case "user":
@@ -357,4 +357,12 @@ func TestScopeHandlerHeadersMatchWebPackage(t *testing.T) {
 	if tokenAuthIDHeader != "X-PBS-Authenticated-Token" || tokenUserHeader != "X-PBS-Authenticated-User" {
 		t.Fatal("provisioning header names drifted from web.ProvisionerOnly")
 	}
+}
+
+func TestProvisionerHandlerRejectsInvalidRepositoryName(t *testing.T) {
+	createRepository(t)
+	r, w := jsonRequest(t, http.MethodPost, "/api2/extjs/config/d2d-s3-repositories/Bad_Name/provisioners", "user", `{"auth_id":"`+testToken+`","environments":"prod"}`)
+	r.SetPathValue("name", "Bad_Name")
+	ProvisionerCollectionHandler()(w, r)
+	decode(t, w, http.StatusBadRequest)
 }

@@ -175,20 +175,18 @@ func (sm *SnapshotManager) createRestoredPVC(
 	fsMode := corev1.PersistentVolumeFilesystem
 	apiGroup := "snapshot.storage.k8s.io"
 	pvc := &corev1.PersistentVolumeClaim{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      name,
-			Namespace: namespace,
-			Labels: map[string]string{
-				ManagedByLabel: ManagedByValue,
-				ComponentLabel: "backup-pvc",
-				SessionLabel:   sessionHash,
-			},
-			Annotations: map[string]string{
-				BackupIDAnnotation:       backupID,
-				OriginalPVCAnnotation:    originalPVC.Namespace + "/" + originalPVC.Name,
-				VolumeSnapshotAnnotation: snapshotName,
-				SessionCreatedAnnotation: createdAt,
-			},
+		Name:      name,
+		Namespace: namespace,
+		Labels: map[string]string{
+			ManagedByLabel: ManagedByValue,
+			ComponentLabel: "backup-pvc",
+			SessionLabel:   sessionHash,
+		},
+		Annotations: map[string]string{
+			BackupIDAnnotation:       backupID,
+			OriginalPVCAnnotation:    originalPVC.Namespace + "/" + originalPVC.Name,
+			VolumeSnapshotAnnotation: snapshotName,
+			SessionCreatedAnnotation: createdAt,
 		},
 		Spec: corev1.PersistentVolumeClaimSpec{
 			AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},

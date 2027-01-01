@@ -33,11 +33,11 @@ func TestParse(t *testing.T) {
 
 func TestCheckDefaultIsUnrestricted(t *testing.T) {
 	Activate(nil)
-	if Configured() || Check("/definitely/not/allowed") != nil {
+	if configured() || Check("/definitely/not/allowed") != nil {
 		t.Fatal("default must be unrestricted")
 	}
 	Activate([]string{})
-	if !Configured() || Check(t.TempDir()) == nil || !errors.Is(Check("/"), ErrOutsideRoots) {
+	if !configured() || Check(t.TempDir()) == nil || !errors.Is(Check("/"), ErrOutsideRoots) {
 		t.Fatal("empty roots must deny everything")
 	}
 	t.Cleanup(func() { Activate(nil) })
@@ -142,12 +142,12 @@ func TestLoadAndRefreshFromConfig(t *testing.T) {
 	restore := SetConfigSource(func() (string, bool, error) { return value, set, readErr })
 	defer restore()
 
-	if err := Load(); err != nil || Configured() {
-		t.Fatalf("Load(unset) err = %v, configured = %v", err, Configured())
+	if err := Load(); err != nil || configured() {
+		t.Fatalf("Load(unset) err = %v, configured = %v", err, configured())
 	}
 	value, set = "relative/path", true
-	if err := Load(); err == nil || !Configured() || Check(base) == nil {
-		t.Fatalf("Load(invalid) err = %v, configured = %v; want deny-all", err, Configured())
+	if err := Load(); err == nil || !configured() || Check(base) == nil {
+		t.Fatalf("Load(invalid) err = %v, configured = %v; want deny-all", err, configured())
 	}
 	value, set = base, true
 	if err := Refresh(); err != nil || Check(filepath.Join(base, "missing-file")) != nil {
@@ -158,12 +158,12 @@ func TestLoadAndRefreshFromConfig(t *testing.T) {
 		t.Fatalf("Refresh(invalid) must keep the previous restriction: err = %v", err)
 	}
 	readErr = errors.New("registry locked")
-	if err := Refresh(); err == nil || !Configured() {
-		t.Fatalf("Refresh(read error) err = %v, configured = %v", err, Configured())
+	if err := Refresh(); err == nil || !configured() {
+		t.Fatalf("Refresh(read error) err = %v, configured = %v", err, configured())
 	}
 	readErr, value, set = nil, "", false
-	if err := Refresh(); err != nil || Configured() {
-		t.Fatalf("Refresh(unset) err = %v, configured = %v", err, Configured())
+	if err := Refresh(); err != nil || configured() {
+		t.Fatalf("Refresh(unset) err = %v, configured = %v", err, configured())
 	}
 }
 

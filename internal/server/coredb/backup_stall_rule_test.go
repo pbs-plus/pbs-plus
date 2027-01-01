@@ -16,11 +16,15 @@ func TestStallRuleMigrationBackfillsExistingJobs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
+	defer func() {
+		if err := db.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
 
 	exec := func(stmt string) {
 		t.Helper()
-		if _, err := db.Exec(stmt); err != nil {
+		if _, err := db.ExecContext(t.Context(), stmt); err != nil {
 			t.Fatalf("%s: %v", stmt, err)
 		}
 	}
@@ -38,7 +42,7 @@ func TestStallRuleMigrationBackfillsExistingJobs(t *testing.T) {
 	exec(migration("000052_add_backup_stall_rule.up.sql"))
 
 	var timeout, minProgress int
-	if err := db.QueryRow(`SELECT stall_timeout, stall_min_progress FROM backups WHERE id = 'legacy-job'`).Scan(&timeout, &minProgress); err != nil {
+	if err := db.QueryRowContext(t.Context(), `SELECT stall_timeout, stall_min_progress FROM backups WHERE id = 'legacy-job'`).Scan(&timeout, &minProgress); err != nil {
 		t.Fatal(err)
 	}
 	if timeout != DefaultStallTimeout || minProgress != DefaultStallMinProgress {
@@ -46,7 +50,7 @@ func TestStallRuleMigrationBackfillsExistingJobs(t *testing.T) {
 	}
 
 	exec(migration("000052_add_backup_stall_rule.down.sql"))
-	if _, err := db.Exec(`SELECT stall_timeout FROM backups`); err == nil {
+	if _, err := db.ExecContext(t.Context(), `SELECT stall_timeout FROM backups`); err == nil {
 		t.Fatal("down migration left stall_timeout in place")
 	}
 }
@@ -56,7 +60,11 @@ func TestStallRuleRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
+	defer func() {
+		if err := db.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
 
 	target := Target{Name: "local", Type: TargetTypeFilesystem, Access: FilesystemAccessLocal, Path: t.TempDir()}
 	if err := db.CreateTarget(nil, target); err != nil {

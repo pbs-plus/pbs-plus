@@ -1,6 +1,7 @@
 package pxarmount
 
 import (
+	"errors"
 	"io"
 	"strings"
 	"testing"
@@ -28,7 +29,7 @@ func TestReadFileAtInlineAndSplitPayload(t *testing.T) {
 			for _, offset := range []int64{0, 3, int64(len(contents))} {
 				buffer := make([]byte, len(contents)+10)
 				count, err := fs.readFileAt(&n, offset, buffer)
-				if err != nil && err != io.EOF {
+				if err != nil && !errors.Is(err, io.EOF) {
 					t.Fatal(err)
 				}
 				if got, want := string(buffer[:count]), contents[offset:]; got != want {

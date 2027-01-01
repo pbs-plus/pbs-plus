@@ -37,7 +37,7 @@ func TestD2DTargetAgentHandlerUpdatesAgentIP(t *testing.T) {
 
 	post := func(authenticated string) {
 		t.Helper()
-		req := httptest.NewRequest("POST", "/", strings.NewReader(`{"hostname":"agent-1","os":"linux","drives":[]}`))
+		req := httptest.NewRequestWithContext(t.Context(), "POST", "/", strings.NewReader(`{"hostname":"agent-1","os":"linux","drives":[]}`))
 		req.RemoteAddr = "10.0.0.2:51234"
 		if authenticated != "" {
 			req.Header.Set("X-PBS-Authenticated-Agent", authenticated)

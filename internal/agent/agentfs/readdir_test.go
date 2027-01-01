@@ -25,7 +25,7 @@ func TestReadDirBulk(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Failed to create temporary directory: %v", err)
 	}
-	defer os.RemoveAll(tempDir) // Clean up after the test
+	defer func() { _ = os.RemoveAll(tempDir) }() // Clean up after the test
 
 	// Run all test cases
 	t.Run("Basic Functionality", func(t *testing.T) {
@@ -34,7 +34,7 @@ func TestReadDirBulk(t *testing.T) {
 		if err := os.MkdirAll(tmp, 0755); err != nil {
 			t.Fatalf("Failed to create large directory: %v", err)
 		}
-		defer os.RemoveAll(tmp)
+		defer func() { _ = os.RemoveAll(tmp) }()
 		testBasicFunctionality(t, tmp)
 	})
 	t.Run("Empty Directory", func(t *testing.T) {
@@ -42,7 +42,7 @@ func TestReadDirBulk(t *testing.T) {
 		if err := os.MkdirAll(tmp, 0755); err != nil {
 			t.Fatalf("Failed to create large directory: %v", err)
 		}
-		defer os.RemoveAll(tmp)
+		defer func() { _ = os.RemoveAll(tmp) }()
 		testEmptyDirectory(t, tmp)
 	})
 	t.Run("Large Directory", func(t *testing.T) {
@@ -50,7 +50,7 @@ func TestReadDirBulk(t *testing.T) {
 		if err := os.MkdirAll(tmp, 0755); err != nil {
 			t.Fatalf("Failed to create large directory: %v", err)
 		}
-		defer os.RemoveAll(tmp)
+		defer func() { _ = os.RemoveAll(tmp) }()
 		testLargeDirectory(t, tmp)
 	})
 	t.Run("Last Entry Missing", func(t *testing.T) {
@@ -58,7 +58,7 @@ func TestReadDirBulk(t *testing.T) {
 		if err := os.MkdirAll(tmp, 0755); err != nil {
 			t.Fatalf("Failed to create large directory: %v", err)
 		}
-		defer os.RemoveAll(tmp)
+		defer func() { _ = os.RemoveAll(tmp) }()
 		testLastEntryMissing(t, tmp)
 	})
 	t.Run("Unicode File Names", func(t *testing.T) {
@@ -66,7 +66,7 @@ func TestReadDirBulk(t *testing.T) {
 		if err := os.MkdirAll(tmp, 0755); err != nil {
 			t.Fatalf("Failed to create large directory: %v", err)
 		}
-		defer os.RemoveAll(tmp)
+		defer func() { _ = os.RemoveAll(tmp) }()
 		testUnicodeFileNames(t, tmp)
 	})
 	t.Run("Special Characters in File Names", func(t *testing.T) {
@@ -74,7 +74,7 @@ func TestReadDirBulk(t *testing.T) {
 		if err := os.MkdirAll(tmp, 0755); err != nil {
 			t.Fatalf("Failed to create large directory: %v", err)
 		}
-		defer os.RemoveAll(tmp)
+		defer func() { _ = os.RemoveAll(tmp) }()
 		testSpecialCharacters(t, tmp)
 	})
 	t.Run("Memory Leaks", func(t *testing.T) {
@@ -82,7 +82,7 @@ func TestReadDirBulk(t *testing.T) {
 		if err := os.MkdirAll(tmp, 0755); err != nil {
 			t.Fatalf("Failed to create large directory: %v", err)
 		}
-		defer os.RemoveAll(tmp)
+		defer func() { _ = os.RemoveAll(tmp) }()
 		testMemoryLeaks(t, tmp)
 	})
 }
@@ -119,7 +119,7 @@ func testBasicFunctionality(t *testing.T, tempDir string) {
 	if err != nil {
 		t.Fatalf("dirReader failed: %v", err)
 	}
-	defer dirReader.Close()
+	defer func() { _ = dirReader.Close() }()
 
 	entriesBytes, err := dirReader.NextBatch(t.Context(), 0)
 	if err != nil {
@@ -159,7 +159,7 @@ func testEmptyDirectory(t *testing.T, tempDir string) {
 	if err != nil {
 		t.Fatalf("dirReader failed: %v", err)
 	}
-	defer dirReader.Close()
+	defer func() { _ = dirReader.Close() }()
 
 	_, err = dirReader.NextBatch(t.Context(), 0)
 	if err != nil {
@@ -189,7 +189,7 @@ func testLargeDirectory(t *testing.T, tempDir string) {
 	if err != nil {
 		t.Fatalf("dirReader failed: %v", err)
 	}
-	defer dirReader.Close()
+	defer func() { _ = dirReader.Close() }()
 
 	totalEntries := 0
 	for {
@@ -252,7 +252,7 @@ func testUnicodeFileNames(t *testing.T, tempDir string) {
 	if err != nil {
 		t.Fatalf("dirReader failed: %v", err)
 	}
-	defer dirReader.Close()
+	defer func() { _ = dirReader.Close() }()
 
 	allEntries := []fswire.AgentFileInfo{}
 
@@ -303,7 +303,7 @@ func testSpecialCharacters(t *testing.T, tempDir string) {
 	if err != nil {
 		t.Fatalf("dirReader failed: %v", err)
 	}
-	defer dirReader.Close()
+	defer func() { _ = dirReader.Close() }()
 
 	allEntries := []fswire.AgentFileInfo{}
 
@@ -467,7 +467,7 @@ func testMemoryLeaks(t *testing.T, tempDir string) {
 				for i := range iterations {
 					dirReader, err := newTestDirReader(leakTestDir)
 					if err != nil {
-						errChan <- fmt.Errorf("Goroutine %d, Iteration %d: newTestDirReader failed: %v", goroutineID, i, err)
+						errChan <- fmt.Errorf("Goroutine %d, Iteration %d: newTestDirReader failed: %w", goroutineID, i, err)
 						return
 					}
 
@@ -478,14 +478,14 @@ func testMemoryLeaks(t *testing.T, tempDir string) {
 							if errors.Is(err, os.ErrProcessDone) {
 								break
 							}
-							errChan <- fmt.Errorf("Goroutine %d, Iteration %d: NextBatch failed: %v", goroutineID, i, err)
-							dirReader.Close()
+							errChan <- fmt.Errorf("Goroutine %d, Iteration %d: NextBatch failed: %w", goroutineID, i, err)
+							_ = dirReader.Close()
 							return
 						}
 					}
 
 					if err := dirReader.Close(); err != nil {
-						errChan <- fmt.Errorf("Goroutine %d, Iteration %d: Close failed: %v", goroutineID, i, err)
+						errChan <- fmt.Errorf("Goroutine %d, Iteration %d: Close failed: %w", goroutineID, i, err)
 						return
 					}
 				}
@@ -543,7 +543,7 @@ func testMemoryLeaks(t *testing.T, tempDir string) {
 				defer func() {
 					if r := recover(); r != nil {
 						// Ensure cleanup happens
-						dirReader.Close()
+						_ = dirReader.Close()
 					}
 				}()
 
@@ -614,7 +614,7 @@ func testLastEntryMissing(t *testing.T, tempDir string) {
 		if err != nil {
 			t.Fatalf("newTestDirReader failed: %v", err)
 		}
-		defer dirReader.Close()
+		defer func() { _ = dirReader.Close() }()
 
 		allEntries := make(map[string]bool)
 		batchCount := 0
@@ -750,7 +750,7 @@ func testLastEntryMissing(t *testing.T, tempDir string) {
 		if err != nil {
 			t.Fatalf("newTestDirReader failed: %v", err)
 		}
-		defer dirReader.Close()
+		defer func() { _ = dirReader.Close() }()
 
 		foundFinal := false
 		totalEntries := 0

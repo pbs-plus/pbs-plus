@@ -86,7 +86,7 @@ func TestUnsignedPayloadOverTLS(t *testing.T) {
 			if err != nil {
 				t.Fatalf("GetObject() error = %v", err)
 			}
-			defer object.Close()
+			defer func() { _ = object.Close() }()
 			got, err := io.ReadAll(object)
 			if err != nil || !bytes.Equal(got, body) {
 				t.Fatalf("object = %q, err = %v", got, err)
@@ -98,7 +98,7 @@ func TestUnsignedPayloadOverTLS(t *testing.T) {
 func TestVerifiedPayload(t *testing.T) {
 	payload := []byte("database backup")
 	sum := sha256.Sum256(payload)
-	request := httptest.NewRequest(http.MethodPut, "http://s3.test/mariadb/backup.sql.gz", bytes.NewReader(payload))
+	request := httptest.NewRequestWithContext(t.Context(), http.MethodPut, "http://s3.test/mariadb/backup.sql.gz", bytes.NewReader(payload))
 	request.Header.Set("X-Amz-Content-Sha256", hex.EncodeToString(sum[:]))
 	request = signer.SignV4(*request, testAccessKey, testSecretKey, "", "us-west-2")
 	credential, err := testConfig().authenticate(request, time.Now())
@@ -121,7 +121,7 @@ func TestVerifiedPayload(t *testing.T) {
 func TestVerifiedPayloadRejectsMismatch(t *testing.T) {
 	payload := []byte("database backup")
 	sum := sha256.Sum256([]byte("different"))
-	request := httptest.NewRequest(http.MethodPut, "http://s3.test/mariadb/backup.sql.gz", bytes.NewReader(payload))
+	request := httptest.NewRequestWithContext(t.Context(), http.MethodPut, "http://s3.test/mariadb/backup.sql.gz", bytes.NewReader(payload))
 	request.Header.Set("X-Amz-Content-Sha256", hex.EncodeToString(sum[:]))
 	reader, _, err := newVerifiedPayload(request, testConfig().Credentials[0])
 	if err != nil {
@@ -231,7 +231,7 @@ func TestUnsignedTrailerRejectsBadChecksum(t *testing.T) {
 	body.WriteString(strconv.FormatInt(int64(len(payload)), 16) + "\r\n")
 	body.Write(payload)
 	body.WriteString("\r\n0\r\nx-amz-checksum-crc32c:" + base64.StdEncoding.EncodeToString(sum[:]) + "\n\r\n\r\n")
-	request := httptest.NewRequest(http.MethodPut, "http://s3.test/mariadb/backup.sql.gz", bytes.NewReader(body.Bytes()))
+	request := httptest.NewRequestWithContext(t.Context(), http.MethodPut, "http://s3.test/mariadb/backup.sql.gz", bytes.NewReader(body.Bytes()))
 	request.Header.Set("X-Amz-Content-Sha256", unsignedTrailerPayloadHash)
 	request.Header.Set("X-Amz-Decoded-Content-Length", strconv.Itoa(len(payload)))
 	request.Header.Set("X-Amz-Trailer", "x-amz-checksum-crc32c")
@@ -247,7 +247,7 @@ func TestUnsignedTrailerRejectsBadChecksum(t *testing.T) {
 
 func signedStreamingRequest(t *testing.T, payload []byte, trailerName, trailerValue string) (*http.Request, time.Time) {
 	t.Helper()
-	request := httptest.NewRequest(http.MethodPut, "http://s3.test/mariadb/backup.sql.gz", bytes.NewReader(payload))
+	request := httptest.NewRequestWithContext(t.Context(), http.MethodPut, "http://s3.test/mariadb/backup.sql.gz", bytes.NewReader(payload))
 	if trailerName != "" {
 		request.Trailer = http.Header{trailerName: []string{trailerValue}}
 	}
@@ -273,7 +273,7 @@ func signedStreamingRequestNoEncoding(t *testing.T, payload []byte) *http.Reques
 	requestTime := time.Now().UTC()
 	region := "us-west-2"
 	scope := requestTime.Format("20060102") + "/" + region + "/s3/aws4_request"
-	request := httptest.NewRequest(http.MethodPut, "http://s3.test/mariadb/backup.sql.gz", nil)
+	request := httptest.NewRequestWithContext(t.Context(), http.MethodPut, "http://s3.test/mariadb/backup.sql.gz", nil)
 	request.Header.Set("X-Amz-Content-Sha256", streamingPayloadHash)
 	request.Header.Set("X-Amz-Decoded-Content-Length", strconv.Itoa(len(payload)))
 	request.Header.Set("X-Amz-Date", requestTime.Format(signatureTimeFormat))
