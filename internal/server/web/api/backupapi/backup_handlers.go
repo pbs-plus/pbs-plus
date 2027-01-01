@@ -212,7 +212,6 @@ func parseStallMinProgress(raw string) (int, error) {
 
 func ExtJsBackupHandler(app *application.Runtime) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		response := BackupConfigResponse{}
 		if r.Method != http.MethodPost {
 			respond.MethodNotAllowed(w, r)
 			return
@@ -369,23 +368,14 @@ func ExtJsBackupHandler(app *application.Runtime) http.HandlerFunc {
 		}
 		newBackup.Exclusions = exclusions
 
-		err = app.Backup.CreateBackup(newBackup)
-		if err != nil {
-			respond.WriteErrorResponse(w, err)
-			return
-		}
-
-		notificationapi.ApplyJobBatchAssignment(app, backupJobType, newBackup.ID, r.FormValue(notificationBatchField))
-
-		response.Status = http.StatusOK
-		response.Success = true
-		respond.JSON(w, http.StatusOK, response)
+		respond.ExtJSUpdateResult[any](w, app.Backup.CreateBackup(newBackup), func() {
+			notificationapi.ApplyJobBatchAssignment(app, backupJobType, newBackup.ID, r.FormValue(notificationBatchField))
+		})
 	}
 }
 
 func ExtJsBackupSingleHandler(app *application.Runtime) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		response := BackupConfigResponse{}
 		if r.Method != http.MethodPut && r.Method != http.MethodGet && r.Method != http.MethodDelete {
 			respond.MethodNotAllowed(w, r)
 			return
@@ -635,48 +625,24 @@ func ExtJsBackupSingleHandler(app *application.Runtime) http.HandlerFunc {
 				}
 			}
 
-			err = app.Backup.UpdateBackup(backup)
-			if err != nil {
-				respond.WriteErrorResponse(w, err)
-				return
-			}
-
-			notificationapi.ApplyJobBatchAssignment(app, backupJobType, backup.ID, r.FormValue(notificationBatchField))
-
-			response.Status = http.StatusOK
-			response.Success = true
-			respond.JSON(w, http.StatusOK, response)
-
+			respond.ExtJSUpdateResult[any](w, app.Backup.UpdateBackup(backup), func() {
+				notificationapi.ApplyJobBatchAssignment(app, backupJobType, backup.ID, r.FormValue(notificationBatchField))
+			})
 			return
 		}
 
 		if r.Method == http.MethodGet {
-			backup, err := app.Backup.GetBackup(backupID)
-			if err != nil {
-				respond.WriteErrorResponse(w, err)
-				return
-			}
-
-			response.Status = http.StatusOK
-			response.Success = true
-			flat := extjs.FlattenBackupForEdit(backup)
-			flat[notificationBatchField] = notificationapi.GetJobBatchName(app, backupJobType, backup.ID)
-			response.Data = flat
-			respond.JSON(w, http.StatusOK, response)
-
+			respond.ExtJSGetForEdit(w,
+				func() (coredb.Backup, error) { return app.Backup.GetBackup(backupID) },
+				extjs.FlattenBackupForEdit,
+				notificationBatchField,
+				func(b coredb.Backup) string { return notificationapi.GetJobBatchName(app, backupJobType, b.ID) },
+			)
 			return
 		}
 
 		if r.Method == http.MethodDelete {
-			err := app.Backup.DeleteBackup(backupID)
-			if err != nil {
-				respond.WriteErrorResponse(w, err)
-				return
-			}
-
-			response.Status = http.StatusOK
-			response.Success = true
-			respond.JSON(w, http.StatusOK, response)
+			respond.ExtJSResult[any](w, app.Backup.DeleteBackup(backupID))
 			return
 		}
 	}
@@ -707,14 +673,6 @@ func ExtJsBackupUPIDsHandler(app *application.Runtime) http.HandlerFunc {
 		response.Data = extjs.WithStatus(backup.GetAllUPIDs(r.Context()))
 		respond.JSON(w, http.StatusOK, response)
 	}
-}
-
-type BackupConfigResponse struct {
-	Errors  map[string]string `json:"errors"`
-	Message string            `json:"message"`
-	Data    any               `json:"data"`
-	Status  int               `json:"status"`
-	Success bool              `json:"success"`
 }
 
 type BackupUPIDsResponse struct {

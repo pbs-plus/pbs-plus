@@ -187,7 +187,6 @@ func startCreatedRestore(ctx context.Context, app *application.Runtime, id strin
 
 func ExtJsRestoreHandler(app *application.Runtime) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		response := RestoreConfigResponse{}
 		if r.Method != http.MethodPost {
 			respond.MethodNotAllowed(w, r)
 			return
@@ -310,16 +309,12 @@ func ExtJsRestoreHandler(app *application.Runtime) http.HandlerFunc {
 			}
 		}
 
-		response.Status = http.StatusOK
-		response.Success = true
-		response.Data = map[string]string{"id": newRestore.ID}
-		respond.JSON(w, http.StatusOK, response)
+		respond.ExtJSOK[any](w, map[string]string{"id": newRestore.ID})
 	}
 }
 
 func ExtJsRestoreSingleHandler(app *application.Runtime) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		response := RestoreConfigResponse{}
 		if r.Method != http.MethodPut && r.Method != http.MethodGet && r.Method != http.MethodDelete {
 			respond.MethodNotAllowed(w, r)
 			return
@@ -511,59 +506,27 @@ func ExtJsRestoreSingleHandler(app *application.Runtime) http.HandlerFunc {
 				}
 			}
 
-			err = app.Restore.UpdateRestore(restore)
-			if err != nil {
-				respond.WriteErrorResponse(w, err)
-				return
-			}
-
-			notificationapi.ApplyJobBatchAssignment(app, restoreJobType, restore.ID, r.FormValue(notificationBatchField))
-
-			response.Status = http.StatusOK
-			response.Success = true
-			respond.JSON(w, http.StatusOK, response)
-
+			respond.ExtJSUpdateResult[any](w, app.Restore.UpdateRestore(restore), func() {
+				notificationapi.ApplyJobBatchAssignment(app, restoreJobType, restore.ID, r.FormValue(notificationBatchField))
+			})
 			return
 		}
 
 		if r.Method == http.MethodGet {
-			restore, err := app.Restore.GetRestore(restoreID)
-			if err != nil {
-				respond.WriteErrorResponse(w, err)
-				return
-			}
-
-			response.Status = http.StatusOK
-			response.Success = true
-			flat := extjs.FlattenRestoreForEdit(restore)
-			flat[notificationBatchField] = notificationapi.GetJobBatchName(app, restoreJobType, restore.ID)
-			response.Data = flat
-			respond.JSON(w, http.StatusOK, response)
-
+			respond.ExtJSGetForEdit(w,
+				func() (coredb.Restore, error) { return app.Restore.GetRestore(restoreID) },
+				extjs.FlattenRestoreForEdit,
+				notificationBatchField,
+				func(res coredb.Restore) string { return notificationapi.GetJobBatchName(app, restoreJobType, res.ID) },
+			)
 			return
 		}
 
 		if r.Method == http.MethodDelete {
-			err := app.Restore.DeleteRestore(restoreID)
-			if err != nil {
-				respond.WriteErrorResponse(w, err)
-				return
-			}
-
-			response.Status = http.StatusOK
-			response.Success = true
-			respond.JSON(w, http.StatusOK, response)
+			respond.ExtJSResult[any](w, app.Restore.DeleteRestore(restoreID))
 			return
 		}
 	}
-}
-
-type RestoreConfigResponse struct {
-	Errors  map[string]string `json:"errors"`
-	Message string            `json:"message"`
-	Data    any               `json:"data"`
-	Status  int               `json:"status"`
-	Success bool              `json:"success"`
 }
 
 type RestoreRunResponse struct {

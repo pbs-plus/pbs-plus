@@ -34,7 +34,6 @@ func D2DTokenHandler(app *application.Runtime) http.HandlerFunc {
 
 func ExtJsTokenHandler(app *application.Runtime) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		response := TokenConfigResponse{}
 		if r.Method != http.MethodPost {
 			respond.MethodNotAllowed(w, r)
 			return
@@ -64,21 +63,12 @@ func ExtJsTokenHandler(app *application.Runtime) http.HandlerFunc {
 			}
 		}
 
-		err = app.Token.CreateToken(duration, newToken.Comment)
-		if err != nil {
-			respond.WriteErrorResponse(w, err)
-			return
-		}
-
-		response.Status = http.StatusOK
-		response.Success = true
-		respond.JSON(w, http.StatusOK, response)
+		respond.ExtJSResult[coredb.AgentToken](w, app.Token.CreateToken(duration, newToken.Comment))
 	}
 }
 
 func ExtJsTokenSingleHandler(app *application.Runtime) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		response := TokenConfigResponse{}
 		if r.Method != http.MethodPut && r.Method != http.MethodGet && r.Method != http.MethodDelete {
 			respond.MethodNotAllowed(w, r)
 			return
@@ -91,11 +81,7 @@ func ExtJsTokenSingleHandler(app *application.Runtime) http.HandlerFunc {
 				return
 			}
 
-			response.Status = http.StatusOK
-			response.Success = true
-			response.Data = token
-			respond.JSON(w, http.StatusOK, response)
-
+			respond.ExtJSOK(w, token)
 			return
 		}
 
@@ -106,24 +92,8 @@ func ExtJsTokenSingleHandler(app *application.Runtime) http.HandlerFunc {
 				return
 			}
 
-			err = app.Token.RevokeToken(token)
-			if err != nil {
-				respond.WriteErrorResponse(w, err)
-				return
-			}
-
-			response.Status = http.StatusOK
-			response.Success = true
-			respond.JSON(w, http.StatusOK, response)
+			respond.ExtJSResult[coredb.AgentToken](w, app.Token.RevokeToken(token))
 			return
 		}
 	}
-}
-
-type TokenConfigResponse struct {
-	Errors  map[string]string `json:"errors"`
-	Message string            `json:"message"`
-	Data    coredb.AgentToken `json:"data"`
-	Status  int               `json:"status"`
-	Success bool              `json:"success"`
 }

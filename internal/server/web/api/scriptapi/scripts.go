@@ -37,7 +37,6 @@ const scriptDescriptionField = "description"
 
 func ExtJsScriptHandler(app *application.Runtime) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		response := ScriptConfigResponse{}
 		if r.Method != http.MethodPost {
 			respond.MethodNotAllowed(w, r)
 			return
@@ -66,21 +65,12 @@ func ExtJsScriptHandler(app *application.Runtime) http.HandlerFunc {
 			Description: r.FormValue("description"),
 		}
 
-		err = app.Script.CreateScript(newScript)
-		if err != nil {
-			respond.WriteErrorResponse(w, err)
-			return
-		}
-
-		response.Status = http.StatusOK
-		response.Success = true
-		respond.JSON(w, http.StatusOK, response)
+		respond.ExtJSResult[coredb.Script](w, app.Script.CreateScript(newScript))
 	}
 }
 
 func ExtJsScriptSingleHandler(app *application.Runtime) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		response := ScriptConfigResponse{}
 		if r.Method != http.MethodPut && r.Method != http.MethodGet && r.Method != http.MethodDelete {
 			respond.MethodNotAllowed(w, r)
 			return
@@ -128,16 +118,7 @@ func ExtJsScriptSingleHandler(app *application.Runtime) http.HandlerFunc {
 				}
 			}
 
-			err = app.Script.UpdateScript(script)
-			if err != nil {
-				respond.WriteErrorResponse(w, err)
-				return
-			}
-
-			response.Status = http.StatusOK
-			response.Success = true
-			respond.JSON(w, http.StatusOK, response)
-
+			respond.ExtJSResult[coredb.Script](w, app.Script.UpdateScript(script))
 			return
 		}
 
@@ -156,37 +137,17 @@ func ExtJsScriptSingleHandler(app *application.Runtime) http.HandlerFunc {
 
 			script.Script = scriptContent
 
-			response.Status = http.StatusOK
-			response.Success = true
-			response.Data = script
-			respond.JSON(w, http.StatusOK, response)
-
+			respond.ExtJSOK(w, script)
 			return
 		}
 
 		if r.Method == http.MethodDelete {
-			err := app.Script.DeleteScript(currentPath)
-			if err != nil {
-				respond.WriteErrorResponse(w, err)
-				return
-			}
-
-			if err := os.Remove(currentPath); err != nil && !os.IsNotExist(err) {
-				log.Error(err, "")
-			}
-
-			response.Status = http.StatusOK
-			response.Success = true
-			respond.JSON(w, http.StatusOK, response)
+			respond.ExtJSUpdateResult[coredb.Script](w, app.Script.DeleteScript(currentPath), func() {
+				if err := os.Remove(currentPath); err != nil && !os.IsNotExist(err) {
+					log.Error(err, "")
+				}
+			})
 			return
 		}
 	}
-}
-
-type ScriptConfigResponse struct {
-	Errors  map[string]string `json:"errors"`
-	Message string            `json:"message"`
-	Data    coredb.Script     `json:"data"`
-	Status  int               `json:"status"`
-	Success bool              `json:"success"`
 }

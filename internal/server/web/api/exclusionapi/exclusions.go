@@ -37,7 +37,6 @@ func D2DExclusionHandler(app *application.Runtime) http.HandlerFunc {
 
 func ExtJsExclusionHandler(app *application.Runtime) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		response := ExclusionConfigResponse{}
 		if r.Method != http.MethodPost {
 			respond.MethodNotAllowed(w, r)
 			return
@@ -67,21 +66,12 @@ func ExtJsExclusionHandler(app *application.Runtime) http.HandlerFunc {
 			Comment: comment,
 		}
 
-		err = app.Exclusion.CreateExclusion(newExclusion)
-		if err != nil {
-			respond.WriteErrorResponse(w, err)
-			return
-		}
-
-		response.Status = http.StatusOK
-		response.Success = true
-		respond.JSON(w, http.StatusOK, response)
+		respond.ExtJSResult[*coredb.Exclusion](w, app.Exclusion.CreateExclusion(newExclusion))
 	}
 }
 
 func ExtJsExclusionSingleHandler(app *application.Runtime) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		response := ExclusionConfigResponse{}
 		if r.Method != http.MethodPut && r.Method != http.MethodGet && r.Method != http.MethodDelete {
 			respond.MethodNotAllowed(w, r)
 			return
@@ -141,16 +131,7 @@ func ExtJsExclusionSingleHandler(app *application.Runtime) http.HandlerFunc {
 				}
 			}
 
-			err = app.Exclusion.UpdateExclusion(*exclusion)
-			if err != nil {
-				respond.WriteErrorResponse(w, err)
-				return
-			}
-
-			response.Status = http.StatusOK
-			response.Success = true
-			respond.JSON(w, http.StatusOK, response)
-
+			respond.ExtJSResult[*coredb.Exclusion](w, app.Exclusion.UpdateExclusion(*exclusion))
 			return
 		}
 
@@ -161,33 +142,13 @@ func ExtJsExclusionSingleHandler(app *application.Runtime) http.HandlerFunc {
 				return
 			}
 
-			response.Status = http.StatusOK
-			response.Success = true
-			response.Data = exclusion
-			respond.JSON(w, http.StatusOK, response)
-
+			respond.ExtJSOK(w, exclusion)
 			return
 		}
 
 		if r.Method == http.MethodDelete {
-			err = app.Exclusion.DeleteExclusion(pathDecoded)
-			if err != nil {
-				respond.WriteErrorResponse(w, err)
-				return
-			}
-
-			response.Status = http.StatusOK
-			response.Success = true
-			respond.JSON(w, http.StatusOK, response)
+			respond.ExtJSResult[*coredb.Exclusion](w, app.Exclusion.DeleteExclusion(pathDecoded))
 			return
 		}
 	}
-}
-
-type ExclusionConfigResponse struct {
-	Errors  map[string]string `json:"errors"`
-	Message string            `json:"message"`
-	Data    *coredb.Exclusion `json:"data"`
-	Status  int               `json:"status"`
-	Success bool              `json:"success"`
 }

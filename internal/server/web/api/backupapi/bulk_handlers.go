@@ -149,7 +149,7 @@ func ExtJsBackupBulkHandler(app *application.Runtime) http.HandlerFunc {
 			return
 		}
 
-		response := BackupConfigResponse{Status: http.StatusOK, Success: true, Data: map[string]int{"updated": len(ids)}}
+		response := respond.ExtJSResponse[any]{Status: http.StatusOK, Success: true, Data: map[string]int{"updated": len(ids)}}
 		respond.JSON(w, http.StatusOK, response)
 	}
 }
