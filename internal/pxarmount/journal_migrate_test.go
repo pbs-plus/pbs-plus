@@ -148,7 +148,7 @@ func assertLegacyJournalGraph(t *testing.T, j *Journal) {
 	if got := j.nextNodeID.Load(); got != 3 {
 		t.Fatalf("nextNodeID = %d, want 3", got)
 	}
-	if err := j.VerifyIntegrity(); err != nil {
+	if err := j.verifyIntegrity(); err != nil {
 		t.Fatalf("VerifyIntegrity: %v", err)
 	}
 }

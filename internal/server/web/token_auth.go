@@ -336,8 +336,7 @@ func AdminOnly(app *application.Runtime, next http.Handler) http.HandlerFunc {
 	}))
 }
 
-// SetPBSAPITokenVerifier replaces the token verifier and returns a function restoring the PBS-backed default.
-func SetPBSAPITokenVerifier(verify func(ctx context.Context, token PBSAPIToken) error) func() {
+func setPBSAPITokenVerifier(verify func(ctx context.Context, token PBSAPIToken) error) func() {
 	previous := verifyPBSAPIToken
 	verifyPBSAPIToken = verify
 	tokenCacheMu.Lock()
@@ -398,8 +397,7 @@ func ExternalAPIAuth(app *application.Runtime, next http.Handler) http.HandlerFu
 	}))
 }
 
-// SetPBSAPITokenPermissionsVerifier replaces the permission-fetching token verifier and returns a restore function.
-func SetPBSAPITokenPermissionsVerifier(verify func(ctx context.Context, token PBSAPIToken) (map[string]map[string]bool, error)) func() {
+func setPBSAPITokenPermissionsVerifier(verify func(ctx context.Context, token PBSAPIToken) (map[string]map[string]bool, error)) func() {
 	previous := verifyPBSAPITokenPermissions
 	verifyPBSAPITokenPermissions = verify
 	tokenCacheMu.Lock()
@@ -413,8 +411,7 @@ func SetPBSAPITokenPermissionsVerifier(verify func(ctx context.Context, token PB
 	}
 }
 
-// SetTicketAdminProbe replaces the ticket privilege probe and returns a function restoring the PBS-backed default.
-func SetTicketAdminProbe(verify func(ctx context.Context, cookie string) error) func() {
+func setTicketAdminProbe(verify func(ctx context.Context, cookie string) error) func() {
 	previous := verifyTicketAdmin
 	verifyTicketAdmin = verify
 	tokenCacheMu.Lock()

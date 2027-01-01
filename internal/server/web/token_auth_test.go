@@ -46,7 +46,7 @@ func TestParsePBSAPIToken(t *testing.T) {
 
 func TestProvisionerOnly(t *testing.T) {
 	var calls atomic.Int32
-	restore := SetPBSAPITokenVerifier(func(_ context.Context, token PBSAPIToken) error {
+	restore := setPBSAPITokenVerifier(func(_ context.Context, token PBSAPIToken) error {
 		calls.Add(1)
 		switch token.Secret {
 		case "good":
@@ -251,7 +251,7 @@ func TestAdminGate(t *testing.T) {
 	sign, tampered := signTicket(t)
 	valid, auditor, down := sign("root@pam"), sign("auditor@pam"), sign("down@pam")
 	var probes atomic.Int32
-	restoreProbe := SetTicketAdminProbe(func(_ context.Context, cookie string) error {
+	restoreProbe := setTicketAdminProbe(func(_ context.Context, cookie string) error {
 		probes.Add(1)
 		switch {
 		case strings.HasPrefix(cookie, "PBSAuthCookie=auditor@pam"):
@@ -262,7 +262,7 @@ func TestAdminGate(t *testing.T) {
 		return nil
 	})
 	defer restoreProbe()
-	restoreToken := SetPBSAPITokenVerifier(func(context.Context, PBSAPIToken) error { return nil })
+	restoreToken := setPBSAPITokenVerifier(func(context.Context, PBSAPIToken) error { return nil })
 	defer restoreToken()
 
 	var seen http.Header
@@ -327,7 +327,7 @@ func TestAdminGate(t *testing.T) {
 func TestExternalAPIAuth(t *testing.T) {
 	sign, _ := signTicket(t)
 	validCookie, auditorCookie := sign("root@pam"), sign("auditor@pam")
-	restoreProbe := SetTicketAdminProbe(func(_ context.Context, cookie string) error {
+	restoreProbe := setTicketAdminProbe(func(_ context.Context, cookie string) error {
 		if strings.HasPrefix(cookie, "PBSAuthCookie=auditor@pam") {
 			return errors.New("pbs rejected the credential")
 		}
@@ -336,7 +336,7 @@ func TestExternalAPIAuth(t *testing.T) {
 	defer restoreProbe()
 
 	var permCalls atomic.Int32
-	restorePerm := SetPBSAPITokenPermissionsVerifier(func(_ context.Context, token PBSAPIToken) (map[string]map[string]bool, error) {
+	restorePerm := setPBSAPITokenPermissionsVerifier(func(_ context.Context, token PBSAPIToken) (map[string]map[string]bool, error) {
 		permCalls.Add(1)
 		switch token.Secret {
 		case "admin":

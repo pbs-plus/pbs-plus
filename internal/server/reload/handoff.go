@@ -47,7 +47,6 @@ type fdSpec struct {
 type Inherited struct {
 	mu        sync.Mutex
 	isReload  bool
-	parentPID int
 	tcp       map[string]*net.TCPListener
 	udp       map[string]net.PacketConn
 	readyPipe *os.File
@@ -80,7 +79,6 @@ func AdoptFromEnv() (*Inherited, error) {
 		if err != nil || pid <= 0 {
 			return nil, fmt.Errorf("reload: invalid parent pid %q", parentStr)
 		}
-		inh.parentPID = pid
 	}
 
 	if readyStr != "" {
@@ -172,13 +170,6 @@ func (i *Inherited) IsReload() bool {
 		return false
 	}
 	return i.isReload
-}
-
-func (i *Inherited) ParentPID() int {
-	if i == nil {
-		return 0
-	}
-	return i.parentPID
 }
 
 func (i *Inherited) TakeTCP(name string) *net.TCPListener {

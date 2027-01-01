@@ -21,10 +21,9 @@ import (
 
 type jobLogger struct {
 	*os.File
-	path      string
-	jobID     string
-	writer    *bufio.Writer
-	startTime time.Time
+	path   string
+	jobID  string
+	writer *bufio.Writer
 
 	mu sync.Mutex
 }
@@ -61,11 +60,10 @@ func newJobLogger(jobID string) *jobLogger {
 		}
 
 		return &jobLogger{
-			File:      clientLogFile,
-			path:      filePath,
-			jobID:     jobID,
-			writer:    bufio.NewWriter(clientLogFile),
-			startTime: time.Now(),
+			File:   clientLogFile,
+			path:   filePath,
+			jobID:  jobID,
+			writer: bufio.NewWriter(clientLogFile),
 		}
 	})
 
@@ -88,11 +86,10 @@ func getExistingJobLogger(jobID string) *jobLogger {
 		}
 
 		return &jobLogger{
-			File:      clientLogFile,
-			path:      filePath,
-			jobID:     jobID,
-			writer:    bufio.NewWriter(clientLogFile),
-			startTime: time.Now(),
+			File:   clientLogFile,
+			path:   filePath,
+			jobID:  jobID,
+			writer: bufio.NewWriter(clientLogFile),
 		}
 	})
 
@@ -221,17 +218,6 @@ func (l *Logger) JobLogPath() string {
 		return ""
 	}
 	return jl.path
-}
-
-func (l *Logger) JobStartTime() time.Time {
-	if l.jobID == "" {
-		return time.Now()
-	}
-	jl := getExistingJobLogger(l.jobID)
-	if jl == nil {
-		return time.Now()
-	}
-	return jl.startTime
 }
 
 func (l *Logger) FlushJobLog() error {

@@ -63,21 +63,6 @@ func (j *Journal) UpdateNode(n *GraphNode) error {
 	return j.txOne(pebbleSet{key: nodeKey(n.ID), value: encodeNode(n)})
 }
 
-func (j *Journal) SetHasData(nodeID int64) error {
-	j.mu.Lock()
-	n, err := j.getNodeLocked(nodeID)
-	j.mu.Unlock()
-	if err != nil {
-		return err
-	}
-	if n == nil {
-		return fmt.Errorf("SetHasData: node %d not found", nodeID)
-	}
-
-	n.HasData = true
-	return j.txOne(pebbleSet{key: nodeKey(nodeID), value: encodeNode(n)})
-}
-
 func (j *Journal) getNodeLocked(id int64) (*GraphNode, error) {
 	if v, ok := j.overlayGet(nodeKey(id)); ok {
 		if v == nil {

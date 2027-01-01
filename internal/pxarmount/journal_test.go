@@ -121,7 +121,7 @@ func TestOpenJournalIntegrityCheckPasses(t *testing.T) {
 	j, cleanup := testJournal(t)
 	defer cleanup()
 
-	if err := j.VerifyIntegrity(); err != nil {
+	if err := j.verifyIntegrity(); err != nil {
 		t.Fatalf("VerifyIntegrity on clean journal: %v", err)
 	}
 }
@@ -173,7 +173,7 @@ func TestOpenJournalCleansOrphanEdges(t *testing.T) {
 	}
 	defer func() { _ = j2.Close() }()
 
-	if err := j2.VerifyIntegrity(); err != nil {
+	if err := j2.verifyIntegrity(); err != nil {
 		t.Fatalf("VerifyIntegrity after orphan cleanup: %v", err)
 	}
 }
@@ -285,29 +285,6 @@ func TestUpdateNode(t *testing.T) {
 	}
 	if got.Size != 8192 {
 		t.Errorf("size after update = %d, want 8192", got.Size)
-	}
-}
-
-func TestSetHasData(t *testing.T) {
-	j, cleanup := testJournal(t)
-	defer cleanup()
-
-	node := &GraphNode{Kind: NodeFile, Mode: 0o644, HasData: false}
-	id, err := j.EnsureNodePath("/test.txt", node, false)
-	if err != nil {
-		t.Fatalf("EnsureNodePath: %v", err)
-	}
-
-	if err := j.SetHasData(id); err != nil {
-		t.Fatalf("SetHasData: %v", err)
-	}
-
-	got, err := j.GetNode(id)
-	if err != nil {
-		t.Fatalf("GetNode: %v", err)
-	}
-	if !got.HasData {
-		t.Error("HasData should be true after SetHasData")
 	}
 }
 
@@ -947,7 +924,7 @@ func TestSyncDurability(t *testing.T) {
 	}
 
 	// Verify integrity after sync.
-	if err := j.VerifyIntegrity(); err != nil {
+	if err := j.verifyIntegrity(); err != nil {
 		t.Fatalf("VerifyIntegrity after sync: %v", err)
 	}
 }
@@ -984,7 +961,7 @@ func TestVerifyIntegrityClean(t *testing.T) {
 	id, _ := j.EnsureNodePath("/integrity.txt", n, false)
 	_ = j.SetXAttr(id, "user.test", []byte("value"))
 
-	if err := j.VerifyIntegrity(); err != nil {
+	if err := j.verifyIntegrity(); err != nil {
 		t.Fatalf("VerifyIntegrity clean: %v", err)
 	}
 }
@@ -1022,7 +999,7 @@ func TestConcurrentTransactions(t *testing.T) {
 	}
 
 	// Verify integrity after concurrent mutations.
-	if err := j.VerifyIntegrity(); err != nil {
+	if err := j.verifyIntegrity(); err != nil {
 		t.Fatalf("VerifyIntegrity after concurrent ops: %v", err)
 	}
 }
@@ -1127,7 +1104,7 @@ func TestBackgroundFlush(t *testing.T) {
 		t.Fatalf("Sync: %v", err)
 	}
 
-	if err := j.VerifyIntegrity(); err != nil {
+	if err := j.verifyIntegrity(); err != nil {
 		t.Fatalf("VerifyIntegrity after Sync: %v", err)
 	}
 }
@@ -1199,7 +1176,7 @@ func TestCrashRecoveryAfterPartialWrites(t *testing.T) {
 	}
 
 	// Verify integrity.
-	if err := j2.VerifyIntegrity(); err != nil {
+	if err := j2.verifyIntegrity(); err != nil {
 		t.Fatalf("VerifyIntegrity after crash recovery: %v", err)
 	}
 }
@@ -1249,7 +1226,7 @@ func TestOrphanXAttrDetected(t *testing.T) {
 	// Manually insert an xattr for a non-existent node.
 	_ = j.db.Set(xattrKey(99999, "user.orphan"), []byte("data"), pebble.Sync)
 
-	if err := j.VerifyIntegrity(); err == nil {
+	if err := j.verifyIntegrity(); err == nil {
 		t.Error("expected integrity error for orphan xattr")
 	}
 }
@@ -1287,7 +1264,7 @@ func TestDeepNesting(t *testing.T) {
 	}
 
 	// Verify integrity.
-	if err := j.VerifyIntegrity(); err != nil {
+	if err := j.verifyIntegrity(); err != nil {
 		t.Fatalf("VerifyIntegrity after deep nesting: %v", err)
 	}
 }
@@ -1324,7 +1301,7 @@ func TestLargeBatchNodes(t *testing.T) {
 		}
 	}
 
-	if err := j.VerifyIntegrity(); err != nil {
+	if err := j.verifyIntegrity(); err != nil {
 		t.Fatalf("VerifyIntegrity after large batch: %v", err)
 	}
 }
@@ -1365,7 +1342,7 @@ func TestConcurrentRenames(t *testing.T) {
 		t.Errorf("%d rename errors", errCount)
 	}
 
-	if err := j.VerifyIntegrity(); err != nil {
+	if err := j.verifyIntegrity(); err != nil {
 		t.Fatalf("VerifyIntegrity after concurrent renames: %v", err)
 	}
 }

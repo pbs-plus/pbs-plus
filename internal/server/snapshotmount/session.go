@@ -78,8 +78,6 @@ func (s Session) CommitCapable() bool {
 	return err == nil
 }
 
-func (s Session) ResourceLock() string { return "snapshot-mount:" + s.ServiceKey }
-
 func SaveSession(s Session) error {
 	if err := os.MkdirAll(sessionsDir(), 0o700); err != nil {
 		return fmt.Errorf("create sessions dir: %w", err)

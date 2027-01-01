@@ -130,8 +130,7 @@ func Activate(roots []string) {
 	active.Store(&normalized)
 }
 
-// Configured reports whether a restriction is active.
-func Configured() bool {
+func configured() bool {
 	return active.Load() != nil
 }
 

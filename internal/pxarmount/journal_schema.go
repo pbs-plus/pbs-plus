@@ -183,7 +183,7 @@ func (j *Journal) cleanOrphanEdges() error {
 	return nil
 }
 
-func (j *Journal) VerifyIntegrity() error {
+func (j *Journal) verifyIntegrity() error {
 	rootData, closer, err := j.db.Get(nodeKey(1))
 	if errors.Is(err, pebble.ErrNotFound) {
 		return fmt.Errorf("root node missing")
