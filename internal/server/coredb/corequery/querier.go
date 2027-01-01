@@ -56,7 +56,6 @@ type Querier interface {
 	DeleteVerificationJob(ctx context.Context, id string) (int64, error)
 	DeleteVerificationResults(ctx context.Context, verificationJobID string) (int64, error)
 	GetAgentHost(ctx context.Context, name string) (GetAgentHostRow, error)
-	GetAgentHostAuth(ctx context.Context, name string) (sql.NullString, error)
 	GetAgentHostAuths(ctx context.Context, name string) (GetAgentHostAuthsRow, error)
 	GetAlertExclusion(ctx context.Context, id int64) (AlertExclusion, error)
 	GetAlertExclusionsByType(ctx context.Context, arg GetAlertExclusionsByTypeParams) ([]AlertExclusion, error)

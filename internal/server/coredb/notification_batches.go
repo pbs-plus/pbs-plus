@@ -5,7 +5,6 @@ package coredb
 import (
 	"database/sql"
 	"errors"
-	"time"
 
 	"github.com/pbs-plus/pbs-plus/internal/server/coredb/corequery"
 	"github.com/pbs-plus/pbs-plus/internal/sqldb"
@@ -261,59 +260,4 @@ func batchResultsFromRows(rows []corequery.NotificationBatchResult) []Notificati
 		}
 	}
 	return out
-}
-
-func (db *Store) GetBackupLastRunEndtime(jobID string) int64 {
-	b, err := db.GetBackup(jobID)
-	if err != nil {
-		return 0
-	}
-	return b.History.LastRunEndtime
-}
-
-// GetRestoreLastRunEndtime returns the last run endtime for a restore job, or 0 if not found.
-func (db *Store) GetRestoreLastRunEndtime(jobID string) int64 {
-	r, err := db.GetRestore(jobID)
-	if err != nil {
-		return 0
-	}
-	return r.History.LastRunEndtime
-}
-
-// AllBatchJobsCompleted checks if all jobs in a batch have completed
-func (db *Store) AllBatchJobsCompleted(batchName string) bool {
-	jobs, err := db.GetBatchJobs(batchName)
-	if err != nil || len(jobs) == 0 {
-		return false
-	}
-
-	for _, j := range jobs {
-		switch j.JobType {
-		case "backup":
-			if db.GetBackupLastRunEndtime(j.JobID) == 0 {
-				return false
-			}
-		case "restore":
-			if db.GetRestoreLastRunEndtime(j.JobID) == 0 {
-				return false
-			}
-		case "verification":
-			v, err := db.GetVerificationJob(j.JobID)
-			if err != nil || v.History.LastRunEndtime == 0 {
-				return false
-			}
-		}
-	}
-	return true
-}
-
-func (db *Store) WaitForBatchCompletion(batchName string, timeout time.Duration, checkInterval time.Duration) bool {
-	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
-		if db.AllBatchJobsCompleted(batchName) {
-			return true
-		}
-		time.Sleep(checkInterval)
-	}
-	return false
 }

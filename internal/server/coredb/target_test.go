@@ -242,7 +242,7 @@ func TestDatabaseTargetAndJobOptionsPersistence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if gotLdap.DatabasePort != 389 || gotLdap.LdapBaseDN != "dc=example,dc=com" || gotLdap.DatabaseTLSMode != "ldaps" || !gotLdap.IsLdap() || !gotLdap.IsDatabase() {
+	if gotLdap.DatabasePort != 389 || gotLdap.LdapBaseDN != "dc=example,dc=com" || gotLdap.DatabaseTLSMode != "ldaps" || gotLdap.Type != TargetTypeLDAP || !gotLdap.IsDatabase() {
 		t.Errorf("LDAP target = %#v", gotLdap)
 	}
 	if err := db.AddDatabasePassword(nil, ldap.Name, "ldapsecret"); err != nil {

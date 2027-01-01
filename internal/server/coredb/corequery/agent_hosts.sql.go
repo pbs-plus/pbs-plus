@@ -93,17 +93,6 @@ func (q *Queries) GetAgentHost(ctx context.Context, name string) (GetAgentHostRo
 	return i, err
 }
 
-const getAgentHostAuth = `-- name: GetAgentHostAuth :one
-SELECT auth FROM agent_hosts WHERE name = ?
-`
-
-func (q *Queries) GetAgentHostAuth(ctx context.Context, name string) (sql.NullString, error) {
-	row := q.db.QueryRowContext(ctx, getAgentHostAuth, name)
-	var auth sql.NullString
-	err := row.Scan(&auth)
-	return auth, err
-}
-
 const getAgentHostAuths = `-- name: GetAgentHostAuths :one
 SELECT auth, prev_auth FROM agent_hosts WHERE name = ?
 `

@@ -15,9 +15,6 @@ SELECT name, ip, auth, token_used, os
 FROM agent_hosts
 WHERE name = ?;
 
--- name: GetAgentHostAuth :one
-SELECT auth FROM agent_hosts WHERE name = ?;
-
 -- name: AgentHostExists :one
 SELECT 1 FROM agent_hosts WHERE name = ? LIMIT 1;
 

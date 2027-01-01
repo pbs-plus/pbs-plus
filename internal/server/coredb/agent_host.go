@@ -80,18 +80,6 @@ func (db *Store) GetAgentHost(name string) (AgentHost, error) {
 	return agentHostFromRow(row), nil
 }
 
-func (db *Store) GetAgentHostAuth(hostname string) (string, error) {
-	auth, err := db.readQueries.GetAgentHostAuth(db.ctx, hostname)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", ErrAgentHostNotFound
-	}
-	if err != nil {
-		return "", fmt.Errorf("GetAgentHostAuth: error fetching auth: %w", err)
-	}
-
-	return sqldb.FromNullString(auth), nil
-}
-
 func (db *Store) GetAgentHostAuths(hostname string) (string, string, error) {
 	row, err := db.readQueries.GetAgentHostAuths(db.ctx, hostname)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -130,24 +118,6 @@ func ParseAgentAuthCert(value string) (*x509.Certificate, error) {
 
 func certCurrentlyValid(cert *x509.Certificate, now time.Time) bool {
 	return !now.Before(cert.NotBefore) && !now.After(cert.NotAfter)
-}
-
-func (db *Store) LoadAgentHostCert(hostname string) (*x509.Certificate, error) {
-	authValue, err := db.GetAgentHostAuth(hostname)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get auth values for hostname %s: %w", hostname, err)
-	}
-
-	cert, err := ParseAgentAuthCert(authValue)
-	if err != nil {
-		return nil, err
-	}
-
-	if !certCurrentlyValid(cert, time.Now()) {
-		return nil, fmt.Errorf("certificate for hostname %s is expired or not yet valid", hostname)
-	}
-
-	return cert, nil
 }
 
 func (db *Store) LoadAgentHostCerts(hostname string) ([]*x509.Certificate, error) {

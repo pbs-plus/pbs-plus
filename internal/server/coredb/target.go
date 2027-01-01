@@ -781,14 +781,6 @@ func (t *Target) EffectiveDatabaseEngine() string {
 	return ""
 }
 
-func (t *Target) IsStructured() bool {
-	return t.IsDatabase() || t.IsDovecot()
-}
-
-func (t *Target) IsLdap() bool {
-	return t.Type == TargetTypeLDAP
-}
-
 func (t *Target) IsDovecot() bool {
 	return t.Type == TargetTypeDovecot
 }
